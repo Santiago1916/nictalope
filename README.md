@@ -317,12 +317,13 @@ Guarda tokens y claves en el **llavero del sistema** (Keychain en macOS, Credent
 
 ## Integración con cauce
 
-Si un repo tiene una instancia de [cauce](https://github.com/ingeniomaps/cauce) (planificación verificable para agentes), nictalope la detecta sola:
+Si un repo tiene una instancia de [cauce](https://github.com/ingeniomaps/cauce) (planificación verificable para agentes), nictalope la detecta sola. La busca dentro del repo (`ops/`), en la raíz (modo embebido) o **al lado del repo como `<repo>-ops`**: así un repo público lleva su planificación en un repo privado aparte.
 - **Sidebar:** agrupa por repo y muestra **◆ cauce** con lo que espera decisión humana, las ideas del inbox y el trabajo recurrente vencido.
 - **Cada sesión de agente:** muestra la tarea que tiene tomada su runner (por ejemplo `claude · Working · 012-login-con-google`). La barra de estado también la muestra.
 - **Menú «◆ cauce»:** abre `/onboard`, `/flow` o `/autobuild` con Claude en la raíz del repo.
+- **Clic en «◆ cauce» junto al grupo:** las tareas tomadas y las que están en cola. Puedes **tomar** una para el agente del grupo, **soltarla** o **abrir su worktree** en una pestaña nueva. Cada acción pide confirmación antes.
 
-Es de solo lectura: usa los comandos `--json` de su CLI cada 30 s, en un hilo aparte y con timeout, y nunca escribe en la instancia. Necesita Node.js. Se apaga con `[integrations.cauce] enabled = false`.
+La lectura usa los comandos `--json` de su CLI cada 30 s, en un hilo aparte y con timeout. Solo escribe en la instancia cuando confirmas una de esas acciones. Necesita Node.js. Se apaga con `[integrations.cauce] enabled = false`.
 
 ## Privacidad
 
