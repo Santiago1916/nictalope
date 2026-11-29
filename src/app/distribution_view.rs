@@ -299,13 +299,11 @@ impl App {
         ui.label(RichText::new(t("settings.layout_note")).size(10.5).color(muted));
         ui.add_space(8.0);
         let can = lp.draft.is_some();
+        let k = self.kit();
         ui.add_enabled_ui(can, |ui| {
-            self.kit().toggle(ui, &mut lp.new_tabs, t("settings.layout_new_tabs"), None);
+            k.toggle(ui, &mut lp.new_tabs, t("settings.layout_new_tabs"), None);
         });
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.label(RichText::new(t("settings.layout_new_tabs_hint")).size(10.5).color(muted));
-        });
+        k.toggle_hint(ui, t("settings.layout_new_tabs_hint"));
         clicked
     }
 
