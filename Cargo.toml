@@ -22,7 +22,7 @@ keyring = "4.2.0"
 notify = "9.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-# Huellas: la carpeta de cada plugin y el .nictalope.toml confiado (si cambian, se vuelve a preguntar).
+# Huellas: plugins y .nictalope.toml confiados, y el hash de confianza de los hooks para Codex.
 sha2 = "0.11.2"
 sys-locale = "0.3.2"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }

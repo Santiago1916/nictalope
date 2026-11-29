@@ -3,6 +3,7 @@
 //!
 //! - `nictalope hook <Evento>` lo corre Claude: lee el JSON del hook por la entrada estándar, lo
 //!   manda a la app y, si es `PermissionRequest`, espera la decisión del sidebar y la imprime.
+//!   Codex, agy y opencode llaman a `nictalope hook --agent <x> <Evento>`: ver `agent_bridge.rs`.
 //! - `nictalope statusline` recibe el JSON del statusLine (cuotas, costo, contexto), lo manda a la
 //!   app y ejecuta el statusLine que tenías configurado, para que siga igual.
 //! - Al lanzar `claude`, nictalope agrega `--settings <archivo>` con esos hooks: tu
@@ -173,13 +174,38 @@ fn send(event: &str, payload: Value, wait: bool) -> Option<String> {
     Some(answer.trim().to_string()).filter(|a| !a.is_empty())
 }
 
-/// `nictalope hook <Evento>`: siempre termina con 0 para no frenar a Claude si nictalope no está.
-pub fn hook_cli(event: &str) -> i32 {
+/// `nictalope hook [--agent <x>] <Evento>`: lo corren los hooks del agente (Claude si no se dice).
+/// El adaptador traduce el evento al vocabulario de Claude y la decisión del sidebar a la salida
+/// que espera ese agente. Siempre termina con 0 para no frenar al agente si nictalope no está.
+pub fn hook_cli(args: &[String]) -> i32 {
+    let (agent, event) = match args {
+        [flag, agent, event, ..] if flag == "--agent" => (agent.as_str(), event.as_str()),
+        [event, ..] => ("claude", event.as_str()),
+        [] => ("claude", ""),
+    };
+    let Some(adapter) = crate::agent_bridge::by_id(agent) else { return 0 };
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
-    if let Some(answer) = send(event, payload, event == "PermissionRequest") {
-        println!("{answer}");
+    let mut answer = None;
+    let mut sent = Vec::new();
+    for out in adapter.translate(event, payload) {
+        let wait = out.event == "PermissionRequest";
+        sent.push(json!({"event": out.event, "payload": out.payload}));
+        if let Some(a) = send(&out.event, out.payload, wait) {
+            answer = Some(a);
+        }
+    }
+    let reply = adapter.reply(event, answer.as_deref());
+    if let Some(out) = &reply {
+        println!("{out}");
+    }
+    // NICTALOPE_HOOK_LOG=<archivo>: deja constancia de cada evento (para probar el puente a mano).
+    if let Some(path) = std::env::var_os("NICTALOPE_HOOK_LOG")
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        let line = json!({"agent": agent, "event": event, "sent": sent, "reply": reply});
+        let _ = writeln!(f, "{line}");
     }
     0
 }

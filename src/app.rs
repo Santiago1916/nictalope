@@ -1264,19 +1264,16 @@ impl App {
             extra_env.insert("NICTALOPE_HOOK_ADDR".into(), b.addr.clone());
             extra_env.insert("NICTALOPE_HOOK_TOKEN".into(), b.token.clone());
         }
-        // Claude abierto desde nictalope: sus hooks y statusLine van por --settings (tu settings.json no se toca).
+        // Agente abierto desde nictalope: su puente de estado (hooks de Claude por --settings, de Codex
+        // por -c, de agy por --add-dir, plugin de opencode) sin tocar su configuración.
         let with_hooks;
-        let command = match command {
-            Some(c) if self.cfg.integrations.claude.hooks && crate::mcp::agent_of(c) == Some("claude") => {
-                match claude_settings_file() {
-                    Some(path) => {
-                        with_hooks = format!("{c} --settings {}", crate::mcp::shell_quote(&path.to_string_lossy()));
-                        Some(with_hooks.as_str())
-                    }
-                    None => Some(c),
-                }
+        let command = match command.and_then(|c| crate::agent_bridge::launch(c, &self.cfg.integrations, cwd.as_deref())) {
+            Some(l) => {
+                extra_env.extend(l.env);
+                with_hooks = l.command;
+                Some(with_hooks.as_str())
             }
-            other => other,
+            None => command,
         };
         let mcp_servers = inj.as_ref().map(|i| i.servers.clone()).unwrap_or_default();
         match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), extra_env, self.tx.clone(), self.ctx.clone()) {
@@ -3919,15 +3916,6 @@ pub fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Res
         out.extend_from_slice(&[px.b(), px.g(), px.r(), px.a()]);
     }
     std::fs::write(path, out)
-}
-
-/// Settings por sesión para `claude --settings` (se escriben una vez por ejecución, 0600).
-fn claude_settings_file() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let path = config::data_dir().join("hooks/claude-settings.json");
-    let json = crate::bridge::claude_settings(&exe.to_string_lossy());
-    state::write_private(&path, &serde_json::to_string_pretty(&json).ok()?);
-    Some(path)
 }
 
 /// Lista las sesiones en segundo plano de Claude cada 15 s (si `claude` está instalado).

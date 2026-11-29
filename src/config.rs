@@ -86,7 +86,26 @@ impl Default for UiConfig {
 pub struct IntegrationsConfig {
     pub cauce: CauceConfig,
     pub claude: ClaudeIntegration,
+    pub agents: AgentsIntegration,
     pub push: PushConfig,
+}
+
+/// El mismo puente de estado para los demás agentes abiertos desde nictalope (ver `agent_bridge.rs`).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct AgentsIntegration {
+    /// Codex: hooks por `-c` (no se toca `~/.codex`).
+    pub codex: bool,
+    /// agy: un `hooks.json` propio en una carpeta temporal sumada con `--add-dir` (no se toca `~/.gemini`).
+    pub agy: bool,
+    /// opencode: un plugin propio cargado por `OPENCODE_CONFIG_CONTENT`.
+    pub opencode: bool,
+}
+
+impl Default for AgentsIntegration {
+    fn default() -> Self {
+        Self { codex: true, agy: true, opencode: true }
+    }
 }
 
 /// Hooks y statusLine de Claude Code para el estado exacto, la bandeja de aprobaciones y las cuotas.
@@ -549,6 +568,14 @@ interval_secs = 30
 hooks = true
 approvals = true
 background = true               # sesiones en segundo plano (claude agents)
+
+# El mismo puente para Codex, agy y opencode abiertos desde nictalope (sin tocar su configuración):
+# trabajando / listo, archivos editados (choques y revisión) y último mensaje. Codex y opencode
+# también mandan sus pedidos de permiso a la bandeja (se responden con `approvals` de arriba).
+[integrations.agents]
+codex = true
+agy = true
+opencode = true
 
 # Avisos al celular cuando un agente termina o pide permiso y la ventana no está al frente (opt-in).
 # Con ntfy: instala la app, suscríbete a un tema difícil de adivinar y ponlo aquí.
