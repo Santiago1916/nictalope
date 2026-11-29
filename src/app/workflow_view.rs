@@ -44,7 +44,16 @@ impl App {
 
     /// Escribe el comando en el panel (pegado, para que un salto de línea no lo ejecute) y, si el
     /// flujo no pide confirmación, manda el Enter aparte.
+    /// Si trae un secreto, antes pregunta (la guardia de secretos).
     pub(super) fn type_workflow(&mut self, pane: PaneId, text: &str, confirm: bool) {
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        let held = if confirm { self.hold_paste(pane, text) } else { self.hold_send(vec![pane], text, None) };
+        if held {
+            self.focus_pane(pane);
+            return;
+        }
         let Some(p) = self.panes.get_mut(&pane) else { return };
         p.paste(text);
         if !confirm {

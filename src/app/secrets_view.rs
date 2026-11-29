@@ -10,6 +10,7 @@ use std::collections::{HashSet, VecDeque};
 pub(super) const REVEAL: Duration = Duration::from_secs(10);
 
 /// Adónde iba el texto retenido.
+#[derive(PartialEq, Eq)]
 pub(super) enum Sink {
     /// Al portapapeles.
     Copy,
@@ -17,6 +18,8 @@ pub(super) enum Sink {
     Paste(PaneId),
     /// A uno o varios agentes: pegado y su Enter aparte.
     Send(Vec<PaneId>),
+    /// Al Claude conectado por el IDE (⌘⌥K, «mandar a Claude»), como selección del terminal `PaneId`.
+    Ide(PaneId),
 }
 
 /// Un texto esperando confirmación.
@@ -76,6 +79,10 @@ impl App {
     }
 
     fn hold(&mut self, sink: Sink, text: String, multiline: bool, found: Vec<Found>, draft: Option<PaneId>) {
+        // Lo mismo, al mismo lugar, ya está esperando (dos ⌘⌥K seguidos, un programa que repite su OSC 52).
+        if self.guard.held.iter().any(|h| h.sink == sink && h.text == text) {
+            return;
+        }
         self.guard.held.push_back(Held { sink, text, multiline, found, draft });
         self.ctx.request_repaint();
     }
@@ -124,8 +131,19 @@ impl App {
         true
     }
 
+    /// Lo mismo, para la selección que va al Claude del IDE (⌘⌥K).
+    pub(super) fn hold_ide(&mut self, source: PaneId, text: &str) -> bool {
+        let found = self.secrets_to_confirm(text);
+        if found.is_empty() {
+            return false;
+        }
+        self.hold(Sink::Ide(source), text.to_string(), false, found, None);
+        true
+    }
+
     fn deliver(&mut self, h: Held, text: String) {
         match h.sink {
+            Sink::Ide(source) => self.ide_select(source, &text),
             Sink::Copy => self.ctx.copy_text(text),
             Sink::Paste(id) => {
                 if let Some(p) = self.panes.get_mut(&id) {
@@ -180,7 +198,9 @@ impl App {
             Sink::Copy => ("secrets.copy_anyway", "secrets.copy_masked", "secrets.ask.copy", "secrets.body.copy"),
             Sink::Paste(_) if h.multiline => ("paste.ok", "secrets.paste_masked", "secrets.ask.paste", "paste.body"),
             Sink::Paste(_) => ("secrets.paste_anyway", "secrets.paste_masked", "secrets.ask.paste", "secrets.body.paste"),
-            Sink::Send(_) => ("secrets.send_anyway", "secrets.send_masked", "secrets.ask.send", "secrets.body.send"),
+            Sink::Send(_) | Sink::Ide(_) => {
+                ("secrets.send_anyway", "secrets.send_masked", "secrets.ask.send", "secrets.body.send")
+            }
         };
         let targets = match &h.sink {
             Sink::Send(ids) if ids.len() > 1 => {

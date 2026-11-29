@@ -1941,6 +1941,7 @@ impl App {
     fn drain_events(&mut self) {
         let mut exited = Vec::new();
         let mut notes: Vec<String> = Vec::new();
+        let mut clips: Vec<String> = Vec::new();
         while let Ok((id, ev)) = self.rx.try_recv() {
             let cell = self.cell;
             let Some(p) = self.panes.get_mut(&id) else { continue };
@@ -1952,8 +1953,8 @@ impl App {
                 TermEvent::Bell => p.bell = true,
                 TermEvent::ClipboardStore(_, s) => {
                     if self.cfg.security.allow_clipboard_write {
-                        self.ctx.copy_text(s);
-                        notes.push(t("toast.clip_wrote").to_string());
+                        // Pasa por la guardia de secretos (después del bucle: necesita `&mut self`).
+                        clips.push(s);
                     } else {
                         notes.push(t("toast.clip_blocked").to_string());
                     }
@@ -1972,6 +1973,12 @@ impl App {
                 }
                 TermEvent::ChildExit(_) | TermEvent::Exit => exited.push(id),
                 _ => {}
+            }
+        }
+        for s in clips {
+            // OSC 52: si trae un secreto, pregunta antes de dejarlo en el portapapeles.
+            if self.copy_guarded(s) {
+                notes.push(t("toast.clip_wrote").to_string());
             }
         }
         if let Some(n) = notes.pop() {
