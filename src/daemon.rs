@@ -33,11 +33,17 @@
 //!   estado guardado recuerda el id, la clave y el tamaño de cada panel en el daemon; si al
 //!   reabrir ya no está, el panel se restaura como siempre (cwd y `claude --resume`). El daemon
 //!   termina solo cuando no le quedan paneles ni conexiones por `linger_secs`.
-//! - **Daemons ajenos.** Si al abrir la app hay un daemon de otra versión o lanzado por otro
-//!   binario (la app instalada contra un worktree, un zip en otra carpeta), se lo cierra (SIGTERM al
-//!   pid que da el propio socket, SIGKILL si no termina) antes de restaurar, en segundo plano: sus
-//!   paneles no se pueden reconectar y, si siguieran vivos, habría dos agentes sobre la misma
-//!   conversación. Se avisa con un mensaje (también si no se pudo cerrar).
+//! - **Daemons ajenos.** Al abrir la app con `[daemon]` prendido (apagado, no toca nada), un
+//!   daemon de otra versión se cierra (SIGTERM al pid que da el propio socket, SIGKILL si no
+//!   termina) antes de restaurar, en segundo plano: sus paneles no se pueden reconectar y, si
+//!   siguieran vivos, habría dos agentes sobre la misma conversación. Uno de **otro binario** con
+//!   nuestra versión (la app instalada mientras corre un `cargo run` del repo, que comparte
+//!   carpeta de datos) solo se cierra si su ejecutable ya no existe: si existe puede estar
+//!   sirviendo a otra ventana abierta, así que se lo deja, los paneles corren dentro de la app y
+//!   un mensaje recomienda `nictalope daemon stop`. Nunca se señala un pid 0, 1 o el propio (con
+//!   `SO_PEERCRED` desde otro espacio de pids llega 0, y `kill(0, …)` es «todo mi grupo»).
+//!   Mientras la restauración espera, no se escribe state.json; si la espera se vence con un
+//!   cierre en curso, los agentes se abren sin `--resume`.
 //! - **Windows queda como hoy**: sin ConPTY desacoplable ni sockets Unix de por medio, `[daemon]` se
 //!   ignora y los paneles corren dentro de la app.
 //!
@@ -66,6 +72,9 @@
 //!
 //! - Socket Unix (sin TCP) en `<datos>/daemon/sock`, el socket en 0600 y la carpeta en 0700, dentro
 //!   de una carpeta que no pueden tocar otros usuarios: **otros usuarios** sí quedan afuera.
+//! - Mientras el daemon vive (también con la ventana abierta), quien tenga la clave puede pedir
+//!   `Spawn` (procesos nuevos, que en macOS heredan los permisos de privacidad de nictalope.app),
+//!   `List`, `Kill` y `Stop`.
 //! - El saludo se contesta a cualquier proceso del mismo usuario (así otro nictalope reconoce y
 //!   retira a un daemon ajeno); el tráfico pide además el mismo ejecutable (`peer.rs`), la clave
 //!   del daemon y, para reconectarse, la clave del panel.
@@ -314,6 +323,19 @@ pub fn ensure_running(cfg: &DaemonConfig, wait: bool) -> std::io::Result<()> {
 pub struct Startup {
     /// Se encontró un daemon que no es de este nictalope y se lo retiró.
     pub retired: Option<Retired>,
+    /// Uno de otro binario que sigue en uso y se dejó vivo (pid y motivo): los paneles nuevos
+    /// corren dentro de la app.
+    pub left: Option<(i32, String)>,
+}
+
+/// En qué va el arranque en segundo plano (la restauración lo mira si se cansa de esperar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Viendo si hay un daemon ajeno, o cerrándolo.
+    Retiring,
+    /// Lanzando el propio.
+    Starting,
+    Done,
 }
 
 /// Un daemon ajeno (otra versión u otro binario) que se mandó cerrar.
@@ -325,23 +347,36 @@ pub struct Retired {
     pub died: bool,
 }
 
-/// Al abrir la app, en segundo plano: retira un daemon ajeno (aunque `[daemon]` esté apagado, para
-/// que sus agentes no sigan vivos junto a los que retoma la restauración) y, si está prendido,
-/// lanza el propio para que el primer panel no lo espere.
+/// Al abrir la app, en segundo plano y solo con `[daemon]` prendido: retira un daemon ajeno que se
+/// pueda cerrar sin romperle nada a nadie (ver [`remote::Probe::retirable`]) y lanza el propio,
+/// para que el primer panel no lo espere. Con el daemon apagado no toca nada.
 #[cfg(unix)]
-pub fn start_background(cfg: &DaemonConfig) -> std::sync::mpsc::Receiver<Startup> {
+pub fn start_background(cfg: &DaemonConfig) -> (std::sync::mpsc::Receiver<Startup>, std::sync::Arc<std::sync::Mutex<Phase>>) {
+    use std::sync::{Arc, Mutex};
     let cfg = cfg.clone();
     let (tx, rx) = std::sync::mpsc::channel();
+    let phase = Arc::new(Mutex::new(Phase::Retiring));
+    let ph = phase.clone();
+    let set = move |p| *ph.lock().unwrap_or_else(|e| e.into_inner()) = p;
     let _ = std::thread::Builder::new().name("nictalope-daemon-start".into()).spawn(move || {
-        let retired = retire_in(&dir());
-        if cfg.active()
-            && let Err(e) = ensure_running(&cfg, true)
-        {
-            eprintln!("nictalope: el daemon no arrancó ({e}); los paneles corren dentro de la app");
+        let mut report = Startup::default();
+        if cfg.active() {
+            match retire_in(&dir(), false) {
+                Stranger::Retired(r) => report.retired = Some(r),
+                Stranger::Left { pid, reason } => report.left = Some((pid, reason)),
+                Stranger::None => {}
+            }
+            set(Phase::Starting);
+            if report.left.is_none()
+                && let Err(e) = ensure_running(&cfg, true)
+            {
+                eprintln!("nictalope: el daemon no arrancó ({e}); los paneles corren dentro de la app");
+            }
         }
-        let _ = tx.send(Startup { retired });
+        set(Phase::Done);
+        let _ = tx.send(report);
     });
-    rx
+    (rx, phase)
 }
 
 /// Abre el proceso de un panel en el daemon (lo lanza si hace falta, sin esperar a otro arranque).
@@ -383,13 +418,36 @@ pub fn kill_in_background(id: u64) {
     let _ = std::thread::Builder::new().name("nictalope-daemon-kill".into()).spawn(move || kill(id));
 }
 
-/// Si hay un daemon que no es de este nictalope (otra versión, u otro binario: la app instalada
-/// contra un worktree), lo cierra: SIGTERM al pid que da el propio socket y, si a los 3 s sigue,
-/// SIGKILL. Al cerrarse sus PTY los procesos reciben SIGHUP, como al cerrar la ventana sin daemon.
-/// Reconocerlo alcanza con el mismo usuario, el saludo congelado y el socket en la carpeta 0700.
+/// Lo que se hizo con un daemon ajeno.
 #[cfg(unix)]
-fn retire_in(dir: &Path) -> Option<Retired> {
-    let (pid, reason) = remote::probe(dir).ok()?.stranger()?;
+enum Stranger {
+    /// No había (o es el nuestro).
+    None,
+    Retired(Retired),
+    /// Hay uno que no se tocó (de otro binario, en uso).
+    Left {
+        pid: i32,
+        reason: String,
+    },
+}
+
+/// Si hay un daemon que no es de este nictalope, lo cierra: SIGTERM al pid que da el propio socket
+/// y, si a los 3 s sigue, SIGKILL. Al cerrarse sus PTY los procesos reciben SIGHUP, como al cerrar
+/// la ventana sin daemon. Reconocerlo alcanza con el mismo usuario, el saludo congelado y el socket
+/// en la carpeta 0700. Sin `force` (al abrir la app) solo cierra los que se pueden cerrar sin
+/// romperle nada a nadie; con `force` (`nictalope daemon stop`), cualquiera.
+#[cfg(unix)]
+fn retire_in(dir: &Path, force: bool) -> Stranger {
+    let Ok(probe) = remote::probe(dir) else { return Stranger::None };
+    let Some((pid, reason)) = probe.stranger() else { return Stranger::None };
+    if !force && !probe.retirable() {
+        eprintln!("nictalope: hay un daemon de otro nictalope en uso (pid {pid}, {reason}); no se lo toca");
+        return Stranger::Left { pid, reason };
+    }
+    // `stranger` ya descarta 0, 1 y el propio pid; por las dudas, de nuevo justo antes de la señal.
+    if !peer::signalable(pid) {
+        return Stranger::None;
+    }
     eprintln!("nictalope: cerrando un daemon que no es de este nictalope (pid {pid}, {reason})");
     let gone = || {
         let dead = unsafe { libc::kill(pid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
@@ -407,11 +465,11 @@ fn retire_in(dir: &Path) -> Option<Retired> {
     };
     unsafe { libc::kill(pid, libc::SIGTERM) };
     let mut died = wait(3);
-    if !died {
+    if !died && peer::signalable(pid) {
         unsafe { libc::kill(pid, libc::SIGKILL) };
         died = wait(2);
     }
-    Some(Retired { pid, reason, died })
+    Stranger::Retired(Retired { pid, reason, died })
 }
 
 /// `nictalope daemon run | list | kill <id> | stop`.
@@ -478,16 +536,16 @@ pub fn cli(args: &[String]) -> i32 {
             Some("stop") => match remote::request(&here, &proto::Frame::Stop) {
                 Ok(proto::Frame::Ok) => 0,
                 // Uno de otra versión u otro binario no nos atiende: se lo cierra por su pid.
-                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => match retire_in(&here) {
-                    Some(r) if r.died => {
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => match retire_in(&here, true) {
+                    Stranger::Retired(r) if r.died => {
                         println!("se cerró un daemon que no era de este nictalope (pid {}, {})", r.pid, r.reason);
                         0
                     }
-                    Some(r) => {
+                    Stranger::Retired(r) => {
                         eprintln!("nictalope daemon: el daemon ajeno (pid {}) no terminó", r.pid);
                         1
                     }
-                    None => 1,
+                    _ => 1,
                 },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     eprintln!("nictalope daemon: no está corriendo");
@@ -723,33 +781,57 @@ while (my $c = $l->accept) { sysread($c, my $b, 7); syswrite($c, pack("VCvV", 7,
         };
         assert!(matches!(remote::probe(&dir), Ok(remote::Probe::Incompatible { .. })));
         assert!(matches!(remote::connect(&dir), Err(e) if e.kind() == std::io::ErrorKind::Unsupported));
-        let r = retire_in(&dir).expect("lo reconoce");
+        let Stranger::Retired(r) = retire_in(&dir, false) else { panic!("no lo retiró") };
         assert!(r.died && r.pid as u32 == child.id(), "{r:?}");
         assert_dies(&mut child);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Con nuestro protocolo pero lanzado por otro binario (acá perl; en la vida real la app
-    /// instalada contra un worktree): no se le habla, pero se lo reconoce y se lo retira.
+    /// Con nuestro protocolo pero lanzado por otro binario que existe (acá perl; en la vida real la
+    /// app instalada mientras corre un `cargo run`): no se le habla y **no se lo mata** al abrir
+    /// (estaría sirviendo a otra ventana abierta); solo `daemon stop` lo cierra.
     #[test]
-    fn daemon_from_another_binary_is_retired() {
+    fn daemon_from_another_binary_is_left_alone() {
         let dir = tmp_dir("other");
         let Some(mut child) = fake_daemon(&dir, proto::VERSION) else {
             eprintln!("sin perl: se salta");
             return;
         };
-        match remote::probe(&dir) {
-            Ok(remote::Probe::Foreign { exe, .. }) => assert!(exe.is_some_and(|e| e.to_string_lossy().contains("perl"))),
+        let probe = remote::probe(&dir).unwrap();
+        match &probe {
+            remote::Probe::Foreign { exe, .. } => assert!(exe.as_ref().is_some_and(|e| e.to_string_lossy().contains("perl"))),
             _ => panic!("no lo vio como de otro binario"),
         }
+        assert!(!probe.retirable());
         assert!(matches!(remote::connect(&dir), Err(e) if e.kind() == std::io::ErrorKind::Unsupported));
         // No es «no hay daemon»: no se lanza otro encima.
         assert!(matches!(remote::request(&dir, &Frame::List), Err(e) if e.kind() != std::io::ErrorKind::NotFound));
-        let r = retire_in(&dir).expect("lo reconoce");
+        // Al abrir otra app: se lo deja vivo.
+        assert!(matches!(retire_in(&dir, false), Stranger::Left { .. }));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none(), "el segundo binario mató al daemon del primero");
+        // `daemon stop` (a pedido) sí lo cierra.
+        let Stranger::Retired(r) = retire_in(&dir, true) else { panic!("stop no lo cerró") };
         assert!(r.died, "{r:?}");
         assert_dies(&mut child);
-        assert!(retire_in(&dir).is_none());
+        assert!(matches!(retire_in(&dir, true), Stranger::None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cuándo se retira al abrir: otra versión siempre; otro binario solo si ya no existe en disco.
+    /// Y nunca un pid que no se pueda señalar (0 es «todo mi grupo»).
+    #[test]
+    fn retire_policy() {
+        use remote::Probe;
+        assert!(Probe::Incompatible { pid: 4242, reason: String::new() }.retirable());
+        assert!(Probe::Foreign { pid: 4242, exe: Some("/no/existe/nictalope".into()) }.retirable());
+        assert!(!Probe::Foreign { pid: 4242, exe: Some(std::env::current_exe().unwrap()) }.retirable());
+        assert!(!Probe::Foreign { pid: 4242, exe: None }.retirable());
+        assert!(Probe::Foreign { pid: 0, exe: None }.stranger().is_none());
+        assert!(Probe::Incompatible { pid: 0, reason: String::new() }.stranger().is_none());
+        assert!(Probe::Incompatible { pid: 1, reason: String::new() }.stranger().is_none());
+        assert!(Probe::Incompatible { pid: std::process::id() as i32, reason: String::new() }.stranger().is_none());
+        assert!(Probe::Incompatible { pid: 4242, reason: String::new() }.stranger().is_some());
     }
 
     /// `Stop` no vuelve hasta que lo que ignora SIGHUP murió con SIGKILL.

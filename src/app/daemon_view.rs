@@ -15,7 +15,23 @@ pub(super) struct DaemonSide {
     notice_seen: bool,
     /// El arranque en segundo plano (retirar un daemon ajeno, lanzar el propio) y desde cuándo.
     #[cfg(unix)]
-    startup: Option<(std::sync::mpsc::Receiver<crate::daemon::Startup>, Instant)>,
+    startup: Option<Startup>,
+    /// Se cansó de esperar mientras se cerraba un daemon ajeno: la restauración no relanza
+    /// `claude --resume` (ese agente puede seguir vivo allá).
+    hold_resume: bool,
+}
+
+#[cfg(unix)]
+struct Startup {
+    rx: std::sync::mpsc::Receiver<crate::daemon::Startup>,
+    phase: std::sync::Arc<std::sync::Mutex<crate::daemon::Phase>>,
+    since: Instant,
+}
+
+/// Mientras la restauración espera (`pending_restore`), no se escribe state.json: el estado en
+/// memoria todavía no tiene las pestañas y pisaría la sesión guardada.
+pub(super) fn state_writable(pending_restore: bool) -> bool {
+    !pending_restore
 }
 
 /// Lo más que la restauración espera al arranque en segundo plano.
@@ -59,7 +75,8 @@ impl App {
         self.daemon.notice_seen = saved.is_some_and(|s| s.daemon_notice);
         #[cfg(unix)]
         {
-            self.daemon.startup = Some((crate::daemon::start_background(&self.cfg.daemon), Instant::now()));
+            let (rx, phase) = crate::daemon::start_background(&self.cfg.daemon);
+            self.daemon.startup = Some(Startup { rx, phase, since: Instant::now() });
         }
     }
 
@@ -68,22 +85,45 @@ impl App {
     pub(super) fn daemon_startup_done(&mut self) -> bool {
         #[cfg(unix)]
         {
-            let Some((rx, since)) = &self.daemon.startup else { return true };
-            let report = match rx.try_recv() {
+            let Some(st) = &self.daemon.startup else { return true };
+            let report = match st.rx.try_recv() {
                 Ok(r) => Some(r),
-                Err(std::sync::mpsc::TryRecvError::Empty) if since.elapsed() < STARTUP_WAIT => {
+                Err(std::sync::mpsc::TryRecvError::Empty) if st.since.elapsed() < STARTUP_WAIT => {
                     self.ctx.request_repaint_after(Duration::from_millis(30));
                     return false;
                 }
                 Err(_) => None,
             };
+            let phase = *st.phase.lock().unwrap_or_else(|e| e.into_inner());
             self.daemon.startup = None;
-            if let Some(r) = report.and_then(|r| r.retired) {
+            let Some(report) = report else {
+                // Se venció la espera con un daemon ajeno cerrándose: sus agentes pueden seguir
+                // vivos, así que no se retoman (los paneles abren en su carpeta, sin `--resume`).
+                if phase == crate::daemon::Phase::Retiring {
+                    self.daemon.hold_resume = true;
+                    self.toast(t("toast.daemon_resume_held").to_string());
+                }
+                return true;
+            };
+            if let Some(r) = report.retired {
                 let key = if r.died { "toast.daemon_retired" } else { "toast.daemon_retire_failed" };
                 self.toast(tf(key, &[("why", &r.reason), ("pid", &r.pid.to_string())]));
+                if !r.died {
+                    self.daemon.hold_resume = true;
+                }
+            }
+            if let Some((pid, why)) = report.left {
+                // Otro nictalope lo está usando: los paneles corren dentro de esta app, sin aviso extra.
+                self.daemon.warned_local = true;
+                self.toast(tf("toast.daemon_foreign", &[("why", &why), ("pid", &pid.to_string())]));
             }
         }
         true
+    }
+
+    /// ¿Hay que restaurar sin `--resume`? (ver `hold_resume`).
+    pub(super) fn daemon_holds_resume(&self) -> bool {
+        self.daemon.hold_resume
     }
 
     /// Para state.json.
@@ -223,6 +263,13 @@ mod tests {
         assert_eq!(super::orphans(&[1], &[s(1, true), s(2, false)]), vec![2]);
         // Con otra ventana conectada (el 3), no se toca nada.
         assert!(super::orphans(&[1], &[s(1, true), s(2, false), s(3, true)]).is_empty());
+    }
+
+    /// Mientras se espera el arranque, el estado (sin pestañas todavía) no pisa state.json.
+    #[test]
+    fn no_state_writes_while_restore_waits() {
+        assert!(!super::state_writable(true));
+        assert!(super::state_writable(false));
     }
 
     #[test]

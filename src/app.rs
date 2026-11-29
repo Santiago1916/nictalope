@@ -538,7 +538,11 @@ impl App {
                     }
                     return Some(Node::Leaf(id));
                 }
-                let cmd = state::resume_command(agent.as_deref(), session_id.as_deref(), command.as_deref());
+                // Si un daemon ajeno no terminó de cerrarse, su agente puede seguir vivo: sin `--resume`.
+                let cmd = match self.daemon_holds_resume() {
+                    true => None,
+                    false => state::resume_command(agent.as_deref(), session_id.as_deref(), command.as_deref()),
+                };
                 *restored += cmd.is_some() as usize;
                 let cwd = cwd.clone().filter(|c| c.is_dir());
                 let id = self.spawn_pane(cwd, cmd.as_deref(), self.grid_size(self.last_area), profile.clone())?;
@@ -1226,6 +1230,10 @@ impl App {
     }
 
     fn save_state(&mut self, force: bool) {
+        // Antes de restaurar, el estado en memoria no tiene las pestañas: guardarlo perdería la sesión.
+        if !daemon_view::state_writable(self.pending_restore.is_some()) {
+            return;
+        }
         if !force && self.last_save_at.elapsed() < Duration::from_secs(3) {
             return;
         }

@@ -91,11 +91,20 @@ pub fn own_exe() -> io::Result<PathBuf> {
     std::env::current_exe().map(normal)
 }
 
-/// El par es del mismo usuario. Devuelve su pid.
+/// Un pid al que se le puede mandar una señal: ni 0 (`SO_PEERCRED` lo da si el par está en otro
+/// espacio de pids, y `kill(0, …)` es «a todo mi grupo»), ni 1, ni negativo, ni el propio.
+pub fn signalable(pid: i32) -> bool {
+    pid > 1 && pid as u32 != std::process::id()
+}
+
+/// El par es del mismo usuario (y tiene un pid que se puede señalar). Devuelve su pid.
 pub fn same_user(s: &UnixStream) -> io::Result<i32> {
     let (uid, pid) = cred(s)?;
     if uid != unsafe { libc::getuid() } {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "el par es de otro usuario"));
+    }
+    if pid <= 1 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("pid del par inválido ({pid})")));
     }
     Ok(pid)
 }
@@ -163,6 +172,15 @@ pub fn read_key(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn never_signal_ourselves_or_the_group() {
+        assert!(!signalable(0));
+        assert!(!signalable(1));
+        assert!(!signalable(-5));
+        assert!(!signalable(std::process::id() as i32));
+        assert!(signalable(std::process::id() as i32 + 1));
+    }
 
     #[test]
     fn keys() {

@@ -66,6 +66,8 @@ struct Client {
     conn: u64,
     tx: Sender<Vec<u8>>,
     queued: Arc<AtomicUsize>,
+    /// El hilo escritor terminó (la app se fue): la cola ya no baja.
+    dead: Arc<AtomicBool>,
     stream: UnixStream,
 }
 
@@ -73,8 +75,9 @@ impl Client {
     fn new(conn: u64, stream: &UnixStream) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let queued = Arc::new(AtomicUsize::new(0));
+        let dead = Arc::new(AtomicBool::new(false));
         let mut out = stream.try_clone()?;
-        let q = queued.clone();
+        let (q, d) = (queued.clone(), dead.clone());
         std::thread::Builder::new().name("nictalope-daemon-out".into()).spawn(move || {
             for bytes in rx {
                 q.fetch_sub(bytes.len(), Ordering::SeqCst);
@@ -82,9 +85,10 @@ impl Client {
                     break;
                 }
             }
+            d.store(true, Ordering::SeqCst);
             let _ = out.shutdown(std::net::Shutdown::Write);
         })?;
-        Ok(Self { conn, tx, queued, stream: stream.try_clone()? })
+        Ok(Self { conn, tx, queued, dead, stream: stream.try_clone()? })
     }
 
     /// Encola sin bloquear.
@@ -513,7 +517,7 @@ fn spawn_session(shared: &Arc<Shared>, spec: SpawnSpec) -> io::Result<Arc<Sessio
 /// sin leer más del PTY) a que la app lea; si en `stall_cut` no lee nada, se la desconecta.
 fn forward(s: &Session, bytes: &[u8], limit: usize, stall_cut: Duration) {
     let frame = Frame::Data(bytes.to_vec()).encode();
-    let (conn, queued) = {
+    let (conn, queued, dead) = {
         let mut st = s.state();
         st.ring.push(bytes);
         let Some(c) = &st.client else { return };
@@ -521,13 +525,17 @@ fn forward(s: &Session, bytes: &[u8], limit: usize, stall_cut: Duration) {
             c.push(frame);
             return;
         }
-        (c.conn, c.queued.clone())
+        (c.conn, c.queued.clone(), c.dead.clone())
     };
     s.stalled.store(true, Ordering::SeqCst);
     let mut last = queued.load(Ordering::SeqCst);
     let mut progress = Instant::now();
     let ok = loop {
         std::thread::sleep(Duration::from_millis(5));
+        // La app se fue (o la reemplazó otra): no hay a quién esperar.
+        if dead.load(Ordering::SeqCst) || !s.state().client.as_ref().is_some_and(|c| c.conn == conn) {
+            break false;
+        }
         let q = queued.load(Ordering::SeqCst);
         if q < last {
             last = q;

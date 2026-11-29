@@ -103,9 +103,10 @@ pub enum Probe {
 }
 
 impl Probe {
-    /// Pid de un daemon que no es para nosotros (otra versión u otro binario).
+    /// Pid de un daemon que no es para nosotros (otra versión u otro binario). Nunca un pid que no
+    /// se pueda señalar (0, 1, el propio).
     pub fn stranger(&self) -> Option<(i32, String)> {
-        match self {
+        let found = match self {
             Probe::Incompatible { pid, reason } => Some((*pid, reason.clone())),
             Probe::Foreign { pid, exe } => Some((
                 *pid,
@@ -115,6 +116,19 @@ impl Probe {
                 },
             )),
             _ => None,
+        };
+        found.filter(|(pid, _)| peer::signalable(*pid))
+    }
+
+    /// ¿Se lo puede cerrar al abrir la app sin romperle nada a nadie? Uno de otra versión, sí (sus
+    /// paneles no se pueden reconectar). Uno de otro binario solo si su ejecutable ya no existe (se
+    /// actualizó o se borró): si existe, puede estar sirviendo a otra ventana abierta (la app
+    /// instalada mientras corre un `cargo run`), y cerrarlo le mataría los agentes.
+    pub fn retirable(&self) -> bool {
+        match self {
+            Probe::Incompatible { .. } => true,
+            Probe::Foreign { exe: Some(e), .. } => !e.exists(),
+            _ => false,
         }
     }
 }
