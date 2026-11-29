@@ -2428,8 +2428,8 @@ impl App {
                                                     Some((c.root.clone(), crate::cauce::Op::Release, task.clone(), who.clone()));
                                                 ui.close();
                                             }
-                                            // Cerrar con evidencia: solo lo que tomó el runner de este panel.
-                                            if *who == runner && ui.small_button(t("cauce.close")).clicked() {
+                                            // Cerrar con evidencia, como el runner que la tomó (igual que soltar).
+                                            if ui.small_button(t("cauce.close")).clicked() {
                                                 cauce_req =
                                                     Some((c.root.clone(), crate::cauce::Op::Done, task.clone(), who.clone()));
                                                 ui.close();
