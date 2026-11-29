@@ -1631,7 +1631,9 @@ impl App {
                 continue;
             }
             self.flight_event(&ev);
+            let (pane, at) = (ev.pane, ev.at);
             self.handle_bridge(ev, window_focused);
+            self.flight_sample(pane, at);
         }
         // Los pedidos que Claude ya dejó de esperar se quitan (Claude muestra su propio prompt).
         // Los de agy siguen hasta que agy avise otro estado.

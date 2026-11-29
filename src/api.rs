@@ -185,6 +185,7 @@ pub fn dispatch(msg: &Value, tx: &Sender<BridgeEvent>, ctx: &eframe::egui::Conte
         event: EVENT.into(),
         payload: call.to_payload(),
         reply: Some(reply_tx),
+        at: crate::flight::now_ms(),
     };
     if tx.send(ev).is_err() {
         return err("nictalope se está cerrando");

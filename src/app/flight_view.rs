@@ -62,6 +62,15 @@ impl App {
         self.flight = Some(f);
     }
 
+    /// Recién atendido un evento del puente: anota el estado del panel con la hora en que llegó (no la
+    /// de ahora, que con la ventana tapada puede ser mucho después).
+    pub(super) fn flight_sample(&mut self, id: PaneId, at: flight::Ms) {
+        let Some(p) = self.panes.get(&id) else { return };
+        if let Some(h) = &p.hook {
+            self.flight_rec.sample(id, p.session_id.as_deref(), h.working, h.needs_permission, at);
+        }
+    }
+
     /// En cada cuadro: anota el estado de los paneles cuyo agente avisa por hooks.
     pub(super) fn flight_tick(&mut self) {
         let now = flight::now_ms();
@@ -86,7 +95,7 @@ impl App {
         let res = &pay["tool_response"];
         let failed = res["success"] == false || res["is_error"] == true;
         let session = p.session_id.clone();
-        self.flight_rec.tool(ev.pane, session.as_deref(), name, summary, failed, flight::now_ms());
+        self.flight_rec.tool(ev.pane, session.as_deref(), name, summary, failed, ev.at);
     }
 
     /// NICTALOPE_DEMO_FLIGHT_WHEEL="x,y,dy[,ms]": a los ms (6000 por defecto) pone el ratón en (x, y)

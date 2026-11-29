@@ -465,6 +465,8 @@ impl Recorder {
     pub fn sample(&mut self, pane: PaneId, session: Option<&str>, working: bool, asking: bool, now: Ms) {
         let l = self.live(pane, session);
         let Some(m) = next_mark(l.last(), working, asking) else { return };
+        // Los eventos del puente traen la hora en que llegaron: nunca antes que el último cambio anotado.
+        let now = l.marks.last().map_or(now, |(t, _)| now.max(*t));
         l.marks.push((now, m));
         let run = l.run().unwrap_or(now);
         self.append(session, json!({"run": run, "t": now, "m": m.key()}));
@@ -904,6 +906,23 @@ mod tests {
         assert_eq!(r.get(7).unwrap().marks, vec![(30 * S, Mark::Working)]);
         r.retain(|id| id != 7);
         assert!(r.get(7).is_none());
+    }
+
+    #[test]
+    fn bridge_events_keep_their_arrival_time() {
+        // Ventana tapada: el agente trabajó de los 0 a los 300 s y la app recién atiende todo a los 1800 s.
+        // Cada evento se anota con la hora en que llegó, y el cuadro de ahora ya no cambia nada.
+        let mut r = Recorder::new(None);
+        r.sample(1, Some("s"), true, false, 0);
+        r.tool(1, Some("s"), "Edit", "a.rs".into(), false, 120 * S);
+        r.sample(1, Some("s"), false, false, 300 * S);
+        r.sample(1, Some("s"), false, false, 1800 * S);
+        let live = r.get(1).unwrap();
+        assert_eq!(live.marks, vec![(0, Mark::Working), (300 * S, Mark::Done)]);
+        assert_eq!(live.tools[0].at, 120 * S);
+        // Un evento que llegó antes que el último cambio anotado no lo deja fuera de orden.
+        r.sample(1, Some("s"), true, false, 200 * S);
+        assert_eq!(r.get(1).unwrap().marks.last(), Some(&(300 * S, Mark::Working)));
     }
 
     #[test]
