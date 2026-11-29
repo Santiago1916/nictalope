@@ -75,9 +75,9 @@ impl App {
         for &(id, rect, inner) in panes {
             let title = self.display_name(id);
             let Some(p) = self.panes.get(&id) else { continue };
-            let key = a11y::key(p.changes, &p.term.lock());
-            let before = self.a11y.rebuilds;
             let mask = self.cfg.secrets.mask;
+            let key = a11y::key(p.changes, &p.term.lock(), mask && self.guard.screen.revealed().is_none());
+            let before = self.a11y.rebuilds;
             let guard = &mut self.guard.screen;
             let (screen, stale) = self.a11y.get(id, key, Instant::now(), || {
                 let term = p.term.lock();

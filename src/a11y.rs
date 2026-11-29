@@ -116,8 +116,8 @@ pub fn snapshot<T: EventListener>(term: &Term<T>, hidden: &[crate::secrets_guard
                 continue;
             }
             let mut s = String::new();
-            let line_no = visible as i32 - offset;
-            if hidden.iter().any(|h| h.line == line_no && h.cols.contains(&c)) {
+            // `Hidden.line` es la fila de la vista (como en `Pane::paint`), no la línea de la grilla.
+            if hidden.iter().any(|h| h.line == visible as i32 && h.cols.contains(&c)) {
                 s.push(crate::secrets_guard::DOT);
             } else {
                 s.push(cell.c);
@@ -169,12 +169,15 @@ pub fn word_starts(text: &str) -> Vec<u8> {
 }
 
 /// Lo que dice si la foto de un panel sigue valiendo: salida, scroll, tamaño y cursor.
-pub type Key = (u64, usize, usize, usize, i32, usize);
+/// (cambios, scroll, columnas, filas, línea y columna del cursor, ¿secretos tapados?).
+pub type Key = (u64, usize, usize, usize, i32, usize, bool);
 
 /// La clave del panel ahora: `changes` (sube con cada salida) más el scroll, el tamaño y el cursor.
-pub fn key<T>(changes: u64, term: &Term<T>) -> Key {
+/// `masked`: si los secretos se están tapando ahora (no mientras se muestran con ⌘⌥V, ni con `mask` apagado);
+/// si cambia, la foto se rehace aunque la pantalla no se haya movido.
+pub fn key<T>(changes: u64, term: &Term<T>, masked: bool) -> Key {
     let g = term.grid();
-    (changes, g.display_offset(), g.columns(), g.screen_lines(), g.cursor.point.line.0, g.cursor.point.column.0)
+    (changes, g.display_offset(), g.columns(), g.screen_lines(), g.cursor.point.line.0, g.cursor.point.column.0, masked)
 }
 
 /// Tiempo mínimo entre dos fotos del mismo panel.
@@ -247,6 +250,18 @@ mod tests {
     }
 
     #[test]
+    fn masked_cells_follow_the_scroll() {
+        use alacritty_terminal::grid::Scroll;
+        let mut t = term(20, 3, "a\r\nb\r\nkey abcdef\r\nc\r\nd\r\n$ ");
+        t.scroll_display(Scroll::Delta(1));
+        // La fila 0 de la vista es ahora "key abcdef": ahí se tapa, aunque en la grilla sea otra línea.
+        let hidden = [crate::secrets_guard::Hidden { line: 0, cols: 4..8 }];
+        let s = snapshot(&t, &hidden);
+        let dot = crate::secrets_guard::DOT.to_string().repeat(4);
+        assert_eq!(s.text().lines().next(), Some(format!("key {dot}ef").as_str()));
+    }
+
+    #[test]
     fn empty_screen_keeps_cursor_line() {
         let t = term(10, 4, "");
         let s = snapshot(&t, &[]);
@@ -295,15 +310,15 @@ mod tests {
         let id = PaneId::default();
         let t0 = Instant::now();
         let later = t0 + MIN_REBUILD;
-        let key = (1, 0, 80, 24, 0, 0);
+        let key = (1, 0, 80, 24, 0, 0, true);
         c.get(id, key, t0, Screen::default);
         let (_, stale) = c.get(id, key, later, || panic!("no debía rehacerse"));
         assert!(!stale);
         assert_eq!(c.rebuilds, 1);
         // Cambió, pero hace muy poco de la última foto: se queda la anterior y avisa.
-        let (_, stale) = c.get(id, (2, 0, 80, 24, 0, 0), t0, || panic!("muy pronto"));
+        let (_, stale) = c.get(id, (2, 0, 80, 24, 0, 0, true), t0, || panic!("muy pronto"));
         assert!(stale);
-        c.get(id, (2, 0, 80, 24, 0, 0), later, Screen::default);
+        c.get(id, (2, 0, 80, 24, 0, 0, true), later, Screen::default);
         assert_eq!(c.rebuilds, 2);
         c.retain(|_| false);
         c.get(id, key, later, Screen::default);

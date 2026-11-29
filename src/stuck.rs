@@ -353,12 +353,17 @@ pub fn normalize(text: &str) -> String {
 pub struct Watch {
     pub path: PathBuf,
     offset: u64,
+    /// Se está descartando una línea cortada (la primera al empezar por el final, o una más larga que
+    /// `max_read`) hasta su salto de línea.
+    skipping: bool,
+    /// Tope por pasada (`MAX_READ`; los tests usan uno chico).
+    max_read: u64,
     pub det: Detector,
 }
 
 impl Watch {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, offset: 0, det: Detector::default() }
+        Self { path, offset: 0, skipping: false, max_read: MAX_READ, det: Detector::default() }
     }
 
     /// Lee lo nuevo, hasta el último salto de línea completo. `true` si leyó algo.
@@ -367,31 +372,42 @@ impl Watch {
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
         if len < self.offset {
             // Se truncó o se reemplazó: se empieza de nuevo.
-            *self = Watch::new(self.path.clone());
+            *self = Watch { max_read: self.max_read, ..Watch::new(self.path.clone()) };
         }
         if len == self.offset {
             return false;
         }
-        let mut skip_partial = false;
         if self.offset == 0 && len > TAIL_START {
             self.offset = len - TAIL_START;
-            skip_partial = true;
+            self.skipping = true;
         }
         if f.seek(SeekFrom::Start(self.offset)).is_err() {
             return false;
         }
-        let mut reader = BufReader::new(f.by_ref().take((len - self.offset).min(MAX_READ)));
+        let limit = (len - self.offset).min(self.max_read);
+        let mut reader = BufReader::new(f.by_ref().take(limit));
         let mut buf = Vec::new();
         let mut read = false;
+        let mut consumed = 0u64;
         loop {
             buf.clear();
             let Ok(n) = reader.read_until(b'\n', &mut buf) else { break };
-            if n == 0 || buf.last() != Some(&b'\n') {
-                break; // línea a medio escribir: se relee la próxima vez
+            if n == 0 {
+                break;
             }
+            if buf.last() != Some(&b'\n') {
+                // Si llenó toda la pasada sin salto, la línea es más larga que el tope (p. ej. imágenes en
+                // base64): se descarta hasta su salto, para no releer lo mismo cada segundo sin avanzar.
+                // Si no, es una línea a medio escribir: se relee la próxima vez.
+                if consumed + n as u64 == limit && limit == self.max_read {
+                    self.offset += n as u64;
+                    self.skipping = true;
+                }
+                break;
+            }
+            consumed += n as u64;
             self.offset += n as u64;
-            if skip_partial {
-                skip_partial = false;
+            if std::mem::take(&mut self.skipping) {
                 continue;
             }
             read = true;
@@ -483,6 +499,25 @@ pub fn scan(path: &std::path::Path, cfg: &StuckConfig) -> Option<Stuck> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_longer_than_a_pass_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("nictalope-stuck-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let user = r#"{"type":"user","message":{"role":"user","content":"hola"}}"#;
+        let long = format!(r#"{{"type":"user","message":{{"content":"{}"}}}}"#, "x".repeat(300));
+        std::fs::write(&path, format!("{user}\n{long}\n{user}\n")).unwrap();
+        let mut w = Watch { max_read: 100, ..Watch::new(path.clone()) };
+        // Cada pasada avanza: la línea larga se descarta y la que sigue se lee.
+        let mut passes = 0;
+        while w.offset < std::fs::metadata(&path).unwrap().len() && passes < 20 {
+            w.poll();
+            passes += 1;
+        }
+        assert_eq!(w.offset, std::fs::metadata(&path).unwrap().len(), "se quedó trabado en la línea larga");
+        std::fs::remove_dir_all(&dir).ok();
+    }
     use serde_json::json;
 
     /// Arma un transcript sintético con la forma de los de Claude Code.

@@ -2172,7 +2172,8 @@ impl App {
     // ---------------------------------------------------------------- vistas
 
     fn display_name(&self, id: PaneId) -> String {
-        let p = &self.panes[&id];
+        // Un cuadro o aviso puede seguir mostrando un panel que ya se cerró: nunca debe tumbar la app.
+        let Some(p) = self.panes.get(&id) else { return tf("pane.closed", &[("n", &id.to_string())]) };
         let proc = self.procs.get(&id);
         let title = clean_title(&p.title);
         if proc.and_then(|x| x.agent).is_some() && !title.is_empty() {
