@@ -725,11 +725,12 @@ input = false                   # true = graba también lo que tecleas (cuidado:
 # share_dir = "~/Pictures/nictalope"   # tarjetas PNG de «Compartir esta sesión»
 
 # API para los agentes: `nictalope split | send | read-screen | notify | list` desde un panel (docs/API.md).
-# Solo la usan los procesos de los paneles de nictalope (llevan el token en su entorno), por 127.0.0.1.
+# Solo la usan los procesos de los paneles de nictalope (cada panel lleva su token en su entorno), por 127.0.0.1.
+# Ojo: todo lo que corre en un panel (también las herramientas de un agente) hereda ese token.
 [api]
 enabled = true
-read_other_panes = true         # `read-screen --pane ID` de un panel que no es el tuyo
-send_other_panes = true         # `send --pane ID` a un panel que no es el tuyo
+read_other_panes = false        # true = `read-screen --pane ID` de un panel que no es el tuyo (ni abriste tú)
+send_other_panes = false        # true = `send --pane ID` a un panel que no es el tuyo (ni abriste tú)
 
 # Marcas de prompt (OSC 133) en zsh y bash, sin tocar tu ~/.zshrc: ⌘↑/⌘↓ saltan entre prompts,
 # ⌘⇧G copia la salida del último comando y clic derecho copia la del comando de abajo del ratón.

@@ -159,7 +159,7 @@ nictalope notify "Listo" "los tests pasan"    # te avisa
 nictalope list --json                         # qué hay abierto
 ```
 
-Va por el canal local de los hooks (solo 127.0.0.1, con un token que tienen solo los procesos de los paneles). Leer o escribir en otro panel se apaga en `[api]`. El protocolo está en [docs/API.md](docs/API.md).
+Va por el canal local de los hooks (solo 127.0.0.1) y cada panel tiene su propio token, así que un panel no puede hacerse pasar por otro. Leer o escribir en otros paneles viene apagado (salvo en los que abriste con `nictalope split`); se enciende en **Ajustes › Privacidad** o en `[api]`. El protocolo está en [docs/API.md](docs/API.md).
 
 ![Un agente abre un panel, le manda los tests y lee su salida](docs/img/api.png)
 

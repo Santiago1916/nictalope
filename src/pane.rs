@@ -238,6 +238,9 @@ pub struct Pane {
     pub marks: crate::shell_marks::Marks,
     /// Sube con cada salida del programa: el texto para los lectores de pantalla se rehace solo si cambió.
     pub changes: u64,
+    /// El panel que lo abrió por la API (`nictalope split`): ese puede leerlo y escribirle aunque
+    /// `[api] read_other_panes` y `send_other_panes` estén apagados.
+    pub opened_by: Option<PaneId>,
 }
 
 impl Pane {
@@ -348,6 +351,7 @@ impl Pane {
             mouse_held: None,
             mouse_last: None,
             changes: 0,
+            opened_by: None,
             shell: shell_name,
             rec,
             marks,

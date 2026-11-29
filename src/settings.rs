@@ -411,13 +411,13 @@ mod tests {
         let mut o = file.clone();
         o.quick_enabled = true;
         o.quick_hotkey = QUICK_ALTERNATIVE.into();
-        o.api_send_other = false;
+        o.api_send_other = true;
         o.secrets_warn = false;
         let out = write_changes(text, &look, &look, &o, &file).unwrap().unwrap();
         let back = cfg(&out);
         assert_eq!(Options::from_config(&back), o);
         assert!(back.quick_terminal.enabled && back.quick_terminal.hotkey == "alt+space");
-        assert!(!back.api.send_other_panes && back.api.read_other_panes && !back.secrets.warn);
+        assert!(back.api.send_other_panes && !back.api.read_other_panes && !back.secrets.warn);
         assert_eq!(text.lines().zip(out.lines()).filter(|(a, b)| a != b).count(), 4);
         let line = out.lines().find(|l| l.starts_with("send_other_panes")).unwrap();
         let old = text.lines().find(|l| l.starts_with("send_other_panes")).unwrap();

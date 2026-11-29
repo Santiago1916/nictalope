@@ -2,15 +2,15 @@
 //! abrir paneles, escribir en ellos, leer su pantalla, avisar y listar lo que hay
 //! (`nictalope split | send | read-screen | notify | list`; ver `docs/API.md`).
 //!
-//! Va por el mismo canal local de los hooks (`bridge.rs`: TCP en 127.0.0.1 con el token de esta
-//! ejecución, que solo tienen los procesos de los paneles en su entorno). A diferencia de la
-//! mayoría de los hooks es de ida y vuelta: el pedido es una línea JSON y la respuesta otra.
+//! Va por el mismo canal local de los hooks (`bridge.rs`: TCP en 127.0.0.1 con el token de cada
+//! panel, que solo tienen los procesos de ese panel en su entorno). A diferencia de la mayoría de
+//! los hooks es de ida y vuelta: el pedido es una línea JSON y la respuesta otra.
 //!
-//! Pedido:    `{"token": "…", "pane": "3", "cmd": "send", "target": 5, "text": "ls", "enter": true}`
+//! Pedido:    `{"token": "…", "cmd": "send", "target": 5, "text": "ls", "enter": true}`
 //! Respuesta: `{"ok": true, "result": …}` o `{"ok": false, "error": "…"}`
 //!
-//! `pane` es el panel que corre el comando (`NICTALOPE_PANE_ID`); `target`, el que se pidió con
-//! `--pane` (sin él, el mismo `pane`).
+//! El panel que corre el comando sale del token (nunca del pedido); `target` es el que se pidió
+//! con `--pane` (sin él, el mismo panel).
 
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::TcpStream;
@@ -33,6 +33,9 @@ use crate::layout::PaneId;
 pub const EVENT: &str = "nictalope.api";
 /// Cuánto espera el canal a que la app conteste (la app contesta en el cuadro siguiente).
 pub const REPLY_WAIT: Duration = Duration::from_secs(10);
+/// Un pedido que la app ve más tarde que esto ya no se ejecuta: el CLI está por decir «no
+/// respondió» (o ya lo dijo), y ejecutarlo igual haría que un reintento lo hiciera dos veces.
+pub const RUN_WITHIN: Duration = Duration::from_secs(8);
 /// Tope de líneas de `read-screen --lines` (el historial tampoco guarda más que `scrollback`).
 pub const MAX_LINES: usize = 100_000;
 
@@ -42,15 +45,17 @@ pub const MAX_LINES: usize = 100_000;
 pub struct ApiConfig {
     /// Atender los pedidos de `nictalope split|send|read-screen|notify|list`.
     pub enabled: bool,
-    /// `read-screen --pane` de un panel que no es el que corre el comando.
+    /// `read-screen --pane` de un panel que no es el que corre el comando (ni uno que abrió él).
     pub read_other_panes: bool,
-    /// `send --pane` a un panel que no es el que corre el comando.
+    /// `send --pane` a un panel que no es el que corre el comando (ni uno que abrió él).
     pub send_other_panes: bool,
 }
 
 impl Default for ApiConfig {
+    /// Apagados de fábrica: cualquier proceso del panel (también las herramientas de un agente)
+    /// hereda su token, así que leer o escribir en tus otros paneles se enciende a propósito.
     fn default() -> Self {
-        Self { enabled: true, read_other_panes: true, send_other_panes: true }
+        Self { enabled: true, read_other_panes: false, send_other_panes: false }
     }
 }
 
@@ -107,10 +112,17 @@ pub enum Access {
 }
 
 /// El panel sobre el que actúa un pedido: el de `--pane` o, sin él, el que corre el comando.
-/// Leer o escribir en otro panel se puede apagar en `[api]`.
-pub fn resolve_target(caller: Option<PaneId>, target: Option<PaneId>, access: Access, cfg: &ApiConfig) -> Result<PaneId, String> {
-    let id = target.or(caller).ok_or("no se sabe qué panel: usa --pane ID")?;
-    let other = Some(id) != caller;
+/// Leer o escribir en otro panel se puede apagar en `[api]` (y viene apagado); los paneles que
+/// abrió el mismo que pregunta (`opened_by_caller`, con `nictalope split`) cuentan como suyos.
+pub fn resolve_target(
+    caller: PaneId,
+    target: Option<PaneId>,
+    access: Access,
+    cfg: &ApiConfig,
+    opened_by_caller: impl Fn(PaneId) -> bool,
+) -> Result<PaneId, String> {
+    let id = target.unwrap_or(caller);
+    let other = id != caller && !opened_by_caller(id);
     match access {
         Access::Read if other && !cfg.read_other_panes => {
             Err("leer otro panel está apagado en el config ([api] read_other_panes = false)".into())
@@ -147,7 +159,8 @@ pub fn parse_response(line: &str) -> Result<Value, String> {
 /// Un pedido ya validado, tal como lo recibe la app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
-    pub caller: Option<PaneId>,
+    /// El panel que corre el comando: el dueño del token, no lo que diga el pedido.
+    pub caller: PaneId,
     pub request: Request,
 }
 
@@ -159,29 +172,31 @@ impl Call {
 
     pub fn from_payload(v: &Value) -> Option<Self> {
         let request = serde_json::from_value(v["request"].clone()).ok()?;
-        Some(Self { caller: v["caller"].as_u64(), request })
+        Some(Self { caller: v["caller"].as_u64()?, request })
     }
 }
 
-/// Interpreta una línea del canal (ya con el token comprobado).
-pub fn parse_message(msg: &Value) -> Result<Call, String> {
+/// Interpreta una línea del canal. `caller` es el panel dueño del token (ya comprobado): un
+/// `pane` en el pedido no cuenta.
+pub fn parse_message(msg: &Value, caller: PaneId) -> Result<Call, String> {
     let request: Request = serde_json::from_value(msg.clone()).map_err(|e| format!("pedido inválido: {e}"))?;
-    let caller = match &msg["pane"] {
-        Value::String(s) => s.parse().ok(),
-        v => v.as_u64(),
-    };
     Ok(Call { caller, request })
 }
 
+/// ¿El pedido que llegó a `at` ya venció cuando la app lo ve a `now`? (ms Unix)
+pub fn expired(at: crate::flight::Ms, now: crate::flight::Ms) -> bool {
+    now.saturating_sub(at) >= RUN_WITHIN.as_millis() as crate::flight::Ms
+}
+
 /// Atiende un pedido del canal: lo pasa a la app y devuelve la línea de respuesta.
-pub fn dispatch(msg: &Value, tx: &Sender<BridgeEvent>, ctx: &eframe::egui::Context) -> String {
-    let call = match parse_message(msg) {
+pub fn dispatch(msg: &Value, caller: PaneId, tx: &Sender<BridgeEvent>, ctx: &eframe::egui::Context) -> String {
+    let call = match parse_message(msg, caller) {
         Ok(c) => c,
         Err(e) => return err(&e),
     };
     let (reply_tx, reply_rx) = mpsc::channel();
     let ev = BridgeEvent {
-        pane: call.caller.unwrap_or_default(),
+        pane: call.caller,
         event: EVENT.into(),
         payload: call.to_payload(),
         reply: Some(reply_tx),
@@ -353,17 +368,21 @@ pub fn request(req: &Request) -> Result<Value, String> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
         .map_err(|e| format!("no se pudo hablar con nictalope ({e}): ¿se cerró la app?"))?;
     let mut msg = serde_json::to_value(req).map_err(|e| e.to_string())?;
+    // El panel que pregunta lo sabe la app por el token: no se manda.
     msg["token"] = json!(token);
-    if let Ok(pane) = std::env::var("NICTALOPE_PANE_ID") {
-        msg["pane"] = json!(pane);
+    let line = format!("{msg}\n");
+    if line.len() > crate::bridge::MAX_REQUEST {
+        return Err(format!("el pedido pasa de {} KiB: manda menos texto", crate::bridge::MAX_REQUEST / 1024));
     }
-    s.write_all(format!("{msg}\n").as_bytes()).map_err(|e| e.to_string())?;
+    s.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
     let _ = s.set_read_timeout(Some(REPLY_WAIT + Duration::from_secs(2)));
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).map_err(|e| format!("nictalope no respondió ({e})"))?;
     if line.trim().is_empty() {
-        // El canal corta sin contestar si el token no es el de esta ejecución.
-        return Err("nictalope no aceptó el pedido (¿el panel es de otra ejecución de nictalope?)".into());
+        // El canal corta sin contestar si el token no es de un panel abierto de esta ejecución.
+        return Err(
+            "nictalope no aceptó el pedido (¿el panel es de otra ejecución de nictalope, o de antes de actualizarla?)".into()
+        );
     }
     parse_response(&line)
 }
@@ -554,16 +573,27 @@ mod tests {
         let mut msg = serde_json::to_value(&req).unwrap();
         assert_eq!(msg["cmd"], "send");
         msg["token"] = json!("abc");
-        msg["pane"] = json!("3");
-        let call = parse_message(&msg).unwrap();
-        assert_eq!(call, Call { caller: Some(3), request: req });
+        // El panel que pregunta es el del token (3), aunque el pedido diga otro.
+        msg["pane"] = json!("5");
+        let call = parse_message(&msg, 3).unwrap();
+        assert_eq!(call, Call { caller: 3, request: req });
         assert_eq!(Call::from_payload(&call.to_payload()), Some(call));
         // Campos que faltan toman su valor por defecto; un comando desconocido es un error claro.
-        let call = parse_message(&json!({"cmd": "read-screen"})).unwrap();
-        assert_eq!(call, Call { caller: None, request: Request::ReadScreen { target: None, lines: None } });
-        assert!(parse_message(&json!({"cmd": "rm-rf"})).unwrap_err().starts_with("pedido inválido"));
-        assert!(parse_message(&json!({"cmd": "notify"})).is_err());
-        assert!(parse_message(&json!({"cmd": "send", "target": "cinco"})).is_err());
+        let call = parse_message(&json!({"cmd": "read-screen"}), 2).unwrap();
+        assert_eq!(call, Call { caller: 2, request: Request::ReadScreen { target: None, lines: None } });
+        assert!(parse_message(&json!({"cmd": "rm-rf"}), 1).unwrap_err().starts_with("pedido inválido"));
+        assert!(parse_message(&json!({"cmd": "notify"}), 1).is_err());
+        assert!(parse_message(&json!({"cmd": "send", "target": "cinco"}), 1).is_err());
+    }
+
+    #[test]
+    fn late_requests_are_dropped_not_run() {
+        let at = 1_000_000;
+        assert!(!expired(at, at));
+        assert!(!expired(at, at + RUN_WITHIN.as_millis() as i64 - 1));
+        assert!(expired(at, at + RUN_WITHIN.as_millis() as i64));
+        // Vence antes de que el canal deje de esperar: no se ejecuta algo que el CLI dio por perdido.
+        assert!(RUN_WITHIN < REPLY_WAIT);
     }
 
     #[test]
@@ -576,15 +606,20 @@ mod tests {
 
     #[test]
     fn other_panes_can_be_turned_off() {
-        let on = ApiConfig::default();
-        let off = ApiConfig { read_other_panes: false, send_other_panes: false, ..ApiConfig::default() };
-        assert_eq!(resolve_target(Some(3), None, Access::Read, &off), Ok(3));
-        assert_eq!(resolve_target(Some(3), Some(3), Access::Send, &off), Ok(3));
-        assert_eq!(resolve_target(Some(3), Some(4), Access::Read, &on), Ok(4));
-        assert!(resolve_target(Some(3), Some(4), Access::Read, &off).unwrap_err().contains("read_other_panes"));
-        assert!(resolve_target(Some(3), Some(4), Access::Send, &off).unwrap_err().contains("send_other_panes"));
-        assert_eq!(resolve_target(Some(3), Some(4), Access::Other, &off), Ok(4));
-        assert!(resolve_target(None, None, Access::Read, &on).unwrap_err().contains("--pane"));
+        let on = ApiConfig { read_other_panes: true, send_other_panes: true, ..ApiConfig::default() };
+        let off = ApiConfig::default();
+        let none = |_| false;
+        assert_eq!(resolve_target(3, None, Access::Read, &off, none), Ok(3));
+        assert_eq!(resolve_target(3, Some(3), Access::Send, &off, none), Ok(3));
+        assert_eq!(resolve_target(3, Some(4), Access::Read, &on, none), Ok(4));
+        assert!(resolve_target(3, Some(4), Access::Read, &off, none).unwrap_err().contains("read_other_panes"));
+        assert!(resolve_target(3, Some(4), Access::Send, &off, none).unwrap_err().contains("send_other_panes"));
+        assert_eq!(resolve_target(3, Some(4), Access::Other, &off, none), Ok(4));
+        // Un panel que abrió el mismo que pregunta (`nictalope split`) cuenta como suyo.
+        let mine = |id| id == 4;
+        assert_eq!(resolve_target(3, Some(4), Access::Send, &off, mine), Ok(4));
+        assert_eq!(resolve_target(3, Some(4), Access::Read, &off, mine), Ok(4));
+        assert!(resolve_target(3, Some(5), Access::Send, &off, mine).is_err());
     }
 
     #[test]
@@ -595,8 +630,10 @@ mod tests {
             (cfg.api.enabled, cfg.api.read_other_panes, cfg.api.send_other_panes),
             (d.enabled, d.read_other_panes, d.send_other_panes)
         );
-        let off: crate::config::Config = toml::from_str("[api]\nsend_other_panes = false").unwrap();
-        assert!(off.api.enabled && off.api.read_other_panes && !off.api.send_other_panes);
+        // De fábrica, ni leer ni escribir en otros paneles.
+        assert!(d.enabled && !d.read_other_panes && !d.send_other_panes);
+        let on: crate::config::Config = toml::from_str("[api]\nsend_other_panes = true").unwrap();
+        assert!(on.api.enabled && !on.api.read_other_panes && on.api.send_other_panes);
     }
 
     fn term_with(cols: usize, rows: usize, text: &str) -> Term<VoidListener> {
