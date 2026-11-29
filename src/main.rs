@@ -4,6 +4,7 @@
 use eframe::egui;
 
 mod app;
+mod bridge;
 mod cauce;
 mod config;
 mod i18n;
@@ -38,6 +39,13 @@ fn main() -> eframe::Result {
         };
         res.expect("no se pudo escribir el ícono");
         return Ok(());
+    }
+    // Lado del agente: hooks y statusLine de Claude Code (corren dentro de la sesión, sin ventana).
+    if args.get(1).map(String::as_str) == Some("hook") {
+        std::process::exit(bridge::hook_cli(args.get(2).map(String::as_str).unwrap_or("")));
+    }
+    if args.get(1).map(String::as_str) == Some("statusline") {
+        std::process::exit(bridge::statusline_cli());
     }
     // `nictalope secret set <nombre>` (lee el valor de la entrada estándar), `secret list`, `secret rm <nombre>`.
     if args.get(1).map(String::as_str) == Some("secret") {

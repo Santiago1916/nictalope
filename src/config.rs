@@ -85,6 +85,35 @@ impl Default for UiConfig {
 #[serde(default)]
 pub struct IntegrationsConfig {
     pub cauce: CauceConfig,
+    pub claude: ClaudeIntegration,
+    pub push: PushConfig,
+}
+
+/// Hooks y statusLine de Claude Code para el estado exacto, la bandeja de aprobaciones y las cuotas.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct ClaudeIntegration {
+    /// Pasarle a `claude` (abierto desde nictalope) sus hooks y statusLine con `--settings`.
+    pub hooks: bool,
+    /// Mostrar sus pedidos de permiso en el sidebar para aprobarlos desde ahí.
+    pub approvals: bool,
+    /// Listar las sesiones en segundo plano (`claude agents`).
+    pub background: bool,
+}
+
+impl Default for ClaudeIntegration {
+    fn default() -> Self {
+        Self { hooks: true, approvals: true, background: true }
+    }
+}
+
+/// Avisos al celular (opt-in, la única red además del aviso de versiones). Con ntfy:
+/// `url = "https://ntfy.sh/un-tema-dificil-de-adivinar"` y la app de ntfy en el teléfono.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct PushConfig {
+    pub enabled: bool,
+    pub url: String,
 }
 
 /// [cauce](https://github.com/ingeniomaps/cauce): planificación verificable para agentes.
@@ -497,6 +526,19 @@ allow_clipboard_write = true    # programas pueden copiar al portapapeles (OSC 5
 [integrations.cauce]
 enabled = true
 interval_secs = 30
+
+# Claude Code abierto desde nictalope recibe hooks y statusLine por sesión (tu settings.json no se toca):
+# estado exacto, bandeja de aprobaciones, tareas, subagentes y cuotas reales de 5 h y 7 días.
+[integrations.claude]
+hooks = true
+approvals = true
+background = true               # sesiones en segundo plano (claude agents)
+
+# Avisos al celular cuando un agente termina o pide permiso y la ventana no está al frente (opt-in).
+# Con ntfy: instala la app, suscríbete a un tema difícil de adivinar y ponlo aquí.
+[integrations.push]
+enabled = false
+url = ""                        # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
 
 [window]
 padding = 8.0

@@ -4,7 +4,7 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 
 ## Plan por versiones
 
-- **v0.2 «Saber y decidir»:**
+- **v0.2 «Saber y decidir»** (en curso; ya están el puente de hooks, la bandeja de aprobaciones, las cuotas, las tareas y subagentes, el segundo plano, los avisos al celular y el aviso de choques):
   - puente de hooks y statusLine de Claude sin tocar tu `settings.json`;
   - bandeja de aprobaciones en el sidebar;
   - cuotas reales de 5 h y 7 días, y costo;
