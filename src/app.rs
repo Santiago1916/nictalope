@@ -47,6 +47,7 @@ mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
 mod stuck_view;
+mod translucency_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -89,6 +90,8 @@ enum Filter {
 /// Colores de la interfaz (no del terminal).
 struct Ui {
     bg: Color32,
+    /// Fondo del sidebar, las pestañas y la barra de estado (translúcido con `[window] opacity`).
+    chrome: Color32,
     surface: Color32,
     text: Color32,
     muted: Color32,
@@ -103,6 +106,7 @@ impl Ui {
         let c = &cfg.colors;
         Self {
             bg: hex(&c.ui_background),
+            chrome: crate::translucency::chrome_fill(hex(&c.ui_background), &cfg.window),
             surface: hex(&c.ui_surface),
             text: hex(&c.ui_text),
             muted: hex(&c.ui_muted),
@@ -1582,6 +1586,7 @@ impl App {
             }
         };
         self.error = None;
+        self.translucency_reload(&cfg);
         let font_changed = cfg.font.path != self.cfg.font.path;
         if (cfg.font.size - self.cfg.font.size).abs() > f32::EPSILON {
             self.font_size = cfg.font.size;
@@ -3140,7 +3145,9 @@ impl App {
 
             let is_focused = *id == focused && has_focus;
             let painter = ui.painter_at(*rect);
-            painter.rect_filled(*rect, 0.0, self.theme.bg);
+            if self.theme.fill.is_opaque() {
+                painter.rect_filled(*rect, 0.0, self.theme.bg);
+            }
             p.paint(&painter, inner, self.cell, &font, self.glyph_h, &self.theme, View { focused: is_focused, marks: &marks });
             if let Some(h) = hints {
                 let offset = p.display_offset();
@@ -3952,11 +3959,12 @@ impl eframe::App for App {
         raw.events.append(&mut self.dev.raw);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.cfg_rx.try_recv().is_ok() {
             while self.cfg_rx.try_recv().is_ok() {}
             self.reload_config();
         }
+        self.window_fx(frame);
         self.drain_events();
         self.dev_inject(ui);
         let focused_now = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
@@ -3982,7 +3990,7 @@ impl eframe::App for App {
         self.measure_cell();
         self.sync_targets();
 
-        let ui_bg = self.ui.bg;
+        let ui_bg = self.ui.chrome;
         let sidebar = egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(self.cfg.sidebar.width)
@@ -4005,7 +4013,7 @@ impl eframe::App for App {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 2)))
             .show(ui, |ui| self.status_bar(ui));
-        let term_bg = self.theme.bg;
+        let term_bg = self.theme.fill;
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| {
             if self.ide_diff_visible() {
                 self.ide_diff_ui(ui)
@@ -4051,7 +4059,7 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        self.ui.bg.to_normalized_gamma_f32()
+        crate::translucency::clear_color(self.ui.bg)
     }
 }
 

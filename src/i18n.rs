@@ -176,6 +176,12 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("drop.hint", "Soltar para ver en vista dividida", "Drop to view side by side", "Solte para ver lado a lado"),
     ("toast.restored", "Retomadas {n} conversaciones", "Resumed {n} conversations", "{n} conversas retomadas"),
     ("toast.theme", "Tema: {name}", "Theme: {name}", "Tema: {name}"),
+    (
+        "toast.translucency_restart",
+        "Reinicia nictalope para activar la ventana translúcida",
+        "Restart nictalope to turn on the translucent window",
+        "Reinicie o nictalope para ativar a janela translúcida",
+    ),
     ("toast.lang", "Idioma: {name}", "Language: {name}", "Idioma: {name}"),
     ("toast.split_tabs", "Pestañas en vista dividida", "Tabs side by side", "Abas lado a lado"),
     ("toast.split_session", "Sesión en vista dividida", "Session side by side", "Sessão lado a lado"),

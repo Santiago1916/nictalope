@@ -257,6 +257,10 @@ pub struct WindowConfig {
     pub padding: f32,
     pub width: f32,
     pub height: f32,
+    /// Opacidad del fondo (0.3–1.0); el texto queda opaco. Ver translucency.rs.
+    pub opacity: f32,
+    /// Desenfocar lo que hay detrás de la ventana (macOS).
+    pub blur: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -378,7 +382,7 @@ impl Default for ColorConfig {
 
 impl Default for WindowConfig {
     fn default() -> Self {
-        Self { padding: 8.0, width: 1280.0, height: 800.0 }
+        Self { padding: 8.0, width: 1280.0, height: 800.0, opacity: 1.0, blur: false }
     }
 }
 
@@ -633,6 +637,8 @@ url = ""                        # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
 padding = 8.0
 width = 1280.0
 height = 800.0
+opacity = 1.0                   # fondo translúcido de 0.3 a 1.0 (el texto queda opaco); bajarlo de 1.0 la primera vez pide reiniciar
+blur = false                    # desenfoca lo que hay detrás (macOS; se nota con opacity < 1)
 
 [sidebar]
 visible = true
@@ -796,5 +802,7 @@ mod tests {
         assert_eq!(cfg.sidebar.context_warn, d.sidebar.context_warn);
         assert_eq!(cfg.shell.integration, d.shell.integration);
         assert_eq!(cfg.shell.notify_after_secs, d.shell.notify_after_secs);
+        assert_eq!(cfg.window.opacity, d.window.opacity);
+        assert_eq!(cfg.window.blur, d.window.blur);
     }
 }

@@ -94,6 +94,8 @@ pub struct Mark {
 pub struct Theme {
     pub fg: Color32,
     pub bg: Color32,
+    /// Fondo pintado detrás de la grilla: `bg` con la opacidad de `[window] opacity` (igual a `bg` si es 1.0).
+    pub fill: Color32,
     pub cursor: Color32,
     pub selection: Color32,
     pub ansi: [Color32; 16],
@@ -107,7 +109,9 @@ impl Theme {
             ansi[i] = hex(&c.normal[i]);
             ansi[i + 8] = hex(&c.bright[i]);
         }
-        Self { fg: hex(&c.foreground), bg: hex(&c.background), cursor: hex(&c.cursor), selection: hex(&c.selection), ansi }
+        let bg = hex(&c.background);
+        let fill = crate::translucency::terminal_fill(bg, &cfg.window);
+        Self { fg: hex(&c.foreground), bg, fill, cursor: hex(&c.cursor), selection: hex(&c.selection), ansi }
     }
 
     fn indexed(&self, i: u8) -> Color32 {
@@ -527,7 +531,10 @@ impl Pane {
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, view: View) {
         let View { focused, marks } = view;
-        painter.rect_filled(rect, 0.0, theme.bg);
+        // Translúcido: el fondo ya lo pintó el panel central una sola vez (si se apilara, sería más opaco).
+        if theme.fill.is_opaque() {
+            painter.rect_filled(rect, 0.0, theme.bg);
+        }
         let term = self.term.lock();
         let content = term.renderable_content();
         let offset = content.display_offset as i32;

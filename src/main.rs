@@ -45,6 +45,7 @@ mod state;
 mod stuck;
 mod themes;
 mod tips;
+mod translucency;
 mod underline;
 mod updates;
 mod workflows;
@@ -100,6 +101,10 @@ fn main() -> eframe::Result {
         .with_inner_size([cfg.window.width, cfg.window.height])
         .with_drag_and_drop(true)
         .with_min_inner_size([480.0, 320.0]);
+    if translucency::init(&cfg.window) {
+        // Fondo translúcido: la ventana tiene que nacer transparente (no se cambia en caliente).
+        viewport = viewport.with_transparent(true);
+    }
     if platform::IS_MAC {
         // macOS: contenido debajo de la barra de título transparente (los botones quedan sobre el sidebar).
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
