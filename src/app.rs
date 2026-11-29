@@ -44,6 +44,7 @@ mod metrics_view;
 mod orchestrate_view;
 mod plugins_view;
 mod project_view;
+mod quick_view;
 mod reader_view;
 mod review_view;
 mod secrets_view;
@@ -240,6 +241,8 @@ pub struct App {
     stuck: stuck_view::StuckWatch,
     /// Lo que ven los lectores de pantalla de cada panel (ver a11y.rs).
     a11y: crate::a11y::Cache,
+    /// Terminal rápida: atajo global, su panel y su ventana.
+    quick: quick_view::Quick,
 }
 
 struct Approval {
@@ -404,6 +407,7 @@ impl App {
             git: Default::default(),
             stuck: Default::default(),
             a11y: Default::default(),
+            quick: quick_view::Quick::new(&ctx),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -421,6 +425,7 @@ impl App {
             app.error = config::insecure_permissions();
         }
         app.rebuild_pets();
+        app.quick_apply_config();
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
         install_fonts(&ctx, &app.cfg);
         app.apply_visuals();
@@ -799,6 +804,12 @@ impl App {
         }
         let (a, key) = (Action::RevealSecrets, "act.reveal_secrets");
         items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        items.push(Item {
+            choice: Choice::Action(Action::QuickTerminal),
+            title: t("act.quick_terminal").into(),
+            detail: String::new(),
+            cat: "cat.action",
+        });
         items.push(Item {
             choice: Choice::Welcome,
             title: t("act.show_welcome").into(),
@@ -1561,6 +1572,7 @@ impl App {
         }
         self.apply_visuals();
         self.rebuild_pets();
+        self.quick_apply_config();
     }
 
     fn apply_visuals(&self) {
@@ -2110,6 +2122,7 @@ impl App {
             Action::PrevPrompt => self.jump_prompt(true),
             Action::NextPrompt => self.jump_prompt(false),
             Action::CopyLastOutput => self.copy_last_output(),
+            Action::QuickTerminal => self.quick_toggle(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -4081,6 +4094,7 @@ impl eframe::App for App {
         self.cauce_done_ui(ui);
         self.dev_hooks();
         self.keyboard(ui);
+        self.quick_frame(ui);
         self.paint_toast(ui);
         self.save_state(false);
     }

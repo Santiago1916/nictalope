@@ -32,7 +32,8 @@ pub(super) struct Held {
 
 #[derive(Default)]
 pub(super) struct Guard {
-    held: VecDeque<Held>,
+    /// Lo que espera confirmación (la terminal rápida tiene su propia fila y la intercambia al dibujarse).
+    pub(super) held: VecDeque<Held>,
     pub screen: secrets_guard::Screen,
     /// Textos que ya se confirmaron (su huella): no se vuelve a preguntar por ellos.
     approved: HashSet<u64>,

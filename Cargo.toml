@@ -21,6 +21,8 @@ egui_commonmark = { version = "0.26.0", default-features = false, features = ["p
 epaint = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 keyring = "4.2.0"
 notify = "9.0.0"
+# Terminal rápida: atajo global del sistema (Carbon en macOS, sin permisos de accesibilidad; Win32; X11).
+global-hotkey = "0.10.0"
 # PNG comprimido para la tarjeta de compartir (ya venía con eframe/arboard).
 png = "0.18.1"
 # Handle nativo de la ventana para el desenfoque de fondo (la misma versión que trae eframe).
@@ -41,10 +43,11 @@ uuid = { version = "1.29.3", features = ["v4"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
-# macOS: desenfoque detrás de la ventana translúcida (NSVisualEffectView), con las versiones que ya trae eframe.
+# macOS: desenfoque detrás de la ventana translúcida (NSVisualEffectView) y la terminal rápida (foco de la
+# app de antes y pantalla del ratón), con las versiones que ya trae eframe.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAppearance", "NSResponder", "NSView", "NSVisualEffectView", "NSGraphics", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAppearance", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSVisualEffectView", "NSWorkspace", "libc", "objc2-core-foundation"] }
 
 # Linux: ventana nativa en X11 y Wayland.
 [target.'cfg(target_os = "linux")'.dependencies]

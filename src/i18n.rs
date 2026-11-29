@@ -783,6 +783,15 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("a11y.close_tip", "Cerrar la sugerencia", "Dismiss the tip", "Fechar a sugestão"),
     ("a11y.sessions", "Sesiones", "Sessions", "Sessões"),
     ("a11y.recording", "Grabando", "Recording", "Gravando"),
+    ("act.quick_terminal", "Terminal rápida (mostrar u ocultar)", "Quick terminal (show or hide)", "Terminal rápido (mostrar ou ocultar)"),
+    ("quick.error", "Terminal rápida: el sistema no aceptó el atajo ({e})", "Quick terminal: the system rejected the hotkey ({e})", "Terminal rápido: o sistema não aceitou o atalho ({e})"),
+    ("quick.invalid", "Terminal rápida: no entiendo el atajo «{k}» (p. ej. ctrl+grave, alt+space)", "Quick terminal: can't read the hotkey «{k}» (e.g. ctrl+grave, alt+space)", "Terminal rápido: não entendi o atalho «{k}» (ex.: ctrl+grave, alt+space)"),
+    ("quick.no_modifier", "Terminal rápida: «{k}» necesita ctrl, alt, shift o cmd (si no, esa tecla dejaría de escribirse)", "Quick terminal: «{k}» needs ctrl, alt, shift or cmd (otherwise that key would stop typing)", "Terminal rápido: «{k}» precisa de ctrl, alt, shift ou cmd (senão essa tecla deixaria de digitar)"),
+    ("quick.taken", "Terminal rápida: otra app ya usa «{k}»; elige otro en [quick_terminal] hotkey", "Quick terminal: another app already uses «{k}»; pick another in [quick_terminal] hotkey", "Terminal rápido: outro app já usa «{k}»; escolha outro em [quick_terminal] hotkey"),
+    ("quick.wayland", "Terminal rápida: Wayland no permite atajos globales; ábrela desde la barra de búsqueda", "Quick terminal: Wayland doesn't allow global hotkeys; open it from the search bar", "Terminal rápido: o Wayland não permite atalhos globais; abra pela barra de busca"),
+    ("tip.quick_terminal.title", "Una terminal a un atajo", "A terminal one hotkey away", "Um terminal a um atalho"),
+    ("tip.quick_terminal.body", "Con [quick_terminal] enabled = true, ⌃` baja una terminal desde arriba en cualquier app, y la esconde.", "With [quick_terminal] enabled = true, ⌃` drops a terminal from the top over any app, and hides it.", "Com [quick_terminal] enabled = true, ⌃` desce um terminal do topo em qualquer app, e o esconde."),
+    ("tip.quick_terminal.button", "Abrir config", "Open config", "Abrir config"),
 ];
 
 #[cfg(test)]

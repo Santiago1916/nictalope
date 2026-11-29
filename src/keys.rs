@@ -41,6 +41,7 @@ pub enum Action {
     CopyLastOutput,
     RevealSecrets,
     Flight,
+    QuickTerminal,
     GotoTab(usize),
 }
 
@@ -82,6 +83,7 @@ impl Action {
             "copy_last_output" => Self::CopyLastOutput,
             "reveal_secrets" => Self::RevealSecrets,
             "flight" => Self::Flight,
+            "quick_terminal" => Self::QuickTerminal,
             _ => return None,
         })
     }

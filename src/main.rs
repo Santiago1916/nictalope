@@ -35,6 +35,7 @@ mod platform;
 mod plugins;
 mod profiles;
 mod project;
+mod quick;
 mod reader;
 mod record;
 mod review;

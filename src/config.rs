@@ -42,6 +42,8 @@ pub struct Config {
     pub stuck: crate::stuck::StuckConfig,
     /// Secretos a la vista: taparlos en pantalla y avisar antes de copiarlos o mandarlos. Ver secrets_guard.rs.
     pub secrets: crate::secrets_guard::GuardConfig,
+    /// Terminal rápida con atajo global (`[quick_terminal]`). Ver quick.rs.
+    pub quick_terminal: crate::quick::QuickConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -334,6 +336,7 @@ impl Default for Config {
             api: crate::api::ApiConfig::default(),
             stuck: crate::stuck::StuckConfig::default(),
             secrets: crate::secrets_guard::GuardConfig::default(),
+            quick_terminal: crate::quick::QuickConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -714,6 +717,18 @@ tokens = 150000                 # tokens de salida sin ningún Edit/Write exitos
 minutes = 20                    # minutos trabajando sin editar ningún archivo (0 = no mirar)
 notify = true                   # aviso del sistema si la ventana no tiene el foco
 
+# Terminal rápida: un atajo global (funciona aunque nictalope no tenga el foco) baja una terminal
+# desde el borde superior, encima de todo; el mismo atajo la esconde y el foco vuelve a la app de antes.
+# Viene apagada: el atajo es de todo el sistema y le gana a las demás apps (⌃` abre la terminal de VS Code).
+# En macOS no pide permisos de accesibilidad; en Linux funciona con X11 (en Wayland no hay atajos globales).
+# También se abre desde la barra de búsqueda («Terminal rápida»), aunque esté apagada.
+[quick_terminal]
+enabled = false
+hotkey = "ctrl+grave"           # ctrl, alt (opt), shift, cmd + tecla; grave es la tecla `
+height = 40                     # alto en % de la pantalla (10 a 100)
+hide_on_escape = true           # Esc la esconde si el panel está en el prompt (sin programa corriendo)
+autohide = true                 # se esconde sola al pasar a otra ventana
+
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
 # background = "#0a0a0a"
@@ -763,6 +778,7 @@ notify = true                   # aviso del sistema si la ventana no tiene el fo
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
+# quick_terminal = ""            # sin atajo de fábrica dentro de la app (el global va en [quick_terminal])
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
@@ -829,5 +845,6 @@ mod tests {
         assert_eq!(cfg.shell.notify_after_secs, d.shell.notify_after_secs);
         assert_eq!(cfg.window.opacity, d.window.opacity);
         assert_eq!(cfg.window.blur, d.window.blur);
+        assert_eq!(cfg.quick_terminal, d.quick_terminal);
     }
 }
