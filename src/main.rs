@@ -14,6 +14,7 @@ use epaint as _;
 
 mod composer;
 mod config;
+mod context;
 mod finder;
 mod i18n;
 mod ide;

@@ -3,7 +3,7 @@
 //! base y las confirmaciones de «Quedarme con este» y «Descartar los demás».
 
 use super::*;
-use crate::attempts::{self, Attempt, AttemptSet, GitCmd, Totals};
+use crate::attempts::{self, Attempt, AttemptSet, GitCmd, SavedSet, Totals};
 use crate::composer;
 use crate::project::PaneSpec;
 use crate::review::{self, FileDiff, FileStatus, LineKind};
@@ -15,6 +15,10 @@ const TEXT_ID: &str = "attempts-text";
 const READY_WAIT: Duration = Duration::from_secs(4);
 /// Con hooks, el respiro entre el `SessionStart` y el pegado (que termine de dibujar su entrada).
 const AFTER_START: Duration = Duration::from_millis(1500);
+/// Cada cuánto se busca el panel restaurado de un intento de la ejecución anterior.
+const RELINK_EVERY: Duration = Duration::from_secs(1);
+/// Hasta cuándo se busca: los paneles restaurados aparecen en los primeros segundos.
+const RELINK_FOR: Duration = Duration::from_secs(30);
 
 /// Estado de los intentos (un solo campo en `App`).
 #[derive(Default)]
@@ -27,6 +31,12 @@ pub(super) struct Attempts {
     dev_step: usize,
     /// Corrimiento del cronograma de la demo (lo que se esperó en un `waitdone`).
     dev_offset: Duration,
+    /// Ya se leyeron los grupos guardados.
+    loaded: bool,
+    /// Lo último que se guardó en disco (para escribir solo cuando cambia).
+    saved: Vec<SavedSet>,
+    /// (próxima búsqueda, fin) de los paneles restaurados de los intentos.
+    relink: Option<(Instant, Instant)>,
 }
 
 /// Agente y perfil de un intento.
@@ -205,6 +215,8 @@ impl App {
                 sent: false,
                 done: false,
                 removed: false,
+                missing: false,
+                restored: false,
             })
             .collect();
         self.attempts.next_id += 1;
@@ -224,6 +236,9 @@ impl App {
     /// Pega el prompt en cada agente cuando está listo: con hooks, tras su `SessionStart` (que llega
     /// después de que confíes en la carpeta); sin hooks, unos segundos después de abrirlo.
     pub(super) fn tick_attempts(&mut self) {
+        self.restore_attempts();
+        self.relink_attempts();
+        self.persist_attempts();
         let now = Instant::now();
         let hooks = self.cfg.integrations.claude.hooks && self.bridge.is_some();
         let mut due = Vec::new();
@@ -250,6 +265,75 @@ impl App {
         }
         if waiting {
             self.ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    /// Al abrir: los grupos de la ejecución anterior (sus worktrees siguen en disco).
+    fn restore_attempts(&mut self) {
+        if std::mem::replace(&mut self.attempts.loaded, true) {
+            return;
+        }
+        let sets = attempts::load_from(&attempts::store_path());
+        self.attempts.saved = sets.iter().map(AttemptSet::to_saved).collect();
+        if sets.is_empty() {
+            return;
+        }
+        self.attempts.next_id = sets.iter().map(|s| s.id).max().unwrap_or(0).max(self.attempts.next_id);
+        let missing: usize = sets.iter().map(AttemptSet::missing_count).sum();
+        self.attempts.sets.extend(sets);
+        let now = Instant::now();
+        self.attempts.relink = Some((now, now + RELINK_FOR));
+        if missing > 0 {
+            self.toast(tf("attempts.restored_missing", &[("n", &missing.to_string())]));
+        }
+    }
+
+    /// Los paneles que se restauraron en la carpeta de un intento vuelven a ser suyos.
+    fn relink_attempts(&mut self) {
+        let Some((next, until)) = self.attempts.relink else { return };
+        let now = Instant::now();
+        if now < next {
+            return;
+        }
+        let pending = || {
+            self.attempts
+                .sets
+                .iter()
+                .flat_map(|s| s.attempts.iter())
+                .any(|a| a.restored && a.pane.is_none() && !a.removed && !a.missing)
+        };
+        if now >= until || !pending() {
+            self.attempts.relink = None;
+            return;
+        }
+        self.attempts.relink = Some((now + RELINK_EVERY, until));
+        let taken: Vec<PaneId> = self.attempts.sets.iter().flat_map(|s| s.attempts.iter()).filter_map(|a| a.pane).collect();
+        let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let free: Vec<(PaneId, PathBuf)> = self
+            .procs
+            .iter()
+            .filter(|(id, _)| !taken.contains(id) && self.panes.contains_key(id))
+            .filter_map(|(id, p)| p.cwd.as_deref().map(|c| (*id, canon(c))))
+            .collect();
+        for a in self.attempts.sets.iter_mut().flat_map(|s| s.attempts.iter_mut()) {
+            if !a.restored || a.pane.is_some() || a.removed || a.missing {
+                continue;
+            }
+            let path = canon(&a.path);
+            if let Some((id, _)) = free.iter().find(|(_, c)| *c == path) {
+                a.pane = Some(*id);
+            }
+        }
+        self.ctx.request_repaint_after(RELINK_EVERY);
+    }
+
+    /// Guarda los grupos cuando cambian (para retomarlos al reabrir nictalope).
+    fn persist_attempts(&mut self) {
+        let now: Vec<SavedSet> =
+            self.attempts.sets.iter().filter(|s| s.live().next().is_some()).map(AttemptSet::to_saved).collect();
+        if now != self.attempts.saved {
+            attempts::save_to(&attempts::store_path(), &now);
+            self.attempts.saved = now;
         }
     }
 
@@ -316,6 +400,10 @@ impl App {
             let body = match set.kept {
                 Some(k) => tf("attempts.card_kept", &[("n", &set.attempts[k].n.to_string())]),
                 None => tf("attempts.card_body", &[("done", &done.to_string()), ("n", &total.to_string())]),
+            };
+            let body = match set.missing_count() {
+                0 => body,
+                n => format!("{body} · {}", tf("attempts.card_missing", &[("n", &n.to_string())])),
             };
             egui::Frame::new()
                 .fill(self.ui.surface)
@@ -538,6 +626,10 @@ impl App {
         let Some(si) = self.set_index(set_id) else { return };
         let set = &self.attempts.sets[si];
         let a = &set.attempts[i];
+        if a.missing {
+            self.toast(tf("attempts.keep_missing", &[("n", &a.n.to_string())]));
+            return;
+        }
         let dirty = attempts::is_dirty(&a.path);
         if !dirty && attempts::commits_since(&a.path, &set.base) == 0 {
             self.toast(tf("attempts.nothing", &[("n", &a.n.to_string())]));
@@ -574,7 +666,11 @@ impl App {
                     label.push_str(&format!("  ·  {}", t("attempts.merged")));
                 }
                 // El que estás mirando (o el elegido) no se marca: «los demás».
-                DiscardItem { i, label, dirty: attempts::is_dirty(&a.path), on: i != keep, force: false }
+                if a.missing {
+                    label.push_str(&format!("  ·  {}", t("attempts.st_missing")));
+                }
+                let dirty = !a.missing && attempts::is_dirty(&a.path);
+                DiscardItem { i, label, dirty, on: i != keep, force: false }
             })
             .collect();
         if items.iter().all(|x| !x.on) && items.len() <= 1 {
@@ -590,10 +686,7 @@ impl App {
         items
             .iter()
             .filter(|x| x.on && (!x.dirty || x.force))
-            .flat_map(|x| {
-                let a = &set.attempts[x.i];
-                attempts::discard_plan(&set.repo, &a.path, &a.branch, x.force)
-            })
+            .flat_map(|x| discard_for(set, &set.attempts[x.i], x.force))
             .collect()
     }
 
@@ -733,16 +826,16 @@ impl App {
                 let mut errors = Vec::new();
                 let mut gone = 0;
                 for x in items.iter().filter(|x| x.on && (!x.dirty || x.force)) {
-                    let (repo, path, branch, pane) = {
+                    let (plan, pane) = {
                         let s = &self.attempts.sets[si];
                         let a = &s.attempts[x.i];
-                        (s.repo.clone(), a.path.clone(), a.branch.clone(), a.pane)
+                        (discard_for(s, a, x.force), a.pane)
                     };
                     // El agente no puede seguir en una carpeta que se borra.
                     if let Some(id) = pane.filter(|id| self.panes.contains_key(id)) {
                         self.close_pane(id);
                     }
-                    match attempts::run_all(&attempts::discard_plan(&repo, &path, &branch, x.force)) {
+                    match attempts::run_all(&plan) {
                         Ok(()) => {
                             gone += 1;
                             self.attempts.sets[si].attempts[x.i].removed = true;
@@ -878,6 +971,8 @@ impl App {
                         );
                         let (state, color) = if a.removed {
                             (t("attempts.st_removed").to_string(), muted)
+                        } else if a.missing {
+                            (t("attempts.st_missing").to_string(), self.ui.working)
                         } else if set.kept == Some(k) {
                             (format!("✓ {}", t("attempts.st_kept")), accent)
                         } else if a.done {
@@ -955,7 +1050,7 @@ impl App {
                         if !a.removed {
                             let has = c.views[c.tab].totals.files > 0 || c.views[c.tab].commits > 0;
                             let kept = set.kept.is_some();
-                            if !kept {
+                            if !kept && !a.missing {
                                 let btn = egui::Button::new(
                                     RichText::new(tf("attempts.keep", &[("n", &a.n.to_string())])).size(12.5).color(if has {
                                         bg
@@ -978,6 +1073,7 @@ impl App {
                                 goto = Some(id);
                             }
                             if !a.done
+                                && !a.missing
                                 && a.sent
                                 && ui
                                     .button(RichText::new(t("attempts.mark_done")).size(12.0))
@@ -1210,9 +1306,19 @@ impl App {
     }
 }
 
+/// Cómo se quita un intento: con su worktree, o solo su registro y su rama si ya no está en disco.
+fn discard_for(set: &AttemptSet, a: &Attempt, force: bool) -> Vec<GitCmd> {
+    if a.missing || !a.path.exists() {
+        attempts::discard_missing_plan(&set.repo, &a.branch, attempts::branch_exists(&set.repo, &a.branch))
+    } else {
+        attempts::discard_plan(&set.repo, &a.path, &a.branch, force)
+    }
+}
+
 fn load_view(set: &AttemptSet, a: &Attempt) -> View {
-    if a.removed {
-        return View { files: Vec::new(), totals: Totals::default(), dirty: false, commits: 0, error: None, selected: 0 };
+    if a.removed || a.missing {
+        let error = a.missing.then(|| t("attempts.missing").to_string());
+        return View { files: Vec::new(), totals: Totals::default(), dirty: false, commits: 0, error, selected: 0 };
     }
     let (files, error) = match review::load(&a.path, &set.base, &[]) {
         Ok(f) => (f, None),

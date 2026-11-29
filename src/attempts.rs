@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
 use crate::layout::{Dir, PaneId};
 use crate::project::{PaneSpec, Plan};
 use crate::review::{self, FileDiff};
@@ -208,6 +210,10 @@ pub struct Attempt {
     pub done: bool,
     /// Ya no existe: se descartó (o se quitó tras elegirlo).
     pub removed: bool,
+    /// Al reabrir nictalope su worktree ya no estaba en disco.
+    pub missing: bool,
+    /// Viene de una ejecución anterior: su panel (si se restauró) se reconoce por la carpeta.
+    pub restored: bool,
 }
 
 /// Un grupo de intentos del mismo prompt.
@@ -268,6 +274,130 @@ pub fn keep(repo: &Path, cmds: &[GitCmd]) -> Result<(), String> {
 /// Quitar un intento: su worktree (con `--force` solo si lo pediste) y después su rama.
 pub fn discard_plan(repo: &Path, path: &Path, branch: &str, force: bool) -> Vec<GitCmd> {
     vec![remove_worktree(repo, path, force), delete_branch(repo, branch)]
+}
+
+/// Quitar un intento cuyo worktree ya no está en disco: git lo olvida (`worktree prune`) y se
+/// borra su rama si sigue.
+pub fn discard_missing_plan(repo: &Path, branch: &str, branch_exists: bool) -> Vec<GitCmd> {
+    let mut cmds = vec![GitCmd::new(repo, &["worktree", "prune"])];
+    if branch_exists {
+        cmds.push(delete_branch(repo, branch));
+    }
+    cmds
+}
+
+/// Un intento tal como se guarda entre ejecuciones.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SavedAttempt {
+    pub n: usize,
+    pub command: String,
+    pub path: PathBuf,
+    pub branch: String,
+    pub sent: bool,
+    pub done: bool,
+    pub removed: bool,
+}
+
+/// Un grupo de intentos tal como se guarda (`attempts.json` en la carpeta de datos).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SavedSet {
+    pub id: u64,
+    pub repo: PathBuf,
+    pub base: String,
+    pub prompt: String,
+    pub kept: Option<usize>,
+    pub attempts: Vec<SavedAttempt>,
+}
+
+const STORE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct Store {
+    version: u32,
+    sets: Vec<SavedSet>,
+}
+
+impl AttemptSet {
+    pub fn to_saved(&self) -> SavedSet {
+        SavedSet {
+            id: self.id,
+            repo: self.repo.clone(),
+            base: self.base.clone(),
+            prompt: self.prompt.clone(),
+            kept: self.kept,
+            attempts: self
+                .attempts
+                .iter()
+                .map(|a| SavedAttempt {
+                    n: a.n,
+                    command: a.command.clone(),
+                    path: a.path.clone(),
+                    branch: a.branch.clone(),
+                    sent: a.sent,
+                    done: a.done,
+                    removed: a.removed,
+                })
+                .collect(),
+        }
+    }
+
+    /// El grupo guardado, con cada worktree revisado en disco. `None` si ya no queda nada que
+    /// mirar: el repo desapareció o todos sus intentos se habían quitado.
+    pub fn from_saved(s: SavedSet) -> Option<Self> {
+        if !s.repo.is_dir() || s.attempts.iter().all(|a| a.removed) {
+            return None;
+        }
+        let now = Instant::now();
+        let len = s.attempts.len();
+        let attempts = s
+            .attempts
+            .into_iter()
+            .map(|a| Attempt {
+                missing: !a.removed && !a.path.is_dir(),
+                n: a.n,
+                command: a.command,
+                path: a.path,
+                branch: a.branch,
+                pane: None,
+                spawned: now,
+                // Un prompt que no alcanzó a salir no se pega solo en una sesión retomada.
+                sent: true,
+                done: a.done,
+                removed: a.removed,
+                restored: true,
+            })
+            .collect();
+        Some(Self { id: s.id, repo: s.repo, base: s.base, prompt: s.prompt, kept: s.kept.filter(|k| *k < len), attempts })
+    }
+
+    /// Intentos sin worktree en disco (sin contar los quitados).
+    pub fn missing_count(&self) -> usize {
+        self.live().filter(|a| a.missing).count()
+    }
+}
+
+/// Dónde se guardan los grupos de intentos.
+pub fn store_path() -> PathBuf {
+    crate::config::data_dir().join("attempts.json")
+}
+
+/// Guarda los grupos (escritura atómica y privada: lleva rutas y prompts).
+pub fn save_to(path: &Path, sets: &[SavedSet]) {
+    let store = Store { version: STORE_VERSION, sets: sets.to_vec() };
+    if let Ok(json) = serde_json::to_string_pretty(&store) {
+        crate::state::write_private(path, &json);
+    }
+}
+
+/// Lee los grupos guardados; un archivo que falta, roto o de otra versión no trae ninguno.
+pub fn load_from(path: &Path) -> Vec<AttemptSet> {
+    let Some(store) = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Store>(&s).ok()) else {
+        return Vec::new();
+    };
+    if store.version != STORE_VERSION {
+        return Vec::new();
+    }
+    store.sets.into_iter().filter_map(AttemptSet::from_saved).collect()
 }
 
 /// Crea los worktrees de `count` intentos. Si alguno falla, quita los que alcanzó a crear (están
@@ -388,6 +518,8 @@ mod tests {
                     sent: true,
                     done: true,
                     removed: false,
+                    missing: false,
+                    restored: false,
                 })
                 .collect(),
             kept: None,
@@ -492,6 +624,101 @@ mod tests {
         run_all(&discard_plan(&repo, &made[1].0, &made[1].1, false)).unwrap();
         tidy(&repo);
         assert!(!attempts_dir(&repo).exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Guardar y cargar: lo que importa vuelve igual, el worktree que ya no está queda marcado y
+    /// los grupos sin nada que mirar no vuelven.
+    #[test]
+    fn saves_and_loads_sets() {
+        let tmp = std::env::temp_dir().join(format!("nictalope-attempts-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("web");
+        let (one, two) = (tmp.join("web-intentos").join("x-1"), tmp.join("web-intentos").join("x-2"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&one).unwrap();
+        // El 2 no tiene carpeta: se borró mientras nictalope estaba cerrado.
+        let mut set = set_for(&repo, "abc1234", &[(one.clone(), "intento/x-1".into()), (two.clone(), "intento/x-2".into())]);
+        set.id = 7;
+        set.kept = Some(0);
+        set.attempts[1].done = false;
+        set.attempts[1].sent = false;
+        // Un grupo cuyo repo ya no existe y otro con todo quitado no vuelven.
+        let gone = AttemptSet { id: 8, repo: tmp.join("no-esta"), ..set_for(&repo, "abc", &[(one.clone(), "b".into())]) };
+        let mut empty = set_for(&repo, "abc", &[(one.clone(), "c".into())]);
+        empty.id = 9;
+        empty.attempts[0].removed = true;
+
+        let file = tmp.join("datos").join("attempts.json");
+        let saved: Vec<SavedSet> = [&set, &gone, &empty].iter().map(|s| s.to_saved()).collect();
+        save_to(&file, &saved);
+        let back = load_from(&file);
+        assert_eq!(back.len(), 1);
+        let b = &back[0];
+        assert_eq!(
+            (b.id, b.repo.as_path(), b.base.as_str(), b.prompt.as_str()),
+            (7, repo.as_path(), "abc1234", set.prompt.as_str())
+        );
+        assert_eq!(b.kept, Some(0));
+        assert_eq!(b.attempts.len(), 2);
+        let a = &b.attempts[0];
+        assert_eq!((a.n, a.command.as_str(), a.path.as_path(), a.branch.as_str()), (1, "claude", one.as_path(), "intento/x-1"));
+        assert!(a.done && !a.missing && a.restored && a.pane.is_none());
+        let a = &b.attempts[1];
+        assert!(a.missing && !a.done && !a.removed);
+        // El prompt que no salió no se pega solo al retomar.
+        assert!(a.sent);
+        assert_eq!(b.missing_count(), 1);
+        // Lo cargado se vuelve a guardar igual (salvo `sent`, que ya se resolvió).
+        let again = b.to_saved();
+        assert_eq!(again.attempts[0], saved[0].attempts[0]);
+        assert_eq!(again.attempts[1], SavedAttempt { sent: true, ..saved[0].attempts[1].clone() });
+
+        // Sin archivo, roto o de otra versión: nada.
+        assert!(load_from(&tmp.join("no-hay.json")).is_empty());
+        std::fs::write(&file, "{ esto no es json").unwrap();
+        assert!(load_from(&file).is_empty());
+        std::fs::write(&file, r#"{"version": 99, "sets": []}"#).unwrap();
+        assert!(load_from(&file).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Un intento cuyo worktree se borró a mano se descarta con `worktree prune` y su rama.
+    #[test]
+    fn discards_a_missing_worktree() {
+        let tmp = std::env::temp_dir().join(format!("nictalope-attempts-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("demo");
+        std::fs::create_dir_all(&repo).unwrap();
+        if review::git(&repo, &["init", "-q", "-b", "main"]).is_err() {
+            return;
+        }
+        for (k, v) in [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", "/dev/null"),
+            ("core.autocrlf", "false"),
+        ] {
+            git_ok(&repo, &["config", k, v]);
+        }
+        std::fs::write(repo.join("a.txt"), "uno\n").unwrap();
+        git_ok(&repo, &["add", "-A"]);
+        git_ok(&repo, &["commit", "-q", "-m", "base"]);
+        let base = review::head(&repo);
+        let made = create(&repo, &base, "m", 1).unwrap();
+        std::fs::remove_dir_all(&made[0].0).unwrap();
+        let file = tmp.join("attempts.json");
+        save_to(&file, &[set_for(&repo, &base, &made).to_saved()]);
+        let back = load_from(&file);
+        assert!(back[0].attempts[0].missing);
+        let cmds = discard_missing_plan(&repo, &made[0].1, branch_exists(&repo, &made[0].1));
+        assert_eq!(cmds.len(), 2);
+        run_all(&cmds).unwrap();
+        assert!(!branch_exists(&repo, &made[0].1));
+        // Sin la rama, basta con el prune.
+        assert_eq!(discard_missing_plan(&repo, "intento/no", false).len(), 1);
+        tidy(&repo);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
