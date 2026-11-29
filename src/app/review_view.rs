@@ -51,6 +51,10 @@ impl App {
         }
         let text = review::prompt(&r.comments, t("review.intro"), t("review.removed"));
         let name = self.display_name(r.pane);
+        // Trae un secreto: se manda al confirmar; los comentarios siguen aquí por si se cancela.
+        if self.hold_send(vec![r.pane], &text, None) {
+            return;
+        }
         if let Some(p) = self.panes.get_mut(&r.pane) {
             p.paste(&text);
             self.orch.outbox.enter_at(r.pane, Instant::now() + crate::orchestrate::ENTER_DELAY);
@@ -282,8 +286,10 @@ impl App {
             self.toast(tf("review.error", &[("e", &e)]));
         }
         if copy {
-            self.ctx.copy_text(review::prompt(&r.comments, t("review.intro"), t("review.removed")));
-            self.toast(t("review.copied"));
+            // Con un secreto adentro (líneas quitadas del diff, por ejemplo), la guardia pregunta antes.
+            if self.copy_guarded(review::prompt(&r.comments, t("review.intro"), t("review.removed"))) {
+                self.toast(t("review.copied"));
+            }
         }
         if send {
             self.send_review(&mut r);

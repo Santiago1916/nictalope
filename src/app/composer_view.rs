@@ -52,6 +52,12 @@ impl App {
             return;
         }
         let name = self.display_name(c.pane);
+        // Trae un secreto: el borrador queda guardado mientras se confirma.
+        if self.hold_send(vec![c.pane], &text, Some(c.pane)) {
+            self.drafts.insert(c.pane, text);
+            self.focus_pane(c.pane);
+            return;
+        }
         if let Some(p) = self.panes.get_mut(&c.pane) {
             p.paste(&text);
             self.orch.outbox.enter_at(c.pane, Instant::now() + crate::orchestrate::ENTER_DELAY);

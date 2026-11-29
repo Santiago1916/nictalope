@@ -134,8 +134,7 @@ impl App {
             });
         });
 
-        if copy {
-            self.ctx.copy_text(turn.answer.clone());
+        if copy && self.copy_guarded(turn.answer.clone()) {
             self.toast(t("reader.copied"));
         }
         if close {

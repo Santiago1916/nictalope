@@ -43,6 +43,7 @@ mod plugins_view;
 mod project_view;
 mod reader_view;
 mod review_view;
+mod secrets_view;
 mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
@@ -201,8 +202,8 @@ pub struct App {
     welcomed: bool,
     update_rx: Option<Receiver<Release>>,
     update: Option<Release>,
-    /// Texto de varias líneas esperando confirmación antes de pegarse en un shell.
-    pending_paste: Option<(PaneId, String)>,
+    /// Seguridad de pegado y secretos: lo retenido hasta confirmar y lo que se tapa en pantalla.
+    guard: secrets_view::Guard,
     palette: Palette,
     /// Idioma elegido en la app (se guarda en state.json).
     lang_override: Option<String>,
@@ -372,7 +373,7 @@ impl App {
             },
             update_rx: None,
             update: None,
-            pending_paste: None,
+            guard: Default::default(),
             palette: Palette::default(),
             lang_override: saved.as_ref().and_then(|s| s.language.clone()),
             mcp: Vec::new(),
@@ -688,67 +689,6 @@ impl App {
         }
     }
 
-    /// Pegar varias líneas en un shell las ejecuta todas: se pide confirmación mostrando qué se va a correr.
-    fn paste_confirm(&mut self, ui: &mut egui::Ui) {
-        let Some((id, text)) = self.pending_paste.clone() else { return };
-        let lines: Vec<&str> = text.lines().collect();
-        let risky = ["sudo ", "rm -rf", "| sh", "| bash", "|sh", "|bash", "curl ", "chmod 777", "mkfs", "dd if="]
-            .iter()
-            .any(|k| text.contains(k));
-        let danger = Color32::from_rgb(255, 110, 110);
-        let mut choice = None;
-        let frame = egui::Frame::new()
-            .fill(self.ui.bg)
-            .stroke(Stroke::new(1.0, if risky { danger } else { self.ui.accent.gamma_multiply(0.5) }))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(18));
-        let resp = egui::Modal::new(Id::unique("paste-confirm")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(460.0);
-            ui.label(
-                RichText::new(tf("paste.title", &[("n", &lines.len().to_string())])).size(15.0).strong().color(self.ui.text),
-            );
-            ui.label(RichText::new(t("paste.body")).size(11.5).color(self.ui.muted));
-            if risky {
-                ui.label(RichText::new(t("paste.risky")).size(11.5).color(danger));
-            }
-            ui.add_space(8.0);
-            egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(
-                ui,
-                |ui| {
-                    for l in lines.iter().take(8) {
-                        ui.label(RichText::new(*l).monospace().size(11.5).color(self.theme.fg));
-                    }
-                    if lines.len() > 8 {
-                        ui.label(
-                            RichText::new(tf("paste.more", &[("n", &(lines.len() - 8).to_string())]))
-                                .size(11.0)
-                                .color(self.ui.muted),
-                        );
-                    }
-                },
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(t("paste.ok")).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked()
-                {
-                    choice = Some(true);
-                }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
-                    choice = Some(false);
-                }
-            });
-        });
-        if resp.should_close() && choice.is_none() {
-            choice = Some(false);
-        }
-        if let Some(ok) = choice {
-            self.pending_paste = None;
-            if ok && let Some(p) = self.panes.get_mut(&id) {
-                p.paste(&text);
-            }
-        }
-    }
-
     fn update_card(&mut self, ui: &mut egui::Ui) {
         let Some(r) = self.update.clone() else { return };
         let mut action = None;
@@ -844,6 +784,8 @@ impl App {
         for (a, key) in [(Action::Attempts, "act.attempts"), (Action::CompareAttempts, "act.compare_attempts")] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
+        let (a, key) = (Action::RevealSecrets, "act.reveal_secrets");
+        items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         items.push(Item {
             choice: Choice::Welcome,
             title: t("act.show_welcome").into(),
@@ -2135,6 +2077,7 @@ impl App {
             Action::Broadcast => self.open_broadcast(String::new()),
             Action::Attempts => self.open_attempts(),
             Action::CompareAttempts => self.open_compare(None),
+            Action::RevealSecrets => self.toggle_reveal_secrets(),
             Action::ProjectLayout => {
                 let cwd = self.focused_cwd();
                 self.open_project_layout(cwd);
@@ -2983,6 +2926,7 @@ impl App {
         let mut open_link: Option<(PaneId, Found)> = None;
         let mut search_rect = None;
         let mut menus = Vec::new();
+        let mut reveal = false;
 
         // Paneles.
         for (id, rect) in &rects {
@@ -2997,7 +2941,15 @@ impl App {
             // Ratón: selección y scroll. Con ⌘ (Ctrl fuera de macOS) los links y rutas se abren.
             let pointer = ui.input(|i| i.pointer.interact_pos());
             let mut marks: Vec<Mark> = Vec::new();
-            let link = match (resp.hovered() && link_mod, ui.ctx().pointer_hover_pos()) {
+            // Secretos a la vista: se dibujan tapados; ⌘ + clic sobre uno los muestra unos segundos.
+            let hidden = self.guard.screen.hidden_cells(&p.term.lock(), self.cfg.secrets.mask);
+            let on_secret = resp.hovered()
+                && link_mod
+                && ui.ctx().pointer_hover_pos().is_some_and(|pos| {
+                    let (col, row) = p.mouse_cell(inner, self.cell, pos);
+                    hidden.iter().any(|h| h.line == row as i32 && h.cols.contains(&col))
+                });
+            let link = match (resp.hovered() && link_mod && !on_secret, ui.ctx().pointer_hover_pos()) {
                 (true, Some(pos)) => {
                     let (point, _) = p.point_at(inner, self.cell, pos);
                     let term = p.term.lock();
@@ -3013,7 +2965,7 @@ impl App {
             // rueda. Con ⇧ se selecciona texto como siempre, igual que en las demás terminales.
             let mode = p.mode();
             let mods = ui.input(|i| i.modifiers);
-            let mouse_mode = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift && link.is_none();
+            let mouse_mode = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift && link.is_none() && !on_secret;
             if mouse_mode {
                 for ev in ui.input(|i| i.events.clone()) {
                     match ev {
@@ -3070,7 +3022,9 @@ impl App {
             if mouse_mode {
                 // Ya lo manejó el programa.
             } else if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-                if let Some(f) = link.clone() {
+                if on_secret {
+                    reveal = true;
+                } else if let Some(f) = link.clone() {
                     open_link = Some((*id, f));
                 } else if let Some(pos) = pointer {
                     let now = Instant::now();
@@ -3112,7 +3066,7 @@ impl App {
                         p.scroll(lines);
                     }
                 }
-                ui.ctx().set_cursor_icon(if link.is_some() { CursorIcon::PointingHand } else { CursorIcon::Text });
+                ui.ctx().set_cursor_icon(if link.is_some() || on_secret { CursorIcon::PointingHand } else { CursorIcon::Text });
             }
 
             // Coincidencias de la búsqueda: todas suaves y la actual con el acento.
@@ -3148,7 +3102,15 @@ impl App {
             if self.theme.fill.is_opaque() {
                 painter.rect_filled(*rect, 0.0, self.theme.bg);
             }
-            p.paint(&painter, inner, self.cell, &font, self.glyph_h, &self.theme, View { focused: is_focused, marks: &marks });
+            p.paint(
+                &painter,
+                inner,
+                self.cell,
+                &font,
+                self.glyph_h,
+                &self.theme,
+                View { focused: is_focused, marks: &marks, hidden: &hidden },
+            );
             if let Some(h) = hints {
                 let offset = p.display_offset();
                 // La etiqueta tapa las primeras celdas del texto (como en kitty o WezTerm): ocupa la
@@ -3270,6 +3232,9 @@ impl App {
             self.term_search.close();
         }
 
+        if reveal {
+            self.reveal_secrets();
+        }
         if let Some(id) = focus_to {
             self.tabs[self.active].focused = id;
             ui.memory_mut(|m| m.request_focus(term_id));
@@ -3381,6 +3346,7 @@ impl App {
             self.answer_approval(0, &decision);
         }
         self.ide_dev_hooks(t);
+        self.secrets_dev_hooks(t);
         // NICTALOPE_DEMO_PALETTE="texto": abre la barra de búsqueda con esa consulta.
         if !self.dev.palette && t > Duration::from_millis(1200) {
             self.dev.palette = true;
@@ -3794,13 +3760,12 @@ impl App {
             if let Some((text, paste)) = picked {
                 self.hints = None;
                 if paste {
-                    if let Some(p) = self.panes.get_mut(&hid) {
-                        p.paste(&text);
-                    }
+                    self.paste_guarded(hid, text, false);
                 } else {
-                    let short: String = text.chars().take(48).collect();
-                    self.ctx.copy_text(text);
-                    self.toast(tf("hints.copied", &[("t", &short)]));
+                    let short: String = crate::secrets_guard::redact(&text).chars().take(48).collect();
+                    if self.copy_guarded(text) {
+                        self.toast(tf("hints.copied", &[("t", &short)]));
+                    }
                 }
             } else if cancel {
                 self.hints = None;
@@ -3873,7 +3838,14 @@ impl App {
             let had_ime = events.iter().any(|e| matches!(e, egui::Event::Ime(ImeEvent::Commit(_))));
             let copy_text = self.panes.get(&id).and_then(|p| p.selection_text());
             let confirm_paste = self.cfg.security.confirm_multiline_paste;
+            let warn_secrets = self.cfg.secrets.warn;
+            // Varias líneas para un shell o un secreto: se pega después de confirmar (ver secrets_view.rs).
+            let held = |t: &str, shell: bool| {
+                let lines = confirm_paste && shell && t.trim_end().contains('\n');
+                (lines || (warn_secrets && crate::secrets_guard::contains(t))).then_some(lines)
+            };
             let mut paste_later = None;
+            let mut copy_later = None;
             if let Some(p) = self.panes.get_mut(&id) {
                 let mode = p.mode();
                 let mut suppress_text = false;
@@ -3884,14 +3856,18 @@ impl App {
                             if !IS_MAC && modifiers.ctrl && modifiers.shift =>
                         {
                             if let Some(s) = copy_text.clone() {
-                                self.ctx.copy_text(s);
+                                copy_later = Some(s);
                             }
                         }
                         egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
                             if !IS_MAC && modifiers.ctrl && modifiers.shift =>
                         {
                             if let Some(t) = platform::clipboard_text() {
-                                p.paste(&t);
+                                let shell = !p.mode().contains(TermMode::BRACKETED_PASTE);
+                                match held(&t, shell) {
+                                    Some(lines) => paste_later = Some((t, lines)),
+                                    None => p.paste(&t),
+                                }
                             }
                         }
                         egui::Event::Key { key, pressed: true, modifiers, .. } => {
@@ -3912,19 +3888,18 @@ impl App {
                         egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
                         egui::Event::Paste(t) => {
                             let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
-                            if confirm_paste && shell && t.trim_end().contains('\n') {
-                                paste_later = Some((id, t));
-                            } else {
-                                p.paste(&t);
+                            match held(&t, shell) {
+                                Some(lines) => paste_later = Some((t, lines)),
+                                None => p.paste(&t),
                             }
                         }
                         // En macOS ⌘C/⌘X copian. En Linux/Windows egui convierte Ctrl+C y Ctrl+X en «copiar»:
                         // como Windows Terminal, Ctrl+C copia si hay selección y si no interrumpe (^C); Ctrl+X va al programa.
                         egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
-                            (true, Some(s)) => self.ctx.copy_text(s),
+                            (true, Some(s)) => copy_later = Some(s),
                             (true, None) => {}
                             (false, Some(s)) => {
-                                self.ctx.copy_text(s);
+                                copy_later = Some(s);
                                 p.clear_selection();
                             }
                             (false, None) => p.write(ctrl_letter(mode, b'c')),
@@ -3932,7 +3907,7 @@ impl App {
                         egui::Event::Cut => {
                             if IS_MAC {
                                 if let Some(s) = copy_text.clone() {
-                                    self.ctx.copy_text(s);
+                                    copy_later = Some(s);
                                 }
                             } else {
                                 p.write(ctrl_letter(mode, b'x'));
@@ -3943,8 +3918,11 @@ impl App {
                 }
                 p.bell = false;
             }
-            if paste_later.is_some() {
-                self.pending_paste = paste_later;
+            if let Some((t, lines)) = paste_later {
+                self.paste_guarded(id, t, lines);
+            }
+            if let Some(s) = copy_later {
+                let _ = self.copy_guarded(s);
             }
         }
         for a in actions {

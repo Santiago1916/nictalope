@@ -40,6 +40,8 @@ pub struct Config {
     pub api: crate::api::ApiConfig,
     /// Aviso de agente atascado (dando vueltas en el turno). Ver stuck.rs.
     pub stuck: crate::stuck::StuckConfig,
+    /// Secretos a la vista: taparlos en pantalla y avisar antes de copiarlos o mandarlos. Ver secrets_guard.rs.
+    pub secrets: crate::secrets_guard::GuardConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -322,6 +324,7 @@ impl Default for Config {
             metrics: crate::metrics::MetricsConfig::default(),
             api: crate::api::ApiConfig::default(),
             stuck: crate::stuck::StuckConfig::default(),
+            secrets: crate::secrets_guard::GuardConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -443,6 +446,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("metrics", "cmd+shift+u"),
     // Mismo prompt a varios agentes, cada uno en su worktree, para comparar y quedarse con uno.
     ("attempts", "cmd+shift+n"),
+    // Mostrar unos segundos los secretos tapados en pantalla.
+    ("reveal_secrets", "cmd+alt+v"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -593,6 +598,12 @@ check = true                    # avisa si hay versión nueva (GET a la API púb
 confirm_multiline_paste = true  # confirma antes de pegar varias líneas en el shell
 allow_clipboard_write = true    # programas pueden copiar al portapapeles (OSC 52); leerlo nunca
 
+# API keys, tokens y claves privadas que aparecen en el terminal (GitHub, OpenAI, Anthropic, AWS, Slack,
+# Google, Stripe, PEM, JWT y `*_KEY=valor`). Se detectan en local; nada sale de la máquina.
+[secrets]
+mask = true                     # se dibujan tapados (ghp_••••a1b2); ⌘⌥V los muestra unos segundos
+warn = true                     # confirma antes de copiarlos, pegarlos o mandarlos a un agente (con opción de mandarlos tapados)
+
 # cauce (https://github.com/ingeniomaps/cauce): si un repo tiene una instancia, el sidebar muestra
 # qué tarea tiene cada agente y lo que espera decisión humana. Solo lectura; necesita Node.js.
 [integrations.cauce]
@@ -738,6 +749,7 @@ notify = true                   # aviso del sistema si la ventana no tiene el fo
 # metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
 # attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
+# reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"

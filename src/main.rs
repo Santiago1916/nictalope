@@ -37,6 +37,7 @@ mod reader;
 mod record;
 mod review;
 mod secrets;
+mod secrets_guard;
 mod sessions;
 mod share;
 mod shell_integration;

@@ -195,6 +195,8 @@ fn dim(c: Color32) -> Color32 {
 pub struct View<'a> {
     pub focused: bool,
     pub marks: &'a [Mark],
+    /// Celdas que se dibujan tapadas (secretos, ver secrets_guard.rs).
+    pub hidden: &'a [crate::secrets_guard::Hidden],
 }
 
 pub struct Pane {
@@ -530,7 +532,7 @@ impl Pane {
 
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, view: View) {
-        let View { focused, marks } = view;
+        let View { focused, marks, hidden } = view;
         // Translúcido: el fondo ya lo pintó el panel central una sola vez (si se apilara, sería más opaco).
         if theme.fill.is_opaque() {
             painter.rect_filled(rect, 0.0, theme.bg);
@@ -600,11 +602,12 @@ impl Pane {
             if bg != theme.bg {
                 painter.rect_filled(Rect::from_min_size(p, vec2(cell.x * width, cell.y)), 0.0, bg);
             }
+            let masked = hidden.iter().any(|h| h.line == line && h.cols.contains(&col));
+            let c = if masked { crate::secrets_guard::DOT } else { glyph_fallback(cell_ref.c) };
             if line == cursor_line && col == cursor_col {
-                cursor_char = (cell_ref.c, bg);
+                cursor_char = (if masked { c } else { cell_ref.c }, bg);
             }
 
-            let c = glyph_fallback(cell_ref.c);
             let visible = c != ' ' && c != '\t' && !flags.contains(Flags::HIDDEN);
             if visible {
                 if c.is_ascii() && fg == run_color && run_start.0 == line && run_next_col == col {

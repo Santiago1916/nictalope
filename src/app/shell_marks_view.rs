@@ -92,7 +92,12 @@ impl App {
                 // Demo: NICTALOPE_DEMO_CLIPBOARD=<archivo> guarda ahí lo copiado (no toca el portapapeles).
                 match std::env::var_os("NICTALOPE_DEMO_CLIPBOARD") {
                     Some(path) => drop(std::fs::write(path, &s)),
-                    None => self.ctx.copy_text(s),
+                    // Con un secreto adentro, la guardia pregunta antes de copiar.
+                    None => {
+                        if !self.copy_guarded(s) {
+                            return;
+                        }
+                    }
                 }
                 self.toast(tf("marks.copied", &[("n", &n.to_string())]));
             }
@@ -153,7 +158,7 @@ impl App {
         let has_sel = self.panes.get(&id).is_some_and(|p| p.selection_text().is_some());
         if has_sel && ui.button(t("marks.copy_selection")).clicked() {
             if let Some(s) = self.panes.get(&id).and_then(|p| p.selection_text()) {
-                self.ctx.copy_text(s);
+                self.copy_guarded(s);
             }
             ui.close();
         }

@@ -39,6 +39,7 @@ pub enum Action {
     PrevPrompt,
     NextPrompt,
     CopyLastOutput,
+    RevealSecrets,
     GotoTab(usize),
 }
 
@@ -78,6 +79,7 @@ impl Action {
             "prev_prompt" => Self::PrevPrompt,
             "next_prompt" => Self::NextPrompt,
             "copy_last_output" => Self::CopyLastOutput,
+            "reveal_secrets" => Self::RevealSecrets,
             _ => return None,
         })
     }
