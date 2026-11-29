@@ -258,7 +258,7 @@ pub(crate) fn fnv(s: &str) -> u64 {
 }
 
 pub fn parse_line(line: &str) -> Option<Usage> {
-    if !line.contains("\"usage\"") {
+    if !crate::sessions::has_usage_field(line.as_bytes()) {
         return None;
     }
     let v: LineJson = serde_json::from_str(line).ok()?;
@@ -490,7 +490,8 @@ impl Index {
         if len == offset || f.seek(SeekFrom::Start(offset)).is_err() {
             return;
         }
-        let mut reader = BufReader::new(f.by_ref().take(len - offset));
+        let start_offset = offset;
+        let mut reader = BufReader::with_capacity(64 * 1024, f.by_ref().take(len - offset));
         let mut buf = Vec::new();
         loop {
             buf.clear();
@@ -499,12 +500,17 @@ impl Index {
                 break; // línea a medio escribir: se relee la próxima vez
             }
             offset += n as u64;
+            if !crate::sessions::has_usage_field(&buf) {
+                continue;
+            }
             if let Some(u) = parse_line(&String::from_utf8_lossy(&buf)) {
                 self.add(&u, ctx);
             }
         }
-        self.files.insert(path.to_path_buf(), offset);
-        self.dirty = true;
+        if offset != start_offset {
+            self.files.insert(path.to_path_buf(), offset);
+            self.dirty = true;
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -594,16 +600,30 @@ pub fn transcripts(root: &Path) -> Vec<(PathBuf, u64)> {
 }
 
 /// Proyecto y agente según la ubicación del archivo (`projects/<proyecto>/…/subagents/agent-x.jsonl`).
+#[cfg(test)]
 fn file_ctx(root: &Path, root_id: u32, path: &Path) -> FileCtx {
+    let mut cache = HashMap::new();
+    file_ctx_cached(root, root_id, path, &mut cache)
+}
+
+fn file_ctx_cached(root: &Path, root_id: u32, path: &Path, meta_cache: &mut HashMap<PathBuf, Option<String>>) -> FileCtx {
     let rel = path.strip_prefix(root.join("projects")).unwrap_or(path);
     let project = rel.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
     let subagent = rel.components().any(|c| c.as_os_str() == "subagents");
-    let agent = subagent
-        .then(|| path.with_extension("meta.json"))
-        .and_then(|m| std::fs::read(m).ok())
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v["agentType"].as_str().map(str::to_string))
-        .filter(|a| !a.is_empty());
+    let agent = if subagent {
+        meta_cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                std::fs::read(path.with_extension("meta.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|v| v["agentType"].as_str().map(str::to_string))
+                    .filter(|a| !a.is_empty())
+            })
+            .clone()
+    } else {
+        None
+    };
     FileCtx { root: root_id, project, agent, subagent }
 }
 
@@ -686,45 +706,62 @@ impl Indexer {
                 };
                 publish(&idx, Some((0, 0)), 0, false);
                 let mut first = true;
+                let mut last_save = Instant::now();
+                let mut meta_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
                 while !st.load(Ordering::Relaxed) {
                     let mut todo = Vec::new();
+                    let mut existing = HashSet::new();
                     let mut count = 0;
                     for root in &list {
                         let id = idx.intern(&root.to_string_lossy());
                         for (path, len) in transcripts(root) {
                             count += 1;
+                            existing.insert(path.clone());
                             if idx.offset(&path) != len {
                                 todo.push((root.clone(), id, path));
                             }
                         }
                     }
+                    let before_files = idx.files.len();
+                    idx.files.retain(|p, _| existing.contains(p));
+                    if idx.files.len() != before_files {
+                        idx.dirty = true;
+                    }
+                    meta_cache.retain(|p, _| existing.contains(p));
                     let n = todo.len();
                     let mut last = Instant::now();
                     for (i, (root, id, path)) in todo.into_iter().enumerate() {
                         if st.load(Ordering::Relaxed) {
                             break;
                         }
-                        let ctx = file_ctx(&root, id, &path);
+                        let ctx = file_ctx_cached(&root, id, &path, &mut meta_cache);
                         idx.read_file(&path, &ctx);
                         if last.elapsed() > Duration::from_millis(400) {
                             last = Instant::now();
                             publish(&idx, Some((i + 1, n)), count, false);
                         }
                     }
-                    if idx.dirty {
+                    if idx.dirty && (first || last_save.elapsed() >= Duration::from_secs(60)) {
                         let _ = idx.save(&index);
+                        last_save = Instant::now();
                     }
                     if n > 0 || first {
                         publish(&idx, None, count, true);
                     }
                     first = false;
                     // Cada 15 s mira si hay transcripts nuevos (solo el tamaño de cada archivo).
-                    for _ in 0..60 {
+                    for _ in 0..30 {
                         if st.load(Ordering::Relaxed) {
+                            if idx.dirty {
+                                let _ = idx.save(&index);
+                            }
                             return;
                         }
-                        std::thread::sleep(Duration::from_millis(250));
+                        std::thread::sleep(Duration::from_millis(500));
                     }
+                }
+                if idx.dirty {
+                    let _ = idx.save(&index);
                 }
             })
             .ok();
