@@ -22,7 +22,7 @@ keyring = "4.2.0"
 notify = "9.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-# Huella de la carpeta de cada plugin (para pedir aprobación de nuevo si cambia).
+# Huellas: la carpeta de cada plugin y el .nictalope.toml confiado (si cambian, se vuelve a preguntar).
 sha2 = "0.11.2"
 sys-locale = "0.3.2"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }

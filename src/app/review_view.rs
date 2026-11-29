@@ -53,7 +53,7 @@ impl App {
         let name = self.display_name(r.pane);
         if let Some(p) = self.panes.get_mut(&r.pane) {
             p.paste(&text);
-            self.pending_enter = Some((r.pane, Instant::now() + Duration::from_millis(600)));
+            self.orch.outbox.enter_at(r.pane, Instant::now() + crate::orchestrate::ENTER_DELAY);
             r.comments.clear();
             self.toast(tf("review.sent", &[("agent", &name)]));
         }

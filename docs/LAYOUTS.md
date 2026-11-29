@@ -1,0 +1,90 @@
+# Layouts por proyecto (`.nictalope.toml`)
+
+Un `.nictalope.toml` en la raíz del repo declara cómo se trabaja en ese proyecto: qué pestañas se
+abren, cómo se dividen y qué corre en cada panel. Por ejemplo, Claude a la izquierda, el dev server
+arriba a la derecha y los tests abajo. Con el archivo en el repo, todo el equipo abre lo mismo con
+un clic.
+
+![Layout de tres paneles abierto desde .nictalope.toml](img/layout-proyecto.png)
+
+## Cómo se abre
+
+- **Desde el sidebar:** cuando el panel enfocado está en una carpeta del repo, aparece la tarjeta
+  «*repo* trae un layout» con el botón **Abrir**. La ✕ la esconde hasta que cierres nictalope.
+- **Desde la barra de búsqueda** (Ctrl+Espacio o ⌘P): «Abrir el layout del proyecto».
+- **Con un atajo propio:** no trae uno de fábrica; puedes asignarle uno en `[keys]`, por ejemplo
+  `project_layout = "cmd+alt+l"`.
+
+nictalope busca el archivo desde la carpeta del panel hacia arriba y se detiene en la raíz del repo
+(la carpeta con `.git`) o en tu carpeta personal. Cada `[[tab]]` se abre como una pestaña nueva; las
+que ya tenías no se tocan.
+
+## La primera vez pide confiar
+
+El archivo llega con el repo, así que puede traer cualquier comando. Antes de correrlo, nictalope
+muestra cada panel con su carpeta, su comando y su perfil, y espera que elijas **Confiar y abrir**.
+
+La confianza se guarda en `trusted-layouts.json`, en la carpeta de estado de nictalope (solo legible
+por tu usuario). Se guarda el hash SHA-256 del contenido, no solo la ruta. Si el archivo cambia (por
+un `git pull`, por ejemplo), se vuelve a preguntar y el diálogo avisa que cambió.
+
+## Formato
+
+```toml
+# Perfil por defecto de todos los paneles (opcional; ver [[profiles]] en la config).
+profile = "Trabajo"
+
+# Una pestaña: Claude a la izquierda (60 %) y, a la derecha, el dev server arriba y los tests abajo.
+[[tab]]
+split = "right"
+sizes = [3, 2]
+panes = [
+  { command = "claude", focus = true },
+  { split = "down", panes = [
+    { command = "npm run dev", cwd = "web" },
+    { command = "npm test -- --watch" },
+  ] },
+]
+
+# Otra pestaña: un shell en la raíz del repo.
+[[tab]]
+```
+
+Cada nodo es **un panel** o **un split**:
+
+| Campo | En | Qué hace |
+|---|---|---|
+| `command` | panel | Lo que corre al abrir. Sin `command`, el panel es un shell. Cuando el comando termina, queda un shell en el panel. |
+| `cwd` | panel | Carpeta relativa a la raíz del repo (`"web"`, `"packages/api"`). No acepta rutas absolutas ni `..`. Si la carpeta no existe, el panel se abre en la raíz y se avisa. |
+| `focus` | panel | `true` en el panel que queda enfocado. Si ninguno lo tiene, se enfoca el primero. |
+| `split` | split | `"right"` (lado a lado, por defecto) o `"down"` (uno encima del otro). |
+| `panes` | split | Los hijos, de izquierda a derecha o de arriba abajo. Pueden ser paneles o más splits. |
+| `sizes` | split | Tamaño relativo de cada hijo: `[3, 2]` es 60 % y 40 %. Por defecto, todos iguales. |
+| `profile` | arriba, split o panel | Perfil de cuenta. Se hereda hacia adentro: el de un panel gana sobre el de su split, y ese sobre el de arriba. Sin perfil, se usa el que corresponde a la carpeta (o el por defecto). |
+
+`[[tab]]` acepta los mismos campos que un nodo: una pestaña con `command` es un solo panel; con
+`panes` es un split.
+
+Las tablas en línea de varias líneas (`{ ... }` partidas en renglones, como arriba) son de TOML 1.1.
+Si prefieres la forma clásica, sirve igual:
+
+```toml
+[[tab]]
+split = "right"
+
+  [[tab.panes]]
+  command = "claude"
+
+  [[tab.panes]]
+  command = "npm run dev"
+```
+
+## Errores y límites
+
+- Un campo mal escrito (`comand`), un `split` que no es `right` ni `down`, o un nodo con `command` y
+  `panes` a la vez son errores: nictalope los muestra en la barra de estado y no abre nada. Al
+  abrirlo de nuevo, ya corregido, el aviso se va.
+- Un archivo abre como máximo 12 paneles.
+- Los comandos que empiezan con `claude` reciben los hooks de nictalope igual que cualquier sesión
+  (estado en el sidebar, aprobaciones, lector). Los servidores de `mcp.toml` se agregan a los agentes
+  como siempre.

@@ -31,7 +31,9 @@ use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
 mod composer_view;
+mod orchestrate_view;
 mod plugins_view;
+mod project_view;
 mod reader_view;
 mod review_view;
 
@@ -134,8 +136,8 @@ pub struct App {
     term_search: Search,
     /// Modo revisión: el diff del agente con comentarios por línea.
     review: Option<crate::review::Review>,
-    /// Enter que se manda un rato después de pegar (si va pegado, la TUI lo toma como salto de línea).
-    pending_enter: Option<(PaneId, Instant)>,
+    /// Orquestar: envíos pendientes (pegado + Enter aparte), colas, paneles elegidos y layouts del proyecto.
+    orch: orchestrate_view::Orch,
     /// Comentarios sin mandar de la última revisión cerrada (vuelven si se reabre el mismo panel).
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
@@ -297,7 +299,7 @@ impl App {
             last_click: None,
             term_search: Search::default(),
             review: None,
-            pending_enter: None,
+            orch: Default::default(),
             review_kept: None,
             composer: None,
             reader: None,
@@ -777,6 +779,9 @@ impl App {
             (Action::OpenConfig, "act.open_config"),
         ];
         for (a, key) in actions {
+            items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        }
+        for (a, key) in [(Action::Broadcast, "act.broadcast"), (Action::ProjectLayout, "act.project_layout")] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
         items.push(Item {
@@ -1333,6 +1338,7 @@ impl App {
     fn close_pane(&mut self, id: PaneId) {
         self.panes.remove(&id);
         self.procs.remove(&id);
+        self.orch_forget(id);
         if let Some(ti) = self.tabs.iter().position(|t| leaves(&t.root).contains(&id)) {
             let root = std::mem::replace(&mut self.tabs[ti].root, Node::Leaf(0));
             match root.remove(id) {
@@ -1572,6 +1578,7 @@ impl App {
             }
             return;
         };
+        let stopped = ev.event == "Stop";
         let h = p.hook.get_or_insert_with(Default::default);
         if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
             h.transcript = Some(PathBuf::from(tp));
@@ -1722,6 +1729,10 @@ impl App {
                 }
             }
             _ => {}
+        }
+        // Cola «cuando termines, haz X»: sale lo siguiente.
+        if stopped {
+            self.on_agent_stop(ev.pane);
         }
     }
 
@@ -2027,6 +2038,11 @@ impl App {
                     self.open_review(id);
                 }
             }
+            Action::Broadcast => self.open_broadcast(String::new()),
+            Action::ProjectLayout => {
+                let cwd = self.focused_cwd();
+                self.open_project_layout(cwd);
+            }
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -2205,6 +2221,10 @@ impl App {
                     }
                     None => sub,
                 };
+                let sub = match self.queued(id) {
+                    0 => sub,
+                    n => format!("{sub} · {}", tf("queue.count", &[("n", &n.to_string())])),
+                };
                 let sub = match (agent, &task) {
                     (Some(a), Some(t)) => format!("{a} · {sub} · {t}"),
                     (Some(a), None) => format!("{a} · {sub}"),
@@ -2244,6 +2264,8 @@ impl App {
 
         self.approvals_card(ui);
         self.background_section(ui);
+        self.layout_card(ui);
+        self.picked_bar(ui);
 
         let q = self.search.to_lowercase();
         entries.retain(|e| {
@@ -2269,6 +2291,7 @@ impl App {
         let mut review_pane = None;
         let mut reader_pane = None;
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
+        let mut orch_act = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
@@ -2380,6 +2403,9 @@ impl App {
                                 reader_pane = Some(eid);
                                 ui.close();
                             }
+                            if let Some(a) = self.orch_menu(ui, eid) {
+                                orch_act = Some(a);
+                            }
                         });
                         let hover = ui.ctx().animate_bool(Id::unique(("entry-hover", e.id)), resp.hovered() || selected);
                         let painter = ui.painter();
@@ -2448,8 +2474,16 @@ impl App {
                             FontId::proportional(10.5),
                             self.ui.muted,
                         );
+                        if self.is_picked(e.id) {
+                            self.paint_picked(painter, rect);
+                        }
+                        // ⌘ + clic (Ctrl + clic fuera de macOS) elige el panel para la difusión.
                         if resp.clicked() {
-                            clicked = Some(e.id);
+                            if ui.input(|i| i.modifiers.command) {
+                                orch_act = Some(orchestrate_view::OrchAct::Toggle(e.id));
+                            } else {
+                                clicked = Some(e.id);
+                            }
                         }
                     }
                     ui.add_space(10.0);
@@ -2469,6 +2503,9 @@ impl App {
         }
         if let Some((root, op, task, runner)) = cauce_req {
             self.confirm = Some(Confirm::Cauce { root, op, task, runner });
+        }
+        if let Some(a) = orch_act {
+            self.apply_orch(a);
         }
 
         let mut pick = None;
@@ -3107,6 +3144,7 @@ impl App {
     fn dev_hooks(&mut self) {
         let started = *self.dev.started.get_or_insert_with(Instant::now);
         let t = started.elapsed();
+        self.dev_orchestrate(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
@@ -3644,16 +3682,7 @@ impl eframe::App for App {
             }
         }
         self.drain_bridge(focused_now);
-        if let Some((id, at)) = self.pending_enter {
-            if Instant::now() >= at {
-                self.pending_enter = None;
-                if let Some(p) = self.panes.get_mut(&id) {
-                    p.write(vec![b'\r']);
-                }
-            } else {
-                ui.ctx().request_repaint_after(at - Instant::now());
-            }
-        }
+        self.tick_outbox();
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
 
@@ -3703,6 +3732,8 @@ impl eframe::App for App {
         self.secret_modal(ui);
         self.confirm_modal(ui);
         self.plugins_frame(ui);
+        self.broadcast_ui(ui);
+        self.layout_trust_ui(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.paint_toast(ui);

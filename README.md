@@ -71,6 +71,14 @@ La TUI corta los bloques de código y no deja copiarlos enteros. **⌘⇧M** (o 
 
 ![Lector en markdown con tabla y bloque de código](docs/img/reader.png)
 
+### Varios agentes a la vez
+- **Difusión:** ⌘ + clic (Ctrl + clic en Linux y Windows) en las tarjetas del sidebar elige paneles. «Enviar a los elegidos» escribe lo mismo en todos, por ejemplo `/compact` o `git pull`, y antes te muestra a cuáles va.
+- **Cola:** mientras un agente trabaja, el compositor (⌘⇧E) ofrece **Encolar**. El prompt sale cuando el agente termina, de a uno, y la tarjeta muestra cuántos esperan.
+- **Relevo:** con clic derecho, **Pasar la última respuesta a…** le manda a otro agente lo que respondió este.
+- **Layouts por proyecto:** si el repo tiene un `.nictalope.toml`, el sidebar ofrece abrir su layout, con pestañas, splits, comandos y perfil. Por ejemplo, Claude a la izquierda, el dev server arriba y los tests abajo. La primera vez te muestra los comandos y te pide confiar en el archivo; si cambia, vuelve a preguntar. El formato está en [docs/LAYOUTS.md](docs/LAYOUTS.md).
+
+![Layout del proyecto con Claude, el dev server y los tests](docs/img/layout-proyecto.png)
+
 ### Plugins: suma lo que quieras sin que pese
 Lo opcional no vive en el binario. Un plugin es una carpeta con un `plugin.toml` en `~/.config/nictalope/plugins/` que puede sumar:
 - acciones a ⌘P;
@@ -131,6 +139,7 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Revisión de cambios** (⌘⇧R): el diff de la sesión del agente, con comentarios por línea que vuelven a él como un prompt.
 - **Compositor de prompts** (⌘⇧E): varias líneas, `@archivos`, biblioteca de prompts y `/comandos`, e historial.
 - **Lector en markdown** (⌘⇧M): las respuestas de Claude con formato y un botón para copiar cada bloque de código.
+- **Orquestar agentes:** difusión a los paneles elegidos, cola de prompts para cuando el agente termine, relevo de la última respuesta a otro agente y layouts por proyecto con `.nictalope.toml`.
 - **Plugins declarativos**: acciones en ⌘P, MCP para los agentes, prompts, comandos ante eventos y segmentos en la barra de estado; nada corre hasta que lo apruebas. Viene uno de Playwright.
 - **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
   - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.
