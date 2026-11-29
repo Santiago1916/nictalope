@@ -317,11 +317,18 @@ impl Tap {
 pub struct RecPty<P> {
     inner: P,
     tap: Tap,
+    /// Lector de los avisos OSC 7501 de agy (ver agy_osc.rs).
+    watch: Option<crate::agy_osc::Watch>,
 }
 
 impl<P> RecPty<P> {
     pub fn new(inner: P, tap: Tap) -> Self {
-        Self { inner, tap }
+        Self { inner, tap, watch: None }
+    }
+
+    pub fn with_watch(mut self, watch: crate::agy_osc::Watch) -> Self {
+        self.watch = Some(watch);
+        self
     }
 }
 
@@ -330,6 +337,9 @@ impl<P: EventedReadWrite> io::Read for RecPty<P> {
         let n = self.inner.reader().read(buf)?;
         if n > 0 {
             self.tap.output(&buf[..n]);
+            if let Some(w) = &mut self.watch {
+                w.output(&buf[..n]);
+            }
         }
         Ok(n)
     }

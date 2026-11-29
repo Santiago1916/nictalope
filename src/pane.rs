@@ -244,7 +244,7 @@ impl Pane {
         ctx: egui::Context,
     ) -> anyhow::Result<Self> {
         let (cols, rows) = (size.0.max(2), size.1.max(1));
-        let listener = Listener { id, tx, ctx };
+        let listener = Listener { id, tx, ctx: ctx.clone() };
         let term_cfg = term::Config {
             scrolling_history: cfg.terminal.scrollback,
             kitty_keyboard: cfg.terminal.kitty_keyboard,
@@ -259,6 +259,11 @@ impl Pane {
         env.insert("NICTALOPE_PANE_ID".into(), id.to_string());
         if let Some(p) = profile {
             env.extend(crate::profiles::env(p));
+        }
+        // agy avisa por OSC 7501 cuándo pide permiso (para la bandeja); nictalope no contesta su
+        // consulta, así que se le dice que lo emita igual. Si ya la tenías puesta, gana la tuya.
+        if cfg.integrations.agents.agy && std::env::var_os(crate::agy_osc::ENV_VAR).is_none() {
+            env.insert(crate::agy_osc::ENV_VAR.into(), "on".into());
         }
         // Secretos de los servidores MCP de este panel (solo en su entorno).
         env.extend(extra_env);
@@ -300,7 +305,7 @@ impl Pane {
         let pgrp_fd: Option<std::fs::File> = None;
         // El PTY va envuelto: así la salida se puede grabar sin tocar el parser de alacritty.
         let rec = crate::record::Tap::default();
-        let pty = crate::record::RecPty::new(pty, rec.clone());
+        let pty = crate::record::RecPty::new(pty, rec.clone()).with_watch(crate::agy_osc::Watch::new(id, ctx.clone()));
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();

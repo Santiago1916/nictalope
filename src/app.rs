@@ -30,6 +30,7 @@ use crate::themes;
 use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
+mod agy_view;
 mod api_view;
 mod attempts_view;
 mod cauce_view;
@@ -227,7 +228,8 @@ struct Approval {
     tool: String,
     summary: String,
     suggestions: serde_json::Value,
-    reply: Sender<String>,
+    /// La salida del hook que espera. `None`: un pedido de agy (se responde con teclas en su panel).
+    reply: Option<Sender<String>>,
     at: Instant,
 }
 
@@ -1631,7 +1633,10 @@ impl App {
             self.handle_bridge(ev, window_focused);
         }
         // Los pedidos que Claude ya dejó de esperar se quitan (Claude muestra su propio prompt).
-        self.approvals.retain(|a| a.at.elapsed() < crate::bridge::PERMISSION_WAIT && self.panes.contains_key(&a.pane));
+        // Los de agy siguen hasta que agy avise otro estado.
+        self.approvals.retain(|a| {
+            (a.reply.is_none() || a.at.elapsed() < crate::bridge::PERMISSION_WAIT) && self.panes.contains_key(&a.pane)
+        });
     }
 
     fn handle_bridge(&mut self, ev: crate::bridge::BridgeEvent, window_focused: bool) {
@@ -1758,7 +1763,7 @@ impl App {
                             tool,
                             summary: summary.chars().take(300).collect(),
                             suggestions: pay["permission_suggestions"].clone(),
-                            reply,
+                            reply: Some(reply),
                             at: Instant::now(),
                         });
                     }
@@ -1808,12 +1813,16 @@ impl App {
             return;
         }
         let a = self.approvals.remove(index);
+        let Some(reply) = a.reply else {
+            self.answer_agy(a.pane, decision);
+            return;
+        };
         let json = match decision {
             "allow" => crate::bridge::allow(),
             "session" => crate::bridge::allow_for_session(&a.suggestions),
             _ => crate::bridge::deny(t("approvals.denied_msg")),
         };
-        let _ = a.reply.send(json);
+        let _ = reply.send(json);
         if let Some(h) = self.panes.get_mut(&a.pane).and_then(|p| p.hook.as_mut()) {
             h.needs_permission = false;
         }
@@ -3906,6 +3915,7 @@ impl eframe::App for App {
             }
         }
         self.drain_bridge(focused_now);
+        self.drain_agy(focused_now);
         self.tick_outbox();
         self.ide_tick(focused_now);
         self.tick_attempts();
