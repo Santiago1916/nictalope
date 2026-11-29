@@ -23,7 +23,6 @@ Primera versión pública.
 - `scripts/install.sh` arma e instala `nictalope.app` con ícono.
 
 - Funciona en macOS (Apple Silicon e Intel), Linux y Windows. En Linux/Windows los atajos usan Ctrl+Shift y Ctrl+C interrumpe salvo que haya selección. Instaladores para cada sistema, releases con paquetes para los tres y CI en los cuatro.
-- Integración con cauce: el sidebar muestra la tarea que tiene tomada cada agente, lo que espera decisión humana, el inbox y el trabajo recurrente vencido, y ofrece sus recorridos (`/onboard`, `/flow`, `/autobuild`). Es de solo lectura.
 - Versionado automático con release-please y etiquetado automático de PRs por área.
 
 ### Corregido
