@@ -199,7 +199,7 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 
 ## Qué hace hoy
 
-- **Emulador y entrada moderna:** `alacritty_terminal` con ANSI/256/truecolor, negrita real, subrayados con estilo y color, scrollback, doble/triple clic, *bracketed paste*, IME para teclas muertas (`´ ¨ ñ`), protocolo de teclado kitty (`⇧⏎`, `Esc`, `Tab` y `Ctrl+letra` sin ambigüedad) y ratón SGR (`⇧ + arrastrar` selecciona igual).
+- **Emulador y entrada moderna:** `alacritty_terminal` con ANSI/256/truecolor, imágenes por el protocolo gráfico de kitty y sixel (`[images]`), emoji a color y ligaduras opt-in (`[font] ligatures`), negrita real, subrayados con estilo y color, scrollback, doble/triple clic, *bracketed paste*, IME para teclas muertas (`´ ¨ ñ`), protocolo de teclado kitty (`⇧⏎`, `Esc`, `Tab` y `Ctrl+letra` sin ambigüedad) y ratón SGR (`⇧ + arrastrar` selecciona igual).
 - **Navegación en pantalla:** marcas de prompt OSC 133 (`⌘↑`/`⌘↓`, `⌘⇧G`, aviso en comandos largos), búsqueda en el historial (`⌘F`), links OSC 8 y `archivo:línea` (`⌘ + clic`), selección rápida (`⌘E`), arrastrar archivos e imágenes y miniaturas sobre `[Image #1]`.
 - **Paneles y ventana:** pestañas, splits arrastrables, vista dividida soltando pestañas o tarjetas del sidebar, 8 distribuciones (`[layout] default`), layouts por repo (`.nictalope.toml`), terminal rápida global (`[quick_terminal]`) y fondo translúcido con blur en macOS.
 - **Agentes y continuidad:** detecta `claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`, `cursor-agent` y `copilot` (también bajo node/bun/python); guarda pestañas y carpetas al cerrar y retoma conversaciones de Claude con `--session-id` / `claude --resume`.
@@ -401,8 +401,6 @@ Sin telemetría. Por su cuenta solo consulta una vez al día si hay release nuev
 Publicada `v0.3.0`. Lo que queda y está en curso en [ROADMAP.md](ROADMAP.md):
 - probar a mano en Linux y Windows, y con sesiones reales de Codex y `opencode`;
 - un daemon dueño de los PTY (detach/attach) para cerrar la ventana sin matar procesos;
-- avisos de escritorio OSC 9/99/777, imágenes en terminal (kitty / sixel), ligaduras y emoji a color;
-- costo acumulado por PR, freno de gasto, checkpoints por turno y verificación automática al cerrar turno.
 
 La arquitectura está en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) y la comparativa función por función frente a Warp, Ghostty, iTerm2, WezTerm, Kitty, Alacritty, Wave, Tabby, cmux y herdr en [docs/COMPARISON.md](docs/COMPARISON.md).
 
