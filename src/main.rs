@@ -39,9 +39,12 @@ mod review;
 mod secrets;
 mod sessions;
 mod share;
+mod shell_integration;
+mod shell_marks;
 mod state;
 mod themes;
 mod tips;
+mod underline;
 mod updates;
 mod workflows;
 
