@@ -23,6 +23,9 @@ pub struct State {
     /// Ya se mostró la bienvenida.
     #[serde(default)]
     pub welcomed: bool,
+    /// Idioma elegido en la app (gana sobre `[ui] language`).
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
