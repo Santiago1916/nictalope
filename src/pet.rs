@@ -8,6 +8,7 @@ use eframe::egui;
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, pos2, vec2};
 
 use crate::config::{CustomPet, hex};
+use crate::i18n::tf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mood {
@@ -74,7 +75,30 @@ impl Species {
     }
 }
 
-pub const BUILTIN: &[&str] = &["buho", "gato", "zorro", "fantasma", "robot"];
+pub const BUILTIN: &[&str] = &[
+    "buho", "gato", "zorro", "fantasma", "robot", "perro", "pinguino", "rana", "pulpo", "capibara", "ajolote", "mapache",
+    "dragon",
+];
+
+/// Lo que dice cada especie al tocarla (con `{s}`, el resumen de las sesiones). Las propias hablan sin voz.
+fn voice_key(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "buho" => "pet.say.buho",
+        "gato" => "pet.say.gato",
+        "zorro" => "pet.say.zorro",
+        "fantasma" => "pet.say.fantasma",
+        "robot" => "pet.say.robot",
+        "perro" => "pet.say.perro",
+        "pinguino" => "pet.say.pinguino",
+        "rana" => "pet.say.rana",
+        "pulpo" => "pet.say.pulpo",
+        "capibara" => "pet.say.capibara",
+        "ajolote" => "pet.say.ajolote",
+        "mapache" => "pet.say.mapache",
+        "dragon" => "pet.say.dragon",
+        _ => return None,
+    })
+}
 
 pub fn builtin(name: &str) -> Option<Species> {
     Some(match name {
@@ -191,6 +215,230 @@ pub fn builtin(name: &str) -> Option<Species> {
             &[(4, "..DMDMMDMD..")],
             &[('D', "#2b333a"), ('M', "#9aa7b0"), ('E', "#39ff7a"), ('A', "#ff3b5c")],
         ),
+        // Orejas caídas y la lengua afuera: se alegra con cualquier cosa.
+        "perro" => Species::new(
+            "perro",
+            &[
+                "..DDDDDDDD..",
+                ".DBBBBBBBBD.",
+                "DSBBBBBBBBSD",
+                "DSBEPBBEPBSD",
+                "DSBBBBBBBBSD",
+                "DSBBBNNBBBSD",
+                ".SBWWWWWWBS.",
+                "..DWWTTWWD..",
+                "..DBBTTBBD..",
+                ".DBBBBBBBBD.",
+                ".DBBWWWWBBD.",
+                "..FF....FF..",
+            ],
+            &[(3, "DSBDDBBDDBSD")],
+            &[
+                ('D', "#2a1a10"),
+                ('B', "#d9a066"),
+                ('S', "#8a5a2e"),
+                ('W', "#f7ead6"),
+                ('E', "#ffffff"),
+                ('P', "#111111"),
+                ('N', "#111111"),
+                ('T', "#ff7a8a"),
+                ('F', "#8a5a2e"),
+            ],
+        ),
+        // De frac y con frío: todo lo dice tiritando.
+        "pinguino" => Species::new(
+            "pinguino",
+            &[
+                "....DDDD....",
+                "...DKKKKD...",
+                "..DKKKKKKD..",
+                "..DWPWWPWD..",
+                "..DWPWWPWD..",
+                "..DWWOOWWD..",
+                ".DKWWWWWWKD.",
+                "DKKWWWWWWKKD",
+                "DKDWWWWWWDKD",
+                "..DWWWWWWD..",
+                "..DKWWWWKD..",
+                "...FF..FF...",
+            ],
+            &[(3, "..DWWWWWWD.."), (4, "..DPPWWPPD..")],
+            &[('D', "#0b0e14"), ('K', "#3a4658"), ('W', "#f2f5f8"), ('P', "#111111"), ('O', "#ffa630"), ('F', "#ffa630")],
+        ),
+        // Ojos saltones arriba de la cabeza y una sonrisa de oreja a oreja.
+        "rana" => Species::new(
+            "rana",
+            &[
+                ".DDD....DDD.",
+                "DEEED..DEEED",
+                "DEPED..DEPED",
+                "DGGGDDDDGGGD",
+                "DGGGGGGGGGGD",
+                "DGCGGGGGGCGD",
+                "DGGDGGGGDGGD",
+                ".DGGDDDDGGD.",
+                "..DLLLLLLD..",
+                ".DGLLLLLLGD.",
+                "DGGDGGGGDGGD",
+                "FFF......FFF",
+            ],
+            &[(1, "DGGGD..DGGGD"), (2, "DDDDD..DDDDD")],
+            &[
+                ('D', "#123b16"),
+                ('G', "#5cc45a"),
+                ('E', "#f4f7d0"),
+                ('P', "#111111"),
+                ('C', "#ff9db5"),
+                ('L', "#c8eba0"),
+                ('F', "#3f9a3f"),
+            ],
+        ),
+        // Ocho brazos para ocho sesiones; los tentáculos se mueven al caminar.
+        "pulpo" => Species::new(
+            "pulpo",
+            &[
+                "...DDDDDD...",
+                "..DBBBBBBD..",
+                ".DBLBBBBBBD.",
+                ".DBLBBBBBBD.",
+                ".DBEKBBEKBD.",
+                ".DBBBBBBBBD.",
+                ".DBCBMMBCBD.",
+                "..DBBBBBBD..",
+                ".DBBBBBBBBD.",
+                "DBDBDBBDBDBD",
+                "DBDBDBBDBDBD",
+                "F.F..FF..F.F",
+            ],
+            &[(4, ".DBDDBBDDBD.")],
+            &[
+                ('D', "#3a1650"),
+                ('B', "#b06ad6"),
+                ('L', "#e0b3f5"),
+                ('E', "#ffffff"),
+                ('K', "#111111"),
+                ('C', "#ff8fc0"),
+                ('M', "#3a1650"),
+                ('F', "#8a4bb0"),
+            ],
+        ),
+        // Nada la altera: ni los agentes, ni la naranja que lleva en la cabeza.
+        "capibara" => Species::new(
+            "capibara",
+            &[
+                ".....GO.....",
+                "....OOOO....",
+                ".DD.OOOO.DD.",
+                "DBBDDDDDDBBD",
+                "DBBBBBBBBBBD",
+                "DBBKBBBBKBBD",
+                "DBBKBBBBKBBD",
+                "DBBBSSSSBBBD",
+                "DBBSNSSNSBBD",
+                ".DBSSSSSSBD.",
+                ".DBBBBBBBBD.",
+                "..FF....FF..",
+            ],
+            &[(5, "DBBBBBBBBBBD"), (6, "DBKKBBBBKKBD")],
+            &[
+                ('D', "#3b2414"),
+                ('B', "#a8744a"),
+                ('S', "#c99a6e"),
+                ('N', "#2a170b"),
+                ('K', "#111111"),
+                ('O', "#ff9a1f"),
+                ('G', "#4caf50"),
+                ('F', "#7a5030"),
+            ],
+        ),
+        // Branquias rosadas a los lados y siempre sonriendo.
+        "ajolote" => Species::new(
+            "ajolote",
+            &[
+                "..R......R..",
+                "R..DDDDDD..R",
+                ".RDPPPPPPDR.",
+                "RDPPPPPPPPDR",
+                ".DPKPPPPKPD.",
+                "RDPKPPPPKPDR",
+                ".DCPPMMPPCD.",
+                "..DPPPPPPD..",
+                "..DPLLLLPD..",
+                ".DPPLLLLPPD.",
+                ".DPPPPPPPPD.",
+                "..FF....FF..",
+            ],
+            &[(4, ".DPPPPPPPPD."), (5, "RDPKKPPKKPDR")],
+            &[
+                ('R', "#e0457b"),
+                ('D', "#9c3d5e"),
+                ('P', "#ffb6cb"),
+                ('K', "#1a1a1a"),
+                ('M', "#9c3d5e"),
+                ('C', "#ff7aa2"),
+                ('L', "#ffe0ea"),
+                ('F', "#f08aa8"),
+            ],
+        ),
+        // Antifaz de ladrón: se lleva los tokens que nadie mira.
+        "mapache" => Species::new(
+            "mapache",
+            &[
+                ".D........D.",
+                "DGD......DGD",
+                "DGGDDDDDDGGD",
+                "DGWWGGGGWWGD",
+                "DKKKKGGKKKKD",
+                "DKKEKGGKEKKD",
+                "DGKKGWWGKKGD",
+                ".DGWWNNWWGD.",
+                "..DGWWWWGD..",
+                ".DGGGGGGGGD.",
+                ".DGGLLLLGGD.",
+                "..FF....FF..",
+            ],
+            &[(5, "DKKKKGGKKKKD")],
+            &[
+                ('D', "#1e1e22"),
+                ('G', "#8e8e96"),
+                ('W', "#eeeeee"),
+                ('K', "#2b2b31"),
+                ('E', "#ffffff"),
+                ('N', "#111111"),
+                ('L', "#b8b8c0"),
+                ('F', "#2b2b31"),
+            ],
+        ),
+        // Cuernos, alas y panza dorada: cuida tus sesiones como un tesoro.
+        "dragon" => Species::new(
+            "dragon",
+            &[
+                ".H........H.",
+                ".HH......HH.",
+                "..DDDDDDDD..",
+                ".DRRRRRRRRD.",
+                ".DREPRREPRD.",
+                ".DRRRRRRRRD.",
+                "WDRRRRRRRRDW",
+                "WWDRTRRTRDWW",
+                "WWDYYYYYYDWW",
+                ".DRYYYYYYRD.",
+                ".DRRYYYYRRD.",
+                "..FF....FF..",
+            ],
+            &[(4, ".DRDDRRDDRD.")],
+            &[
+                ('H', "#f5d76e"),
+                ('D', "#3d0f0b"),
+                ('R', "#e0453a"),
+                ('E', "#ffd23f"),
+                ('P', "#111111"),
+                ('T', "#fff6e0"),
+                ('W', "#9c2b20"),
+                ('Y', "#ffcf70"),
+                ('F', "#9c2b20"),
+            ],
+        ),
         _ => return None,
     })
 }
@@ -234,7 +482,12 @@ impl Pet {
         (self.rng % 10_000) as f32 / 10_000.0
     }
 
+    /// Muestra `text` en un globo, con la voz de su especie si tiene una.
     pub fn say(&mut self, text: String, now: f64) {
+        let text = match voice_key(&self.species.name) {
+            Some(k) => tf(k, &[("s", &text)]),
+            None => text,
+        };
         self.bubble = Some((text, now + 3.5));
         self.jump_from = Some(now);
     }
@@ -445,6 +698,38 @@ mod tests {
             for ch in s.frame.iter().chain(&s.blink).flatten() {
                 assert!(*ch == '.' || s.colors.contains_key(ch), "{name}: '{ch}' sin color");
             }
+        }
+    }
+
+    #[test]
+    fn every_builtin_has_the_same_size_and_a_visible_blink() {
+        let owl = builtin("buho").unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for name in BUILTIN {
+            assert!(seen.insert(*name), "mascota repetida: {name}");
+            let s = builtin(name).unwrap();
+            assert_eq!(s.name, *name);
+            // Todas de 12×12, cuadro abierto y parpadeo iguales de alto: así caben en la misma franja.
+            assert_eq!((s.width(), s.height()), (owl.width(), owl.height()), "{name}: otro tamaño");
+            assert_eq!(s.blink.len(), s.frame.len(), "{name}: parpadeo de otro alto");
+            assert_ne!(s.blink, s.frame, "{name}: no cierra los ojos");
+            // Cada letra con color se usa en el dibujo (si no, es una paleta con errores de tipeo).
+            for ch in s.colors.keys() {
+                assert!(s.frame.iter().chain(&s.blink).flatten().any(|c| c == ch), "{name}: color '{ch}' sin usar");
+            }
+        }
+    }
+
+    #[test]
+    fn config_names_find_every_builtin_and_its_voice() {
+        let names: Vec<String> = BUILTIN.iter().map(|s| s.to_string()).collect();
+        let found = resolve(&names, &[]);
+        assert_eq!(found.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), BUILTIN);
+        // Un nombre desconocido se ignora.
+        assert!(resolve(&["unicornio".into()], &[]).is_empty());
+        for name in BUILTIN {
+            let key = voice_key(name).unwrap_or_else(|| panic!("{name}: sin voz"));
+            assert!(crate::i18n::t(key).contains("{s}"), "{name}: la voz no incluye el resumen");
         }
     }
 }

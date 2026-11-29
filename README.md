@@ -248,7 +248,7 @@ Ocho temas incluidos, con el negro minimalista por defecto. Pasas el mouse por u
 ### Mascotas que reaccionan a tus agentes
 Duermen si no pasa nada, caminan mientras un agente trabaja, preguntan cuando uno te espera y celebran cuando termina. También puedes dibujar la tuya.
 
-<p align="center"><img src="docs/img/pets.png" width="520" alt="Búho, gato, zorro, fantasma y robot en pixel art"></p>
+<p align="center"><img src="docs/img/pets.png" width="520" alt="Las trece mascotas en pixel art, dormidas en el pie del sidebar"></p>
 
 ### Bienvenida en tu idioma
 Español, inglés o portugués, con tema y mascota a elección desde el primer minuto.
@@ -270,7 +270,7 @@ nictalope se puede usar con VoiceOver, Narrador u Orca. Cada panel se publica co
 - **Ajustes con vista previa** (⚙ en el sidebar o ⌘⌥,): 8 diseños listos (tema + letra + esquinas + transparencia + mascota) que se ven en la ventana al pasar el ratón, 8 distribuciones (sidebar oculto, angosto o a la derecha; paneles en destacado, columnas, mosaico o pila), % de transparencia, los interruptores de privacidad, el modo despierto y tu jornada, guardados en tu `config.toml` sin tocar tus comentarios; y tus claves de la bóveda (solo los nombres y dónde se usan) para agregarlas, reemplazarlas o borrarlas.
 - **Temas incluidos** con selector en vivo (Ajustes o ⌘⌥T): nictalope (negro minimalista con acento verde, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
 - **Varias sesiones y varias cuentas**: abre tantas sesiones de Claude (o Codex, agy…) como quieras, cada una en su pestaña o split. Con **perfiles**, cada panel usa su propia cuenta de Claude (`CLAUDE_CONFIG_DIR`), su cuenta de GitHub (token de `gh` solo en ese panel) y su identidad de git, elegidos al abrir la sesión o según la carpeta. La cuenta global del sistema no se toca.
-- **Mascotas en pixel art** que reaccionan a tus agentes: duermen si no pasa nada, caminan mientras uno trabaja, preguntan cuando uno te espera y celebran cuando termina. Al hacer clic te cuentan cómo van tus sesiones. Trae búho, gato, zorro, fantasma y robot, y puedes dibujar las tuyas en `[[pet.custom]]`.
+- **Mascotas en pixel art** que reaccionan a tus agentes: duermen si no pasa nada, caminan mientras uno trabaja, preguntan cuando uno te espera y celebran cuando termina. Al hacer clic te cuentan cómo van tus sesiones. Trae búho, gato, zorro, fantasma, robot, perro, pingüino, rana, pulpo, capibara, ajolote, mapache y dragón, cada una con su voz, y puedes dibujar las tuyas en `[[pet.custom]]`.
 - **Amigable desde el primer minuto**: bienvenida para elegir tema y mascota, tarjetas de «prueba esto» con un botón para aplicarlo, y vista previa en vivo de los temas al pasar el mouse.
 - **Aviso de nuevas versiones** con los pasos para actualizar (se apaga con `[updates] check = false`).
 - **Seguridad local**: confirmación al pegar varias líneas, control del portapapeles (OSC 52) y archivos de estado privados. Ver [SECURITY.md](SECURITY.md).

@@ -216,7 +216,7 @@ impl Default for SecurityConfig {
 #[serde(default)]
 pub struct PetConfig {
     pub enabled: bool,
-    /// buho, gato, zorro, fantasma, robot, o el nombre de una de `[[pet.custom]]`.
+    /// Una de `pet::BUILTIN` (buho, gato, perro, dragon…) o el nombre de una de `[[pet.custom]]`.
     pub kinds: Vec<String>,
     /// "sidebar" (no tapa el texto) o "terminal" (pasea por abajo del terminal).
     pub place: String,
@@ -623,7 +623,7 @@ accessibility = "auto"          # lectores de pantalla: auto (cuando uno lo pide
 
 [pet]
 enabled = true
-kinds = ["buho"]                # buho, gato, zorro, fantasma, robot (puedes poner varias)
+kinds = ["buho"]                # buho, gato, zorro, fantasma, robot, perro, pinguino, rana, pulpo, capibara, ajolote, mapache, dragon (puedes poner varias)
 place = "sidebar"               # sidebar | terminal
 scale = 3.0
 fps = 12
