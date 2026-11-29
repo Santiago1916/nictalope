@@ -344,6 +344,9 @@ impl Tracker {
             let k = self.pending.len().min(buf.len());
             buf[..k].copy_from_slice(&self.pending[..k]);
             self.pending.drain(..k);
+            if self.pending.is_empty() && self.pending.capacity() > 64 * 1024 {
+                self.pending = Vec::new();
+            }
             return Ok(k);
         }
         let cap = (buf.len() / 4).max(1).min(buf.len());
@@ -377,6 +380,9 @@ impl Tracker {
         let k = self.out.len().min(buf.len());
         buf[..k].copy_from_slice(&self.out[..k]);
         self.pending.extend_from_slice(&self.out[k..]);
+        if self.out.capacity() > 64 * 1024 {
+            self.out = Vec::new();
+        }
         Ok(k)
     }
 
@@ -709,5 +715,17 @@ mod tests {
         let s = b"\x1b]133;A\x07$ algo^C\r\n\x1b]133;A\x07$ ";
         let term = term_with(10, 100, s);
         assert_eq!(blocks(&term), vec![Block { first: 0, last: 0 }, Block { first: 1, last: 1 }]);
+    }
+
+    #[test]
+    fn tracker_releases_oversized_scratch_buffer_after_escape_burst() {
+        let mut t = Tracker::new(Marks::default());
+        let mut big = vec![b'x'; 120_000];
+        big[0..4].copy_from_slice(b"\x1b[0m");
+        let mut cursor = std::io::Cursor::new(big);
+        let mut buf = vec![0u8; 1024 * 1024];
+        let n = t.read(&mut cursor, &mut buf, |_| {}).unwrap();
+        assert_eq!(n, 120_000);
+        assert_eq!(t.out.capacity(), 0);
     }
 }
