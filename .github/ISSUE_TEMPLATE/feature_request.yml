@@ -1,0 +1,31 @@
+name: ✨ Idea o mejora
+description: Propón una función nueva
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: ¿Qué problema resuelve?
+      description: Cuéntanos el caso de uso, idealmente con agentes de IA.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Propuesta
+    validations:
+      required: true
+  - type: textarea
+    id: elsewhere
+    attributes:
+      label: ¿Lo hace otra terminal?
+      description: Warp, Ghostty, iTerm2, cmux… con enlace si lo tienes.
+  - type: checkboxes
+    id: principles
+    attributes:
+      label: Principios
+      options:
+        - label: Funciona sin red ni telemetría (o es opt-in y documentado)
+          required: true
+        - label: Se puede apagar o configurar
+          required: true

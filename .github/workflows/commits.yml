@@ -1,0 +1,31 @@
+name: Commits
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Título del PR
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: scripts/check-commit.sh "$TITLE"
+      - name: Mensajes de los commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          fail=0
+          for sha in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            git log -1 --format=%B "$sha" > /tmp/msg
+            scripts/check-commit.sh -f /tmp/msg || fail=1
+          done
+          exit $fail

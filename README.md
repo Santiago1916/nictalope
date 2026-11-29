@@ -1,5 +1,7 @@
 # nictalope
 
+[![CI](https://github.com/Santiago1916/nictalope/actions/workflows/ci.yml/badge.svg)](https://github.com/Santiago1916/nictalope/actions/workflows/ci.yml) [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-4ade80)](LICENSE) ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-131313)
+
 > *nictálope: que ve en la oscuridad.*
 
 Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Claude Code, Codex, Antigravity `agy`, Gemini, opencode, aider…). Liviana, sin telemetría y configurable de punta a punta.
@@ -20,6 +22,7 @@ Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Clau
 - **Las conversaciones no se pierden**: al lanzar `claude`, nictalope le asigna un `--session-id`. Al cerrar guarda pestañas, splits y carpetas, y al reabrir retoma cada conversación con `claude --resume <id>`.
 - **Notificación de macOS** cuando un agente termina y la ventana no está al frente.
 - **Temas incluidos** con selector en vivo (sidebar o ⌘⌥T): nictalope (negro minimalista con acento verde, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
+- **Varias sesiones y varias cuentas**: abre tantas sesiones de Claude (o Codex, agy…) como quieras, cada una en su pestaña o split. Con **perfiles**, cada panel usa su propia cuenta de Claude (`CLAUDE_CONFIG_DIR`), su cuenta de GitHub (token de `gh` solo en ese panel) y su identidad de git, elegidos al abrir la sesión o según la carpeta. La cuenta global del sistema no se toca.
 - **Mascotas en pixel art** que reaccionan a tus agentes: duermen si no pasa nada, caminan mientras uno trabaja, preguntan cuando uno te espera y celebran cuando termina. Al hacer clic te cuentan cómo van tus sesiones. Trae búho, gato, zorro, fantasma y robot, y puedes dibujar las tuyas en `[[pet.custom]]`.
 - **Amigable desde el primer minuto**: bienvenida para elegir tema y mascota, tarjetas de «prueba esto» con un botón para aplicarlo, y vista previa en vivo de los temas al pasar el mouse.
 - **Aviso de nuevas versiones** con los pasos para actualizar (se apaga con `[updates] check = false`).
@@ -81,6 +84,27 @@ name = "Claude en modo plan"
 command = "claude --permission-mode plan"
 ```
 
+## Perfiles de cuenta
+
+```toml
+[[profiles]]
+name = "Personal"
+default = true
+claude_config_dir = "~/.claude"
+github_user = "tu-usuario"          # ya logueado con `gh auth login`
+git_email = "tu-usuario@users.noreply.github.com"
+paths = ["~/Documents/Private"]
+
+[[profiles]]
+name = "Trabajo"
+color = "#7aa2d9"
+claude_config_dir = "~/.claude-trabajo"   # la primera vez, /login dentro de Claude
+github_user = "tu-usuario-trabajo"
+paths = ["~/Documents/Working"]
+```
+
+«Nueva sesión» pregunta con qué perfil abrir, y los paneles en esas carpetas lo eligen solos. El sidebar y la barra de estado muestran el perfil y la cuenta de GitHub de cada panel.
+
 ## Privacidad
 
 Sin telemetría. La única llamada de red es el aviso de versiones (opcional). Toda la información de procesos y tokens se lee en local (`ps`, `lsof` y los transcripts de los agentes en tu disco).
@@ -89,6 +113,16 @@ Sin telemetría. La única llamada de red es el aviso de versiones (opcional). T
 
 Es un proyecto joven. [ROADMAP.md](ROADMAP.md) tiene lo que viene: cambio rápido de cuenta de GitHub, panel de métricas, paleta de comandos y workflows como Warp, validación en navegador con Playwright, hooks de Claude Code para un estado exacto y un daemon para que los agentes sobrevivan al cierre de la ventana. La arquitectura está en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+## ¿En qué se diferencia?
+
+[docs/COMPARISON.md](docs/COMPARISON.md) la compara función por función con Warp, Ghostty, iTerm2, WezTerm, Kitty, Alacritty, Wave, Tabby, cmux y herdr.
+
 ## Contribuir
 
-Lee [CONTRIBUTING.md](CONTRIBUTING.md). Licencia [MIT](LICENSE).
+- [CONTRIBUTING.md](CONTRIBUTING.md): flujo y reglas de commits (Conventional Commits).
+- [Principios del proyecto](docs/PRINCIPLES.md).
+- [Código de conducta](CODE_OF_CONDUCT.md).
+- [Seguridad](SECURITY.md).
+- [CHANGELOG](CHANGELOG.md).
+
+Licencia [MIT](LICENSE).

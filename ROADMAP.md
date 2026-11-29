@@ -1,29 +1,45 @@
 # Hoja de ruta
 
-Ordenada por valor. La dificultad es una estimación: baja, media o alta.
+Ordenada por valor para una terminal de uso diario con agentes. La dificultad va entre paréntesis. El detalle de dónde copiar cada cosa está en [docs/COMPARISON.md](docs/COMPARISON.md).
 
-## Próximo (v0.2)
+## v0.2: lo que más falta frente a las demás
 
-- **Paleta de comandos (⌘P) y workflows guardados**, como Warp: buscar acciones, temas, lanzadores y comandos frecuentes; workflows con parámetros en `~/.config/nictalope/workflows/*.toml`. *Media.*
-- **Cambio rápido de cuenta de GitHub**: un chip en la barra de estado con la cuenta activa (`gh auth status --json hosts`), cambio con `gh auth switch`, e identidad por carpeta (`[[github.identity]] path = "~/Private" user = "..."`) que le pasa `GH_TOKEN` solo a los paneles de esa carpeta, sin tocar la cuenta global. Ojo: si `GITHUB_TOKEN` está en el entorno, `gh auth switch` no tiene efecto. *Baja-media.*
-- **Panel de métricas**: tokens por día, proyecto, modelo y agente, con las ventanas de 5 h y de 7 días. Indexador incremental sobre los JSONL de `~/.claude/projects` (y `~/.codex/sessions`) en SQLite, deduplicando por `message.id + requestId`. *Media.*
-- **Hooks de Claude Code para un estado exacto**: `SessionStart`, `UserPromptSubmit`, `Notification` y `Stop` llaman a `nictalope hook` por un socket Unix, con `NICTALOPE_PANE_ID` en el entorno de cada panel. Así se sabe working, waiting o blocked sin heurística. La instalación pide confirmación y hace backup. *Media.*
-- **Costo en dólares y límites** con el JSON del `statusLine` de Claude Code (`cost.total_cost_usd`, `rate_limits.five_hour`, `rate_limits.seven_day`). *Baja.*
-- **Validación en navegador**: un panel o lanzador de Playwright (`npx playwright test --ui`, `playwright codegen`), previsualización del dev server del panel, y un lanzador de Claude con el MCP de Playwright para que el agente valide en el navegador. *Media.*
-- **Notificaciones OSC 9/99/777** de cualquier CLI, más un panel «Te necesitan» que salte al último agente que espera. *Baja.*
+- **Búsqueda en el historial (⌘F)** con `alacritty_terminal::term::search::RegexSearch`, resaltando las coincidencias en el render. Modelo: Ghostty. *(baja-media)*
+- **Enlaces y rutas clicables:** OSC 8 vía `cell.hyperlink()`, URLs y `src/x.rs:42` con ⌘-clic que abren el navegador o el editor. Clave con agentes. *(baja)*
+- **Estado exacto en vez de heurística:**
+  - reemplazar el `EventLoop` por un lector propio que también procese OSC 133/7/9/99/777/7501 (alacritty_terminal los descarta);
+  - hooks de Claude Code (`SessionStart`, `UserPromptSubmit`, `Notification`, `Stop`) que avisen por socket con `NICTALOPE_PANE_ID`.
+
+  Modelos: cmux, herdr, iTerm2 3.7. *(media)*
+- **Protocolo de teclado kitty y mouse SGR**, para que ⇧⏎ y los clics funcionen en las TUIs de los agentes. Se puede portar de Alacritty. *(media)*
+- **Paleta de comandos (⌘P) y workflows guardados**, como Warp. *(media)*
+- **Panel de métricas:** tokens por día, proyecto, modelo, agente y perfil, con las ventanas de 5 h y de 7 días. Indexador incremental en SQLite. *(media)*
+- **Semáforo de contexto por panel:** aviso al 80 % de la ventana de contexto y sugerencia de `/compact`. Los datos ya están. *(baja)*
+- **Validación en navegador:** lanzador de Playwright (`npx playwright test --ui`, `codegen`), previsualización del dev server y Claude con el MCP de Playwright. *(media)*
+- **Nueva sesión de Claude en la misma carpeta** con un clic desde el grupo del sidebar. *(baja)*
 
 ## Después
 
-- **Renderer**: copiar solo las filas dañadas bajo el lock (`term.damage()`), un `LayoutJob` por fila cacheado, fondos fusionados y box-drawing dibujado como primitivas. *Media.*
-- **Mouse reporting** (SGR) y **protocolo de teclado kitty**. *Media.*
-- **Worktree por agente**: un lanzador que crea la rama y el worktree, corre el script de setup y limpia los huérfanos. *Media.*
-- **Sidebar con rama git, PR y puertos** escuchando por proyecto. *Media.*
-- **Importar temas** de Ghostty, Alacritty o iTerm2, con sync claro u oscuro según el sistema. *Baja-media.*
-- **API por socket** (`nictalope split`, `nictalope notify`, `nictalope read-screen`) para que los agentes manejen la terminal. *Media.*
-- **Daemon `nictalope-d`** dueño de los PTY, para que cualquier agente (no solo Claude) siga vivo al cerrar la ventana, arrancado por launchd. *Alta.* Mientras tanto, Claude Code ya ofrece `claude --bg`, `claude agents` y `claude attach`.
-- **.app firmada** con Info.plist (`NSAppSleepDisabled`), icono e instalación en `~/Applications`. *Baja.*
-- **Memoria**: hoy el heap propio ronda 20 MB; el resto es la superficie Retina de la ventana. Medir `phys_footprint` y bajarlo. *Media.*
+- **API por socket** (`nictalope split`, `notify`, `read-screen`, `send`) para que los agentes manejen la terminal. Modelos: cmux, herdr, Kitty. *(media)*
+- **OSC 133:** saltar entre prompts, copiar la salida de un comando y avisar cuando termina un comando largo. *(media)*
+- **Rama git, PR y puertos en el sidebar; worktree por agente.** Modelo: cmux. *(baja-media)*
+- **Undercurl y color de subrayado** (`Flags::UNDERCURL`, `cell.underline_color()`). *(baja)*
+- **Quick terminal con hotkey global.** Modelos: Ghostty, Kitty. *(media)*
+- **Transparencia y blur.** *(baja-media)*
+- **Accesibilidad:** activar AccessKit y exponer el texto de la grilla. *(media)*
+- **Daemon dueño de los PTY** (detach/attach) con launchd. Modelos: herdr, WezTerm. *(alta)*
+- **Imágenes (protocolo kitty)** evaluando `ghostty-vt`; **ligaduras y emoji a color** con cosmic-text. *(alta)*
 
-## Hecho en v0.1
+## Ideas propias (ninguna terminal las tiene, según lo revisado)
 
-Emulador, pestañas y splits, sidebar de agentes con estados animados, detección de agentes, tokens por sesión, restauración con `claude --resume`, temas con selector en vivo, config en TOML con recarga en caliente, notificaciones de macOS y atajos aptos para teclado español.
+- **Detector de choques entre agentes:** «Claude (panel 2) y Codex (panel 4) están editando `src/app.rs`», leyendo los `tool_use` de los transcripts.
+- **Archivos tocados por sesión:** lista y `+120/−8` por agente desde que empezó la tarea.
+- **Detector de agente atascado:** misma herramienta o mismo error N veces, o tokens sin cambios en archivos.
+- **Costo por rama o worktree:** cuánto costó cada PR.
+- **Guardia de secretos:** tapar API keys en la salida y avisar antes de copiarlas o pegarlas a un agente.
+- **Grabadora de vuelo:** línea de tiempo por panel con tramos de Working/Waiting, herramientas y tokens.
+
+## Hecho
+
+- **v0.1:** emulador, pestañas y splits, sidebar de agentes, tokens por sesión, retomado con `claude --resume`, temas con vista previa, mascotas, bienvenida y sugerencias, aviso de versiones, seguridad de pegado y portapapeles, `nictalope.app`.
+- **Sin publicar:** perfiles de cuenta (Claude + GitHub + git) y reglas open source del repo.
