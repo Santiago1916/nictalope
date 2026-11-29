@@ -359,86 +359,8 @@ impl App {
             return false;
         }
         self.last_user_input = Instant::now();
-        let opt_alt = self.cfg.terminal.option_as_alt;
         let hide_on_esc = self.cfg.quick_terminal.hide_on_escape && idle;
-        let confirm_paste = self.cfg.security.confirm_multiline_paste;
-        let had_ime = events.iter().any(|e| matches!(e, egui::Event::Ime(ImeEvent::Commit(_))));
-        let Some(p) = self.panes.get_mut(&id) else { return false };
-        let copy_text = p.selection_text();
-        let mode = p.mode();
-        let mut suppress_text = false;
-        let mut copy = None;
-        let mut pastes = Vec::new();
-        let mut hide = false;
-        for ev in events {
-            match ev {
-                // Lo que venía antes en el cuadro (un pegado, una copia) se atiende igual, abajo.
-                egui::Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if hide_on_esc && modifiers.is_none() => {
-                    hide = true;
-                    break;
-                }
-                egui::Event::Key { key: Key::C, pressed: true, modifiers, .. }
-                    if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                {
-                    copy = copy_text.clone();
-                }
-                egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
-                    if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                {
-                    if let Some(t) = platform::clipboard_text() {
-                        let shell = !p.mode().contains(TermMode::BRACKETED_PASTE);
-                        pastes.push((t.clone(), confirm_paste && shell && t.trim_end().contains('\n')));
-                    }
-                }
-                egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                    suppress_text = false;
-                    if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
-                        p.write(bytes);
-                        let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
-                        suppress_text = (modifiers.alt && opt_alt) || modifiers.ctrl || all_keys;
-                    }
-                }
-                egui::Event::Text(t) => {
-                    if !std::mem::take(&mut suppress_text) && !had_ime {
-                        p.write(t.into_bytes());
-                    }
-                }
-                egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
-                egui::Event::Paste(t) => {
-                    let shell = !p.mode().contains(TermMode::BRACKETED_PASTE);
-                    let lines = confirm_paste && shell && t.trim_end().contains('\n');
-                    pastes.push((t, lines));
-                }
-                // Como en la ventana principal: en Linux/Windows Ctrl+C copia y suelta la selección.
-                egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
-                    (true, Some(s)) => copy = Some(s),
-                    (true, None) => {}
-                    (false, Some(s)) => {
-                        copy = Some(s);
-                        p.clear_selection();
-                    }
-                    (false, None) => p.write(ctrl_letter(mode, b'c')),
-                },
-                egui::Event::Cut => {
-                    if IS_MAC {
-                        copy = copy_text.clone();
-                    } else {
-                        p.write(ctrl_letter(mode, b'x'));
-                    }
-                }
-                _ => {}
-            }
-        }
-        p.bell = false;
-        // Pegar y copiar pasan por la guardia (varias líneas para un shell, secretos).
-        for (t, lines) in pastes {
-            self.paste_guarded(id, t, lines);
-        }
-        if let Some(s) = copy {
-            self.copy_guarded(s);
-        }
-        // Si lo pegado antes del Esc pide confirmación, la ventana se queda para mostrar el cuadro.
-        hide && self.guard.held.is_empty()
+        self.term_input(id, &events, term_input::TermInput { hide_on_esc, track_images: false })
     }
 
     /// Gancho de demo: NICTALOPE_QUICK_DEMO_MS=<ms> la muestra a esos ms del arranque, sin el atajo.

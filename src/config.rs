@@ -40,6 +40,8 @@ pub struct Config {
     pub api: crate::api::ApiConfig,
     /// Aviso de agente atascado (dando vueltas en el turno). Ver stuck.rs.
     pub stuck: crate::stuck::StuckConfig,
+    /// Puntos de control por turno: el árbol de trabajo al empezar cada turno, para volver a él. Ver checkpoints.rs.
+    pub checkpoints: crate::checkpoints::CheckpointsConfig,
     /// Secretos a la vista: taparlos en pantalla y avisar antes de copiarlos o mandarlos. Ver secrets_guard.rs.
     pub secrets: crate::secrets_guard::GuardConfig,
     /// Terminal rápida con atajo global (`[quick_terminal]`). Ver quick.rs.
@@ -52,6 +54,12 @@ pub struct Config {
     pub schedule: Vec<crate::schedule::Entry>,
     /// Jornada y márgenes de la vista Horario (`[schedule_view]`).
     pub schedule_view: crate::schedule::ViewConfig,
+    /// Avisos que piden los programas por OSC 9, 99 y 777 (`[notify]`). Ver osc_notify.rs.
+    pub notify: crate::osc_notify::NotifyConfig,
+    /// Freno de gasto por panel (`[budget]`): avisa y retiene la sesión de Claude que pasa su presupuesto. Ver budget.rs.
+    pub budget: crate::budget::BudgetConfig,
+    /// Verificar al terminar el turno (`[verify] enabled`): el comando lo declara cada repo. Ver verify.rs.
+    pub verify: crate::verify::VerifyConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -347,12 +355,16 @@ impl Default for Config {
             metrics: crate::metrics::MetricsConfig::default(),
             api: crate::api::ApiConfig::default(),
             stuck: crate::stuck::StuckConfig::default(),
+            checkpoints: crate::checkpoints::CheckpointsConfig::default(),
             secrets: crate::secrets_guard::GuardConfig::default(),
             quick_terminal: crate::quick::QuickConfig::default(),
             layout: crate::distribution::LayoutConfig::default(),
             awake: crate::awake::AwakeConfig::default(),
             schedule: Vec::new(),
             schedule_view: crate::schedule::ViewConfig::default(),
+            notify: crate::osc_notify::NotifyConfig::default(),
+            budget: crate::budget::BudgetConfig::default(),
+            verify: crate::verify::VerifyConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -500,14 +512,14 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("reveal_secrets", "cmd+alt+v"),
     // Grabadora de vuelo: la línea de tiempo de lo que hizo el agente del panel.
     ("flight", "cmd+shift+l"),
-    // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘, ya abre config.toml).
-    ("settings", "cmd+alt+,"),
+    // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘⌥, abre config.toml).
+    ("settings", "cmd+,"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
     ("font_reset", "cmd+0"),
     ("clear", "cmd+k"),
-    ("open_config", "cmd+,"),
+    ("open_config", "cmd+alt+,"),
 ];
 
 /// `NICTALOPE_CONFIG` permite usar otro archivo (pruebas, instalaciones portables).
@@ -531,8 +543,8 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// Carga la config. Si no existe, escribe la plantilla comentada.
-/// `theme_override` es el tema elegido en el selector (gana sobre `theme` del archivo).
-pub fn load(theme_override: Option<&str>) -> Result<Config, String> {
+/// `theme_preview` aplica un tema en memoria (vista previa) por encima del `theme` del archivo.
+pub fn load(theme_preview: Option<&str>) -> Result<Config, String> {
     let path = config_path();
     if !path.exists() {
         if let Some(dir) = path.parent() {
@@ -543,7 +555,7 @@ pub fn load(theme_override: Option<&str>) -> Result<Config, String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
     let raw: toml::Table = toml::from_str(&text).map_err(|e| format!("config.toml: {e}"))?;
     let mut cfg: Config = toml::Value::Table(raw.clone()).try_into().map_err(|e| format!("config.toml: {e}"))?;
-    let name = theme_override.map(str::to_string).or_else(|| cfg.theme.clone());
+    let name = theme_preview.map(str::to_string).or_else(|| cfg.theme.clone());
     if let Some(name) = name {
         let base = crate::themes::preset(&name).ok_or_else(|| format!("tema desconocido: {name}"))?;
         // El tema es la base; las claves de [colors] del usuario van encima.
@@ -608,7 +620,7 @@ pub(crate) const TEMPLATE: &str = r##"# nictalope — configuración
 # Se recarga sola al guardar. Borra este archivo para volver a los valores por defecto.
 
 # Tema: nictalope (negro hacker minimalista), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
-# También se cambia en vivo desde ⚙ Ajustes (pie del sidebar, ⌘⌥,) o con ⌘⌥T.
+# También se cambia en vivo desde ⚙ Ajustes (pie del sidebar, ⌘,) o con ⌘⌥T.
 theme = "nictalope"
 
 [font]
@@ -716,7 +728,7 @@ context_warn = 80               # % de la ventana de contexto desde el que la ta
 # branch = true                 # rama del panel (⧉ = worktree)
 # pr = true                     # PR abierto de la rama (necesita `gh` con sesión; si no, no se muestra)
 # ports = true                  # puertos TCP que escuchan los procesos del panel (clic abre localhost)
-# cost = true                   # costo de las sesiones de Claude en la rama (lee los transcripts como ⌘⇧U)
+# cost = true                   # costo de las sesiones de Claude en la rama, o del PR (Σ) si hay uno abierto (lee los transcripts como ⌘⇧U)
 # interval_secs = 5             # cada cuánto se refrescan rama, puertos y costo
 # pr_cache_secs = 180           # cuánto dura en caché el PR de una rama
 
@@ -751,6 +763,12 @@ send_other_panes = false        # true = `send --pane ID` a un panel que no es e
 integration = true              # false = el shell arranca tal cual (sin marcas, salvo las que mande él)
 notify_after_secs = 15          # avisar al terminar un comando que tardó más que esto (0 = nunca)
 
+# Avisos que piden los programas: `printf '\e]9;Listo\a'` (iTerm2), `'\e]777;notify;Título;Cuerpo\a'`
+# (urxvt, Ghostty, WezTerm) y `'\e]99;;Título\e\\'` (kitty). Notificación del sistema y, con la ventana
+# al frente, también el aviso de la app. Máximo 3 seguidos por panel; después, uno cada 4 s.
+[notify]
+osc = true
+
 # Agente atascado: la tarjeta del panel avisa cuando el agente da vueltas en el turno (lee su transcript).
 [stuck]
 enabled = true
@@ -759,6 +777,24 @@ errors = 4                      # el mismo error en los resultados de herramient
 tokens = 150000                 # tokens de salida sin ningún Edit/Write exitoso (0 = no mirar)
 minutes = 20                    # minutos trabajando sin editar ningún archivo (0 = no mirar)
 notify = true                   # aviso del sistema si la ventana no tiene el foco
+
+# Freno de gasto: con el costo de la sesión de Claude (su statusLine), avisa al llegar a warn_at
+# del presupuesto y, al 100 %, retiene el panel: sus permisos esperan en «Te necesitan» sin
+# aprobarse solos y su cola de prompts no sigue, hasta que subas el presupuesto o elijas «seguir».
+# Cada panel puede tener el suyo (clic derecho en su tarjeta o en el panel). Codex, agy y opencode no informan costo.
+[budget]
+session_usd = 0.0               # USD por sesión (0 = apagado)
+warn_at = 0.8                   # aviso al 80 % del presupuesto
+# Puntos de control: al empezar cada turno de un agente se guarda el árbol de trabajo del repo del
+# panel (en refs/nictalope/checkpoints, sin tocar el índice, la rama ni el stash). Se ven y se restauran
+# desde el menú del panel o la barra de búsqueda («Puntos de control»). Respeta .gitignore.
+[checkpoints]
+enabled = true
+keep = 20                       # puntos por sesión (los más viejos se borran)
+max_files = 50000               # repos con más archivos que esto no se guardan (0 = sin tope)
+max_file_mb = 20                # archivos más grandes no se guardan ni se tocan al restaurar (0 = sin tope)
+timeout_secs = 20               # plazo de cada operación de git
+max_age_days = 14               # sesiones sin puntos nuevos en estos días se borran (0 = nunca)
 
 # Terminal rápida: un atajo global (funciona aunque nictalope no tenga el foco) baja una terminal
 # desde el borde superior, encima de todo; el mismo atajo la esconde y el foco vuelve a la app de antes.
@@ -809,6 +845,11 @@ workday = "09:00-18:00"         # tu jornada: la vista dibuja encima las ventana
 window_hours = 5                # largo de la ventana de uso del modelo
 grace_mins = 10                 # pasada la hora por más que esto (app cerrada, equipo dormido) = saltado
 timeout_secs = 180              # corta un oneshot que tarde más que esto
+# Verificar al terminar el turno: si el repo declara `[verify] command = "cargo test -q"` en su
+# .nictalope.toml (y confiaste en el archivo), nictalope lo corre aparte cada vez que un agente termina
+# un turno. Si falla, el sidebar ofrece mandarle al agente el final de la salida; si pasa, solo un ✓.
+[verify]
+enabled = true
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
@@ -860,7 +901,7 @@ timeout_secs = 180              # corta un oneshot que tarde más que esto
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
 # quick_terminal = ""            # sin atajo de fábrica dentro de la app (el global va en [quick_terminal])
-# settings = "cmd+alt+,"         # panel de Ajustes: diseños, colores, mascota y transparencia
+# settings = "cmd+,"             # panel de Ajustes: diseños, colores, mascota y transparencia
 # schedule = ""                  # sin atajo de fábrica: vista Horario (activadores y modo despierto)
 # awake = ""                     # sin atajo de fábrica: cambiar el modo despierto (apagado → siempre → auto)
 # toggle_sidebar = "cmd+b"
@@ -868,7 +909,7 @@ timeout_secs = 180              # corta un oneshot que tarde más que esto
 # font_smaller = "cmd+-"
 # font_reset = "cmd+0"
 # clear = "cmd+k"
-# open_config = "cmd+,"
+# open_config = "cmd+alt+,"
 
 # Perfiles de cuenta: cada uno con su Claude, su GitHub y su identidad de git.
 # Un panel usa el perfil que elijas en «Nueva sesión» o el de su carpeta (paths).
@@ -929,6 +970,15 @@ mod tests {
                 }
             }
         }
+        let keys: std::collections::HashMap<_, _> = super::default_keys(true).into_iter().collect();
+        assert_eq!(keys.get("settings"), Some(&"cmd+,"));
+        assert_eq!(keys.get("open_config"), Some(&"cmd+alt+,"));
+        // Fuera de macOS: cmd+, = Ctrl+Shift+, y cmd+alt+, = Ctrl+Shift+Alt+,.
+        let non_mac: std::collections::HashMap<_, _> = super::default_keys(false).into_iter().collect();
+        let settings = crate::keys::Combo::parse(non_mac["settings"]).unwrap().physical(false);
+        let open_cfg = crate::keys::Combo::parse(non_mac["open_config"]).unwrap().physical(false);
+        assert_eq!(settings, (false, true, false, true, eframe::egui::Key::Comma));
+        assert_eq!(open_cfg, (false, true, true, true, eframe::egui::Key::Comma));
     }
 
     #[test]
@@ -949,5 +999,9 @@ mod tests {
         assert_eq!(cfg.sidebar.side, d.sidebar.side);
         assert_eq!(cfg.awake, d.awake);
         assert_eq!(cfg.schedule_view, d.schedule_view);
+        assert_eq!(cfg.notify, d.notify);
+        assert_eq!(cfg.budget, d.budget);
+        assert_eq!(cfg.verify, d.verify);
+        assert_eq!(cfg.checkpoints, d.checkpoints);
     }
 }

@@ -132,6 +132,9 @@ Viaja por el canal local (`127.0.0.1`) y **cada panel recibe su propio token** a
 ### Orquestación, intentos en paralelo y layouts por proyecto
 - **Difusión, cola y relevo:** `⌘ + clic` (`Ctrl + clic` en Linux/Windows) elige tarjetas en el sidebar para enviarles el mismo texto con confirmación previa; el compositor encola prompts mientras el agente trabaja; clic derecho › *Pasar la última respuesta a…* se la manda a otro panel.
 - **Layouts por proyecto (`.nictalope.toml`):** pestañas, splits, comandos y perfil listos para abrir desde el sidebar tras revisar y confiar en el archivo ([docs/LAYOUTS.md](docs/LAYOUTS.md)).
+- **Verificar al terminar el turno:** con `[verify] command = "cargo test -q"` en el `.nictalope.toml` (confiado), nictalope corre la verificación aparte cada vez que un agente termina un turno; si falla, un clic le manda al agente el final de la salida, con los secretos tapados.
+- **Puntos de control por turno:** en cada turno de cualquier agente se guarda el árbol de trabajo en `refs/nictalope/checkpoints` sin tocar el índice, la rama ni el stash; desde la grabadora de vuelo o el menú del panel se restaura uno, con vista previa.
+- **Freno de gasto por panel (`[budget] session_usd`):** aviso al 80 % y, al 100 %, la sesión queda retenida (permisos, cola, relevos y `nictalope send`) hasta subir el presupuesto o elegir «Seguir».
 - **Mismo prompt a varios agentes (⌘⇧N):** lanza la misma tarea en 2–4 agentes (Claude, Codex, `agy`, `opencode`), cada uno en su worktree (`<repo>-intentos/<slug>-<n>`, rama `intento/<slug>-<n>`). Compara sus diffs, fusiona el elegido (`git merge --no-ff`) mostrando antes los comandos exactos y descarta el resto; los grupos sobreviven al reinicio.
 
 ![Layout del proyecto con Claude, el dev server y los tests](docs/img/layout-proyecto.png)
@@ -166,7 +169,7 @@ Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una 
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
 ### Ajustes en vivo, diseños y distribuciones
-**⚙ Ajustes** (`⌘⌥,`) reúne nueve secciones: **Diseño** (8 diseños —Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico y Pastel— que se previsualizan en toda la ventana al pasar el ratón), **Distribución** (Clásico, Enfoque, Compacto, Sidebar a la derecha, Destacado, Columnas, Mosaico 2×2 y Pila, para la pestaña actual o para pestañas nuevas con `[layout] default`), **Colores**, **Mascota**, **Ventana**, **Privacidad**, **Claves**, **Horario** y **Plugins**. «Guardar» modifica en `config.toml` únicamente las claves tocadas, conservando tus comentarios; `Esc` revierte.
+**⚙ Ajustes** (`⌘,`) reúne nueve secciones: **Diseño** (8 diseños —Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico y Pastel— que se previsualizan en toda la ventana al pasar el ratón), **Distribución** (Clásico, Enfoque, Compacto, Sidebar a la derecha, Destacado, Columnas, Mosaico 2×2 y Pila, para la pestaña actual o para pestañas nuevas con `[layout] default`), **Colores**, **Mascota**, **Ventana**, **Privacidad**, **Claves**, **Horario** y **Plugins**. «Guardar» modifica en `config.toml` únicamente las claves tocadas, conservando tus comentarios; `Esc` revierte.
 
 ![Panel de ajustes con la galería de diseños](docs/img/settings.png)
 
@@ -201,11 +204,11 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 - **Paneles y ventana:** pestañas, splits arrastrables, vista dividida soltando pestañas o tarjetas del sidebar, 8 distribuciones (`[layout] default`), layouts por repo (`.nictalope.toml`), terminal rápida global (`[quick_terminal]`) y fondo translúcido con blur en macOS.
 - **Agentes y continuidad:** detecta `claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`, `cursor-agent` y `copilot` (también bajo node/bun/python); guarda pestañas y carpetas al cerrar y retoma conversaciones de Claude con `--session-id` / `claude --resume`.
 - **Puente local con token por panel (`127.0.0.1`):** estado exacto, bandeja «Te necesitan» y archivos editados en Claude Code, Codex, `agy` (permisos vía `OSC 7501` validados en pantalla) y `opencode`; cuotas reales de 5 h y 7 días, tareas, subagentes, `claude agents` en segundo plano, Claude como IDE (diffs nativos y `⌘⌥K`) y avisos de escritorio o ntfy.
-- **Sidebar y vigilancia:** tarjetas por proyecto con rama/worktree, PR + CI (`gh`), puertos activos, costo de la rama, tokens y alerta de contexto (`/compact`), choques entre agentes, detector de agente atascado y gestión de tareas de `cauce` (incluido `ops done`).
+- **Sidebar y vigilancia:** tarjetas por proyecto con rama/worktree, PR + CI (`gh`), puertos activos, costo de la rama (o del PR, sumando sus ramas y worktrees), tokens y alerta de contexto (`/compact`), choques entre agentes, detector de agente atascado y gestión de tareas de `cauce` (incluido `ops done`).
 - **Revisar, escribir, medir y compartir:** diff con comentarios por línea (`⌘⇧R`), compositor con `@archivos`, biblioteca e historial (`⌘⇧E`), lector markdown (`⌘⇧M`), línea de tiempo (`⌘⇧L`), grabación asciicast (`⌘⇧O`), tarjeta PNG y métricas locales (`⌘⇧U`).
 - **Automatización y extensión:** difusión, cola, relevo, mismo prompt a 2–4 agentes en worktrees persistentes (`⌘⇧N`), API CLI (`split | send | read-screen | notify | list`), horario programado (`[[schedule]]`) con modo despierto (`[awake]`), flujos TOML, MCP compartido (`mcp.toml`) y plugins declarativos aprobados por hash (Playwright y Archify incluidos).
 - **Cuentas y seguridad local:** perfiles por panel o carpeta (Claude + `gh` + git), bóveda en el llavero del sistema (`secret:nombre`), guardia de secretos en pantalla y al copiar/pegar/enviar, confirmación de pegado multilínea, control de OSC 52 y archivos de estado `0600` ([SECURITY.md](SECURITY.md)).
-- **Personalización y accesibilidad:** panel de Ajustes en vivo (`⌘⌥,`) que preserva comentarios en `config.toml` (con recarga en caliente), 8 diseños, 8 temas, 13 mascotas + `[[pet.custom]]`, español/inglés/portugués, lectores de pantalla (AccessKit) y aviso opcional de versiones.
+- **Personalización y accesibilidad:** panel de Ajustes en vivo (`⌘,`) que preserva comentarios en `config.toml` (con recarga en caliente), 8 diseños, 8 temas, 13 mascotas + `[[pet.custom]]`, español/inglés/portugués, lectores de pantalla (AccessKit) y aviso opcional de versiones.
 
 ## Instalar
 
@@ -257,7 +260,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 ### Primer uso, actualizar y desinstalar
 
 1. Abre **nictalope** (Spotlight/Launchpad, menú de aplicaciones o Menú Inicio), elige idioma, tema y mascota en la bienvenida y fíjala en el Dock o la barra de tareas.
-2. Ajusta todo desde **⚙ Ajustes** (`⌘⌥,` / `Ctrl+Shift+Alt+,`) o editando `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` en Windows) con `⌘,` / `Ctrl+Shift+,`.
+2. Ajusta todo desde **⚙ Ajustes** (`⌘,` / `Ctrl+Shift+,`) o editando `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` en Windows) con `⌘⌥,` / `Ctrl+Shift+Alt+,`.
 3. **Actualizar:** la app avisa cuando sale un release nuevo. Si compilaste: `cd nictalope && git pull && ./scripts/install.sh` (Windows: `git pull; .\scripts\install.ps1`).
 4. **Desinstalar** (las conversaciones viven en `~/.claude` y similares, no se tocan):
    - **macOS:** `rm -rf ~/Applications/nictalope.app ~/.config/nictalope ~/Library/Application\ Support/nictalope`
@@ -281,7 +284,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 |---|---|---|
 | Nueva pestaña | `⌘T` | `Ctrl+Shift+T` |
 | Nueva pestaña con Claude Code | `⌘⇧T` | `Ctrl+Shift+Alt+T` |
-| Ajustes | `⌘⌥,` | `Ctrl+Shift+Alt+,` |
+| Ajustes | `⌘,` | `Ctrl+Shift+,` |
 | Dividir a la derecha / abajo | `⌘D` / `⌘⇧D` | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` |
 | Ver otra pestaña al lado | arrastrar pestaña al terminal, o clic derecho › *Ver junto a la pestaña actual* | igual |
 | Cerrar panel | `⌘W` | `Ctrl+Shift+W` |
@@ -307,7 +310,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 | Siguiente tema | `⌘⌥T` | `Ctrl+Shift+Alt+Y` |
 | Tamaño de fuente (+ / − / normal) | `⌘=` (o `⌘+`) / `⌘-` / `⌘0` | `Ctrl+Shift+=` (o `Ctrl+Shift+Alt+=`) / `Ctrl+Shift+-` / `Ctrl+Shift+0` |
 | Limpiar pantalla e historial | `⌘K` | `Ctrl+Shift+K` |
-| Abrir `config.toml` | `⌘,` | `Ctrl+Shift+,` |
+| Abrir `config.toml` | `⌘⌥,` | `Ctrl+Shift+Alt+,` |
 
 En Linux y Windows `cmd` se traduce a `Ctrl+Shift` (para que `Ctrl+letra` llegue al shell), `cmd+shift` y `cmd+alt` suman `Alt`, `Ctrl+C` copia si hay selección y si no interrumpe, y `Ctrl+Shift+C` / `Ctrl+Shift+V` copian y pegan. En macOS `⌘←`/`⌘→` van al inicio/fin de línea y `⌘⌫` borra la línea.
 

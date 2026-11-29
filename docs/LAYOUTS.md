@@ -28,6 +28,11 @@ La confianza se guarda en `trusted-layouts.json`, en la carpeta de estado de nic
 por tu usuario). Se guarda el hash SHA-256 del contenido, no solo la ruta. Si el archivo cambia (por
 un `git pull`, por ejemplo), se vuelve a preguntar y el diálogo avisa que cambió.
 
+Un `.nictalope.toml` que es un enlace simbólico no se usa: un repo ajeno con
+`.nictalope.toml -> ../tu-app/.nictalope.toml` heredaría la confianza que le diste a tu archivo y
+correría sus comandos en el otro repo. Los comandos se muestran con lo invisible escrito (`\n`,
+`\u{202E}`…), para que lo que ves sea lo que corre.
+
 ## Formato
 
 ```toml
@@ -78,6 +83,41 @@ split = "right"
   [[tab.panes]]
   command = "npm run dev"
 ```
+
+## Verificar al terminar el turno (`[verify]`)
+
+El mismo archivo puede declarar con qué se comprueba que el trabajo sirve. Cada vez que un agente
+(Claude, Codex, agy u opencode) termina un turno en el repo, nictalope corre ese comando aparte, sin
+tocar el panel del agente:
+
+```toml
+[verify]
+command = "cargo test -q"   # obligatorio; corre con sh -c (cmd /C en Windows) en la raíz del repo
+timeout_secs = 300          # opcional (1 a 3600, por defecto 300); al pasarse se mata y cuenta como fallo
+tail_lines = 60             # opcional (1 a 500, por defecto 60): líneas del final que se guardan
+```
+
+- **Si pasa** (código de salida 0), la tarjeta del agente en el sidebar muestra un «✓ verificado» y
+  nada más. Mientras corre dice «verificando…».
+- **Si falla** (o se pasa del tiempo), la tarjeta dice «✗ verificación» y arriba en el sidebar
+  aparece «La verificación falló», con el comando, el código de salida, las últimas líneas y el botón
+  **Mandar la salida al agente**: pega en su panel un prompt con el final de la salida, con las API
+  keys y tokens tapados por la guardia de secretos. Si el agente ya está trabajando en otra cosa, va
+  a su cola; si el agente ya salió y en el panel quedó el shell, no se pega nada (el shell ejecutaría
+  cada línea) y te avisa. Con la ventana sin foco llega además un aviso del sistema.
+- **Una corrida por repo:** si llega otro fin de turno mientras corre (otro agente en el mismo repo,
+  o el mismo que ya terminó otra vez), la anterior se cancela (se mata su grupo de procesos entero) y
+  arranca una nueva, porque lo que importa es cómo está el repo ahora. Cada worktree es un repo
+  aparte. Cerrar el panel del agente o nictalope también mata la corrida.
+- **Nada queda huérfano:** lo que el comando deje corriendo de fondo muere cuando termina (su grupo de
+  procesos en macOS y Linux, un Job Object en Windows).
+- **Confianza:** es la misma del layout, por el hash del archivo entero. Si el `.nictalope.toml` no
+  está confiado, no corre nada: el sidebar muestra «*repo* trae una verificación» con el comando y
+  el botón **Confiar y correr** (el diálogo de confiar en el layout también lo muestra). Si el
+  archivo cambia, se vuelve a preguntar.
+- El comando recibe `NICTALOPE_VERIFY=1` y `NO_COLOR=1` en su entorno, y no tiene entrada estándar.
+- Un archivo con solo `[verify]` (sin `[[tab]]`) sirve para verificar, pero no abre ningún layout.
+- Se apaga para todos los repos con `[verify] enabled = false` en tu `config.toml`.
 
 ## Errores y límites
 

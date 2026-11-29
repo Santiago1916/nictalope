@@ -11,14 +11,14 @@ use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::term::TermMode;
 use egui::accesskit::Role;
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent,
-    Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, Key,
+    Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
 };
 
 use crate::config::{self, Config, hex};
 use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
-use crate::keys::{Action, Combo, key_to_bytes, parse_list};
+use crate::keys::{Action, Combo, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
 use crate::palette::{Choice, Item, Palette};
 use crate::pane::{Mark, Pane, Status, Theme, View};
@@ -36,7 +36,9 @@ mod a11y_view;
 mod agy_view;
 mod api_view;
 mod attempts_view;
+mod budget_view;
 mod cauce_view;
+mod checkpoints_view;
 mod composer_view;
 mod distribution_view;
 mod flight_view;
@@ -45,6 +47,7 @@ mod ide_view;
 mod image_preview_view;
 mod metrics_view;
 mod orchestrate_view;
+mod osc_notify_view;
 mod plugin_agent_view;
 mod plugins_view;
 mod project_view;
@@ -58,10 +61,12 @@ mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
 mod stuck_view;
+mod term_input;
 mod translucency_view;
 mod ui_kit_view;
 mod unattended_view;
 mod vault_view;
+mod verify_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -195,8 +200,6 @@ pub struct App {
     patterns: Patterns,
     /// Foco de la ventana en el cuadro anterior (para avisar a los programas que lo piden).
     window_focus: bool,
-    /// Tema elegido en el selector (se guarda en state.json).
-    theme_override: Option<String>,
     /// Área de terminales del último frame (para abrir paneles con el tamaño correcto).
     last_area: Rect,
     last_saved: Option<State>,
@@ -211,10 +214,8 @@ pub struct App {
     dev: DevHooks,
 
     pets: Vec<Pet>,
-    /// Mascotas elegidas en el sidebar (se guardan en state.json).
-    pet_override: Option<Vec<String>>,
     last_user_input: Instant,
-    /// Tema que se está previsualizando con el mouse.
+    /// Tema que se está previsualizando con el mouse (en memoria; no toca `config.toml`).
     theme_preview: Option<String>,
     tip_idx: usize,
     tip_since: Instant,
@@ -249,18 +250,24 @@ pub struct App {
     share: Option<crate::share::Job>,
     /// Formulario para cerrar una tarea de cauce con su evidencia.
     cauce_done: Option<cauce_view::DoneForm>,
+    /// Puntos de control por turno: el hilo que los guarda y la ventana con la lista.
+    checkpoints: checkpoints_view::Checkpoints,
     /// Último cuadro pedido con la ventana escondida (ver `logic`).
     hidden_tick: Instant,
     /// Rama, PR, puertos y costo de la rama de cada panel (hilos de `git_info`).
     git: git_info_view::GitSide,
     /// Agente atascado: el hilo que lee los transcripts y lo que se detectó por panel.
     stuck: stuck_view::StuckWatch,
+    /// Verificar al terminar el turno: las corridas por repo y sus avisos (ver verify.rs).
+    verify: verify_view::VerifyWatch,
     /// Lo que ven los lectores de pantalla de cada panel (ver a11y.rs).
     a11y: crate::a11y::Cache,
     /// Terminal rápida: atajo global, su panel y su ventana.
     quick: quick_view::Quick,
     /// Modo despierto y activadores programados (vista Horario).
     unattended: unattended_view::Unattended,
+    /// Freno de gasto de cada panel (ver budget.rs y budget_view.rs).
+    budget: HashMap<PaneId, crate::budget::Brake>,
 }
 
 struct Approval {
@@ -323,8 +330,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
         let saved = state::load();
-        let theme_override = saved.as_ref().and_then(|s| s.theme.clone());
-        let (cfg, error) = match config::load(theme_override.as_deref()) {
+        let (cfg, error) = match config::load(None) {
             Ok(c) => (c, None),
             Err(e) => (Config::default(), Some(e)),
         };
@@ -382,7 +388,6 @@ impl App {
             hints: None,
             patterns: Patterns::new(),
             window_focus: true,
-            theme_override,
             last_area: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0)),
             last_saved: None,
             last_save_at: Instant::now(),
@@ -391,7 +396,6 @@ impl App {
             pending_restore: None,
             dev: DevHooks { shot: std::env::var_os("NICTALOPE_SCREENSHOT").map(PathBuf::from), ..Default::default() },
             pets: Vec::new(),
-            pet_override: saved.as_ref().and_then(|s| s.pets.clone()),
             last_user_input: Instant::now(),
             theme_preview: None,
             tip_idx: (std::process::id() as usize) % TIPS.len(),
@@ -423,9 +427,12 @@ impl App {
             }),
             share: None,
             cauce_done: None,
+            checkpoints: Default::default(),
             hidden_tick: Instant::now(),
             git: Default::default(),
             stuck: Default::default(),
+            budget: HashMap::new(),
+            verify: Default::default(),
             a11y: Default::default(),
             quick: quick_view::Quick::new(&ctx),
             unattended: Default::default(),
@@ -534,12 +541,10 @@ impl App {
     fn snapshot_state(&self) -> State {
         State {
             version: state::VERSION,
-            theme: self.theme_override.clone(),
             sidebar_visible: Some(self.sidebar_visible),
             font_size: Some(self.font_size),
             active: self.active,
             tabs: self.tabs.iter().map(|t| self.save_node(&t.root, t.focused)).collect(),
-            pets: self.pet_override.clone(),
             welcomed: self.welcomed,
             language: self.lang_override.clone(),
         }
@@ -551,10 +556,7 @@ impl App {
         if let Some(pets) = self.settings_pets() {
             return pets;
         }
-        if !self.cfg.pet.enabled {
-            return Vec::new();
-        }
-        self.pet_override.clone().unwrap_or_else(|| self.cfg.pet.kinds.clone())
+        if self.cfg.pet.enabled { self.cfg.pet.kinds.clone() } else { Vec::new() }
     }
 
     /// Recrea las mascotas conservando las que ya estaban (para no cortar su animación).
@@ -569,7 +571,18 @@ impl App {
         }
     }
 
-    fn toggle_pet(&mut self, name: &str) {
+    fn set_pets(&mut self, names: Vec<String>) -> bool {
+        if let Err(e) = crate::settings::save_pets_at(&config::config_path(), &names) {
+            self.toast(tf("settings.error", &[("e", &e)]));
+            self.reload_config();
+            return false;
+        }
+        self.settings_sync_pets(&names);
+        self.reload_config();
+        true
+    }
+
+    fn toggle_pet(&mut self, name: &str) -> bool {
         let mut names = self.pet_names();
         match names.iter().position(|n| n == name) {
             Some(i) => {
@@ -577,9 +590,7 @@ impl App {
             }
             None => names.push(name.to_string()),
         }
-        self.pet_override = Some(names);
-        self.rebuild_pets();
-        self.save_state(true);
+        self.set_pets(names)
     }
 
     fn pet_mood(&self, window_focused: bool) -> Mood {
@@ -646,10 +657,10 @@ impl App {
         match action {
             TipAction::Theme(t) => self.set_theme(t),
             TipAction::Pet(p) => {
-                if !self.pet_names().iter().any(|n| n == p) {
-                    self.toggle_pet(p);
+                let ok = self.pet_names().iter().any(|n| n == p) || self.toggle_pet(p);
+                if ok {
+                    self.toast(tf("toast.pet_arrived", &[("p", p)]));
                 }
-                self.toast(tf("toast.pet_arrived", &[("p", p)]));
             }
             TipAction::Launch(cmd) => self.new_tab(Some(cmd)),
             TipAction::SplitRight => self.split(Dir::Row),
@@ -767,7 +778,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 25] = [
+        let actions: [(Action, &'static str); 26] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -793,6 +804,7 @@ impl App {
             (Action::NextPrompt, "act.next_prompt"),
             (Action::CopyLastOutput, "act.copy_last_output"),
             (Action::Flight, "act.flight"),
+            (Action::Checkpoints, "act.checkpoints"),
         ];
         for (a, key) in actions {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
@@ -884,7 +896,7 @@ impl App {
                 cat: "cat.secret",
             });
         }
-        let current_theme = self.theme_override.clone().or_else(|| self.cfg.theme.clone()).unwrap_or_else(|| "nictalope".into());
+        let current_theme = self.cfg.theme.as_deref().unwrap_or("nictalope");
         for th in themes::PRESETS {
             let detail = if *th == current_theme { "✓".to_string() } else { String::new() };
             items.push(Item { choice: Choice::Theme(th.to_string()), title: th.to_string(), detail, cat: "cat.theme" });
@@ -925,11 +937,11 @@ impl App {
             Choice::Launch { command, profile } => self.new_tab_with(Some(&command), profile),
             Choice::Theme(name) => self.set_theme(&name),
             Choice::Distribution(id) => self.apply_distribution(id),
-            Choice::Pet(name) => self.toggle_pet(&name),
+            Choice::Pet(name) => {
+                let _ = self.toggle_pet(&name);
+            }
             Choice::PetOff => {
-                self.pet_override = Some(Vec::new());
-                self.rebuild_pets();
-                self.save_state(true);
+                let _ = self.set_pets(Vec::new());
             }
             Choice::Lang(l) => self.set_language(l),
             // Las claves se guardan en Ajustes › Claves (el valor no queda en memoria ni en el borrador).
@@ -1066,13 +1078,8 @@ impl App {
         if self.theme_preview == name {
             return;
         }
-        self.theme_preview = name.clone();
-        let saved = self.theme_override.clone();
-        if let Some(n) = name {
-            self.theme_override = Some(n);
-        }
+        self.theme_preview = name;
         self.reload_config();
-        self.theme_override = saved;
     }
 
     fn welcome(&mut self, ui: &mut egui::Ui) {
@@ -1115,7 +1122,8 @@ impl App {
             ui.label(RichText::new(t("welcome.theme")).size(12.0).color(self.ui.text));
             ui.horizontal_wrapped(|ui| {
                 for t in themes::PRESETS {
-                    let r = ui.selectable_label(self.cfg.theme.as_deref() == Some(*t), RichText::new(*t).size(11.0));
+                    let r =
+                        ui.selectable_label(self.cfg.theme.as_deref().unwrap_or("nictalope") == *t, RichText::new(*t).size(11.0));
                     if r.hovered() {
                         hovered_theme = Some(t.to_string());
                     }
@@ -1153,7 +1161,7 @@ impl App {
             self.set_language(l);
         }
         if let Some(TipAction::Pet(p)) = action {
-            self.toggle_pet(p);
+            let _ = self.toggle_pet(p);
         } else if let Some(a) = action {
             self.theme_preview = None;
             self.run_tip(a);
@@ -1488,7 +1496,7 @@ impl App {
         if let Some(m) = self.metrics.as_mut() {
             m.invalidate();
         }
-        let cfg = match config::load(self.settings_theme().as_deref()) {
+        let cfg = match config::load(self.settings_theme()) {
             Ok(mut c) => {
                 self.settings_overlay(&mut c);
                 c
@@ -1589,6 +1597,7 @@ impl App {
             return;
         };
         let stopped = ev.event == "Stop";
+        let stop_cwd = pay["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from);
         let h = p.hook.get_or_insert_with(Default::default);
         if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
             h.transcript = Some(PathBuf::from(tp));
@@ -1688,10 +1697,13 @@ impl App {
                     _ => short_path(std::path::Path::new(&summary)),
                 };
                 let approvals_on = self.cfg.integrations.claude.approvals;
+                // Sin presupuesto, el pedido espera en la bandeja aunque la bandeja o el IDE lo soltarían.
+                let held = self.budget_holds(ev.pane);
                 match ev.reply {
-                    Some(reply) if approvals_on && !self.ide_takes_edit(ev.pane, &tool) => {
+                    Some(reply) if held || (approvals_on && !self.ide_takes_edit(ev.pane, &tool)) => {
                         if !window_focused {
-                            let msg = tf("approvals.notify", &[("agent", &name), ("tool", &tool)]);
+                            let key = if held { "budget.held_notify" } else { "approvals.notify" };
+                            let msg = tf(key, &[("agent", &name), ("tool", &tool)]);
                             platform::notify("nictalope", &msg);
                             if self.cfg.integrations.push.enabled {
                                 platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
@@ -1716,6 +1728,7 @@ impl App {
                 let q = &mut h.quota;
                 q.model = pay["model"]["display_name"].as_str().map(str::to_string);
                 q.cost_usd = pay["cost"]["total_cost_usd"].as_f64();
+                let cost = q.cost_usd;
                 q.context_pct = pay["context_window"]["used_percentage"].as_f64();
                 let window = |w: &str| -> Option<(f64, i64)> {
                     let r = &pay["rate_limits"][w];
@@ -1737,18 +1750,29 @@ impl App {
                         }
                     }
                 }
+                self.budget_observe(ev.pane, pay["session_id"].as_str(), cost, window_focused);
             }
             _ => {}
+        }
+        // Empezó un turno: punto de control del árbol de trabajo (en un hilo).
+        if ev.event == "UserPromptSubmit" {
+            self.checkpoint_turn(ev.pane, &ev.payload);
         }
         // Cola «cuando termines, haz X»: sale lo siguiente.
         if stopped {
             self.on_agent_stop(ev.pane);
             self.attempts_on_stop(ev.pane);
+            self.verify_on_stop(ev.pane, stop_cwd);
         }
     }
 
     fn answer_approval(&mut self, index: usize, decision: &str) {
         if index >= self.approvals.len() {
+            return;
+        }
+        // Retenido por el presupuesto: solo se puede denegar (ninguna regla ni atajo lo aprueba).
+        if decision != "deny" && self.budget_holds(self.approvals[index].pane) {
+            self.toast(t("budget.locked"));
             return;
         }
         let a = self.approvals.remove(index);
@@ -1774,6 +1798,7 @@ impl App {
         }
         let mut answer = None;
         let mut jump = None;
+        let mut budget_act = None;
         self.kit().side_card(self.ui.working.gamma_multiply(0.7)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -1797,15 +1822,29 @@ impl App {
                         .size(11.0)
                         .color(self.ui.text),
                 );
+                // Panel sin presupuesto: el permiso queda retenido (ver budget_view.rs).
+                let held = self.budget_holds(a.pane);
+                if held {
+                    self.budget_tray_tag(ui, a.pane);
+                }
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(egui::Button::new(RichText::new(t("approvals.allow")).size(11.0)).fill(lift(self.ui.surface, 0.06)))
-                        .clicked()
-                    {
-                        answer = Some((i, "allow"));
-                    }
-                    if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
-                        answer = Some((i, "session"));
+                    if held {
+                        if let Some(b) = self.budget_tray_buttons(ui, a.pane) {
+                            budget_act = Some(b);
+                        }
+                    } else {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(t("approvals.allow")).size(11.0))
+                                    .fill(lift(self.ui.surface, 0.06)),
+                            )
+                            .clicked()
+                        {
+                            answer = Some((i, "allow"));
+                        }
+                        if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
+                            answer = Some((i, "session"));
+                        }
                     }
                     if ui
                         .add(
@@ -1820,6 +1859,9 @@ impl App {
             }
         });
         ui.add_space(8.0);
+        if let Some(b) = budget_act {
+            self.budget_apply(b);
+        }
         if let Some((i, d)) = answer {
             self.answer_approval(i, d);
         }
@@ -1997,7 +2039,7 @@ impl App {
                 platform::open_text(&config::config_path());
             }
             Action::NextTheme => {
-                let current = self.cfg.theme.clone().unwrap_or_else(|| "nictalope".into());
+                let current = self.cfg.theme.as_deref().unwrap_or("nictalope");
                 let i = themes::PRESETS.iter().position(|t| *t == current).map(|i| (i + 1) % themes::PRESETS.len()).unwrap_or(0);
                 self.set_theme(themes::PRESETS[i]);
             }
@@ -2044,6 +2086,11 @@ impl App {
             }
             Action::Metrics => self.toggle_metrics(),
             Action::Flight => self.toggle_flight(),
+            Action::Checkpoints => {
+                if let Some(id) = self.focused_id() {
+                    self.open_checkpoints(id);
+                }
+            }
             Action::Review => {
                 if self.review.is_some() {
                     self.review = None;
@@ -2085,10 +2132,14 @@ impl App {
 
     fn set_theme(&mut self, name: &str) {
         self.theme_preview = None;
-        self.theme_override = Some(name.to_string());
+        if let Err(e) = crate::settings::save_theme_at(&config::config_path(), name) {
+            self.toast(tf("settings.error", &[("e", &e)]));
+            self.reload_config();
+            return;
+        }
+        self.settings_sync_theme(name);
         self.reload_config();
         self.toast(tf("toast.theme", &[("name", name)]));
-        self.save_state(true);
     }
 
     fn match_action(&self, key: Key, m: &egui::Modifiers) -> Option<Action> {
@@ -2264,6 +2315,10 @@ impl App {
                     0 => sub,
                     n => format!("{sub} · {}", tf("queue.count", &[("n", &n.to_string())])),
                 };
+                let sub = match self.verify_badge(id) {
+                    Some(b) => format!("{sub} · {b}"),
+                    None => sub,
+                };
                 let sub = if self.ide_pending(id) { t("ide.pending_sub").to_string() } else { sub };
                 let sub = match (agent, &task) {
                     (Some(a), Some(t)) => format!("{a} · {sub} · {t}"),
@@ -2311,6 +2366,7 @@ impl App {
         ui.add_space(8.0);
 
         self.approvals_card(ui);
+        self.verify_card(ui);
         self.ide_card(ui);
         self.background_section(ui);
         self.layout_card(ui);
@@ -2341,12 +2397,14 @@ impl App {
         let mut review_pane = None;
         let mut reader_pane = None;
         let mut flight_pane = None;
+        let mut checkpoints_pane = None;
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
         let mut orch_act = None;
         let mut extra = None;
         let mut compact = None;
         let mut new_here = None;
         let mut stuck_act = None;
+        let mut budget_act = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved(ui.available_width()))
@@ -2447,10 +2505,9 @@ impl App {
                         let git = self.git_of(e.id);
                         // Filas extra de la tarjeta: aviso de atascado, git y contexto.
                         let stuck_row = if e.stuck.is_some() { 16.0 } else { 0.0 };
-                        let h = 38.0
-                            + stuck_row
-                            + if git.is_some() { 14.0 } else { 0.0 }
-                            + if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
+                        let ctx_row = if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
+                        let budget_row = self.budget_row_h(e.id);
+                        let h = 38.0 + stuck_row + if git.is_some() { 14.0 } else { 0.0 } + ctx_row + budget_row;
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
                         let role = Some(Role::Button);
                         a11y_view::name_node(ui.ctx(), resp.id, role, || format!("{}, {}", e.name, e.sub), Some(selected));
@@ -2482,10 +2539,17 @@ impl App {
                                 flight_pane = Some(eid);
                                 ui.close();
                             }
+                            if ui.button(t("menu.checkpoints")).clicked() {
+                                checkpoints_pane = Some(eid);
+                                ui.close();
+                            }
                             if let Some(a) = self.orch_menu(ui, eid) {
                                 orch_act = Some(a);
                             }
                             self.pane_menu_extras(ui, eid, &mut extra);
+                            if let Some(b) = self.budget_menu(ui, eid) {
+                                budget_act = Some(b);
+                            }
                             if self.context_menu_compact(ui, eid) {
                                 compact = Some(eid);
                             }
@@ -2577,6 +2641,11 @@ impl App {
                         {
                             compact = Some(e.id);
                         }
+                        if budget_row > 0.0
+                            && let Some(b) = self.paint_budget_row(ui, rect, e.id, ctx_row)
+                        {
+                            budget_act = Some(b);
+                        }
                         let resp = match &e.stuck {
                             Some((label, detail)) => resp.on_hover_text(format!("{label}\n{detail}")),
                             None => resp,
@@ -2608,6 +2677,9 @@ impl App {
         if let Some(id) = flight_pane {
             self.open_flight(id);
         }
+        if let Some(id) = checkpoints_pane {
+            self.open_checkpoints(id);
+        }
         if let Some((root, op, task, runner)) = cauce_req {
             self.open_cauce(root, op, task, runner);
         }
@@ -2625,6 +2697,9 @@ impl App {
         }
         if let Some(a) = stuck_act {
             self.apply_stuck(a);
+        }
+        if let Some(b) = budget_act {
+            self.budget_apply(b);
         }
 
         let mut open_settings = false;
@@ -2841,7 +2916,7 @@ impl App {
                         }
                     }
                     if let Some(c) = q.cost_usd {
-                        ui.label(small(format!("${c:.2} ·")));
+                        ui.label(self.budget_cost_text(id, c));
                     }
                 }
                 if let Some(c) = proc.and_then(|x| x.claude.as_ref()) {
@@ -3323,6 +3398,8 @@ impl App {
         self.dev_sidebar(t);
         self.dev_cauce();
         self.dev_stuck(t);
+        self.dev_budget(t);
+        self.dev_verify(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
@@ -3473,6 +3550,7 @@ impl App {
                 Some("reader") => self.run_action(Action::Reader),
                 Some("flight") => self.run_action(Action::Flight),
                 Some("schedule") => self.run_action(Action::Schedule),
+                Some("checkpoints") => self.run_action(Action::Checkpoints),
                 // "menu:col:fila": abre el menú del clic derecho en esa celda del panel enfocado.
                 Some(a) if a.starts_with("menu:") => self.demo_term_menu(&a["menu:".len()..]),
                 // "cauce:claim|release|worktree|done:tarea:runner": abre la confirmación de esa acción de
@@ -3858,112 +3936,7 @@ impl App {
             && actions.is_empty()
             && let Some(id) = self.focused_id()
         {
-            let opt_alt = self.cfg.terminal.option_as_alt;
-            let had_ime = events.iter().any(|e| matches!(e, egui::Event::Ime(ImeEvent::Commit(_))));
-            let copy_text = self.panes.get(&id).and_then(|p| p.selection_text());
-            let confirm_paste = self.cfg.security.confirm_multiline_paste;
-            let warn_secrets = self.cfg.secrets.warn;
-            // Varias líneas para un shell o un secreto: se pega después de confirmar (ver secrets_view.rs).
-            let held = |t: &str, shell: bool| {
-                let lines = confirm_paste && shell && t.trim_end().contains('\n');
-                (lines || (warn_secrets && crate::secrets_guard::contains(t))).then_some(lines)
-            };
-            let mut paste_later = None;
-            let mut copy_later = None;
-            let mut image_later = None;
-            let agent_here = self.procs.get(&id).and_then(|x| x.agent).is_some();
-            if let Some(p) = self.panes.get_mut(&id) {
-                let mode = p.mode();
-                let mut suppress_text = false;
-                for ev in events {
-                    match ev {
-                        // Linux/Windows: Ctrl+Shift+C copia y Ctrl+Shift+V pega (Ctrl+C queda para interrumpir).
-                        egui::Event::Key { key: Key::C, pressed: true, modifiers, .. }
-                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                        {
-                            if let Some(s) = copy_text.clone() {
-                                copy_later = Some(s);
-                            }
-                        }
-                        egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
-                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                        {
-                            if let Some(t) = platform::clipboard_text() {
-                                let shell = !p.mode().contains(TermMode::BRACKETED_PASTE);
-                                match held(&t, shell) {
-                                    Some(lines) => paste_later = Some((t, lines)),
-                                    None => p.paste(&t),
-                                }
-                            }
-                        }
-                        egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                            // Solo se descarta el texto de esta misma tecla, no el que venga después en el cuadro.
-                            suppress_text = false;
-                            if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
-                                p.write(bytes);
-                                // ⌃V: el agente lee la imagen del portapapeles; nictalope guarda su copia.
-                                if key == Key::V && modifiers.ctrl && !modifiers.shift && !modifiers.alt {
-                                    image_later = Some(image_preview_view::ImageSource::Clipboard);
-                                }
-                                // Con el protocolo kitty en «todas las teclas», la letra ya fue como escape.
-                                let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
-                                suppress_text = (modifiers.alt && opt_alt) || modifiers.ctrl || all_keys;
-                            }
-                        }
-                        egui::Event::Text(t) => {
-                            if !std::mem::take(&mut suppress_text) && !had_ime {
-                                p.write(t.into_bytes());
-                            }
-                        }
-                        egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
-                        // Solo una imagen en el portapapeles (⌘V; Ctrl+V fuera de macOS): al agente se le manda ⌃V.
-                        egui::Event::PasteImage(img) => {
-                            if agent_here || p.hook.is_some() {
-                                p.write(ctrl_letter(mode, b'v'));
-                            }
-                            image_later = Some(image_preview_view::ImageSource::Pasted(img));
-                        }
-                        egui::Event::Paste(t) => {
-                            let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
-                            match held(&t, shell) {
-                                Some(lines) => paste_later = Some((t, lines)),
-                                None => p.paste(&t),
-                            }
-                        }
-                        // En macOS ⌘C/⌘X copian. En Linux/Windows egui convierte Ctrl+C y Ctrl+X en «copiar»:
-                        // como Windows Terminal, Ctrl+C copia si hay selección y si no interrumpe (^C); Ctrl+X va al programa.
-                        egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
-                            (true, Some(s)) => copy_later = Some(s),
-                            (true, None) => {}
-                            (false, Some(s)) => {
-                                copy_later = Some(s);
-                                p.clear_selection();
-                            }
-                            (false, None) => p.write(ctrl_letter(mode, b'c')),
-                        },
-                        egui::Event::Cut => {
-                            if IS_MAC {
-                                if let Some(s) = copy_text.clone() {
-                                    copy_later = Some(s);
-                                }
-                            } else {
-                                p.write(ctrl_letter(mode, b'x'));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                p.bell = false;
-            }
-            if let Some((t, lines)) = paste_later {
-                self.paste_guarded(id, t, lines);
-            }
-            if let Some(src) = image_later {
-                self.image_pasted(id, src);
-            }
-            if let Some(s) = copy_later {
-                let _ = self.copy_guarded(s);
-            }
+            self.term_input(id, &events, term_input::TermInput { hide_on_esc: false, track_images: true });
         }
         for a in actions {
             self.run_action(a);
@@ -4014,13 +3987,16 @@ impl eframe::App for App {
         }
         self.drain_bridge(focused_now);
         self.drain_agy(focused_now);
+        self.drain_osc_notify(focused_now);
         self.tick_outbox();
+        self.budget_tick();
         self.ide_tick(focused_now);
         self.tick_attempts();
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
         self.shell_marks_tick(window_focused);
         self.stuck_tick(window_focused);
+        self.verify_tick(window_focused);
         self.flight_tick();
         self.unattended_tick();
 
@@ -4091,6 +4067,7 @@ impl eframe::App for App {
         self.stuck_ui(ui);
         self.workflow_modals(ui);
         self.cauce_done_ui(ui);
+        self.checkpoints_ui(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.quick_frame(ui);
@@ -4103,6 +4080,7 @@ impl eframe::App for App {
         self.save_state(true);
         self.ide.shutdown();
         self.unattended_shutdown();
+        self.verify_shutdown();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -4111,15 +4089,6 @@ impl eframe::App for App {
 }
 
 // -------------------------------------------------------------------- utilidades
-
-/// Ctrl + letra para el programa: `^C` de siempre o `CSI 99;5u` si pidió el protocolo kitty.
-fn ctrl_letter(mode: alacritty_terminal::term::TermMode, letter: u8) -> Vec<u8> {
-    if mode.intersects(alacritty_terminal::term::TermMode::KITTY_KEYBOARD_PROTOCOL) {
-        format!("\x1b[{};5u", letter).into_bytes()
-    } else {
-        vec![letter & 0x1f]
-    }
-}
 
 /// Link OSC 8 (los que imprimen `ls --hyperlink`, gh, los agentes...) bajo un punto, con su tramo en la línea.
 fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal::index::Point) -> Option<Found> {

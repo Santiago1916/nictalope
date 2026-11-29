@@ -82,7 +82,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 ### Submódulos de interfaz (`src/app/`)
 
 Cada vista o integración tiene su archivo bajo `src/app/`:
-- **Terminal y ventana:** `a11y_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
+- **Terminal y ventana:** `a11y_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
 - **Sidebar y puentes:** `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `stuck_view.rs`.
 - **Vistas de sesión y orquestación:** `attempts_view.rs`, `composer_view.rs`, `flight_view.rs`, `metrics_view.rs`, `orchestrate_view.rs`, `project_view.rs`, `reader_view.rs`, `review_view.rs`, `share_view.rs`, `unattended_view.rs`, `workflow_view.rs`.
 - **Ajustes y plugins:** `plugin_agent_view.rs`, `plugins_view.rs`, `settings_plugins.rs`, `settings_view.rs`, `vault_view.rs`.

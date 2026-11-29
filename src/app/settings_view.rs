@@ -1,4 +1,4 @@
-//! Panel de Ajustes (⚙ en el pie del sidebar, ⌘⌥, o la barra ⌘P): diseños con vista previa,
+//! Panel de Ajustes (⚙ en el pie del sidebar, ⌘, o la barra ⌘P): diseños con vista previa,
 //! distribución (distribution_view.rs), colores, mascota, ventana, privacidad, claves (vault_view.rs) y
 //! horario (unattended_view.rs). La lógica (diseños, % de transparencia y cómo se guarda) está en
 //! settings.rs.
@@ -127,7 +127,8 @@ impl App {
         if self.palette.open {
             self.palette.toggle();
         }
-        let now = Look::current(&self.cfg, self.pet_names());
+        self.preview_theme(None);
+        let now = Look::from_file(&self.cfg);
         self.settings = Some(SettingsPanel {
             section,
             before: now.clone(),
@@ -181,9 +182,9 @@ impl App {
         self.settings.as_ref().map(|s| &s.shown)
     }
 
-    /// Al recargar la config con el panel abierto: el tema que se muestra gana sobre el elegido antes.
-    pub(super) fn settings_theme(&self) -> Option<String> {
-        self.settings_look().map(|l| l.theme.clone()).or_else(|| self.theme_override.clone())
+    /// Al recargar la config: el tema previsualizado (en Ajustes o al pasar el ratón) gana en memoria.
+    pub(super) fn settings_theme(&self) -> Option<&str> {
+        self.settings_look().map(|l| l.theme.as_str()).or(self.theme_preview.as_deref())
     }
 
     /// Al recargar la config con el panel abierto: lo que se muestra va encima de lo que dice el archivo.
@@ -193,9 +194,29 @@ impl App {
         }
     }
 
-    /// Mascotas con el panel abierto (ganan sobre las elegidas antes en el sidebar).
+    /// Mascotas con el panel abierto (ganan sobre las de `config.toml` antes de guardar).
     pub(super) fn settings_pets(&self) -> Option<Vec<String>> {
         self.settings_look().map(|l| l.pets.clone())
+    }
+
+    /// Si se cambia el tema desde fuera del panel (p. ej. ⌘⌥T), sincroniza el borrador abierto.
+    pub(super) fn settings_sync_theme(&mut self, name: &str) {
+        if let Some(s) = self.settings.as_mut() {
+            s.before.theme = name.to_string();
+            s.draft.theme = name.to_string();
+            s.shown.theme = name.to_string();
+            s.hover = None;
+        }
+    }
+
+    /// Si se cambian las mascotas desde fuera del panel, sincroniza el borrador abierto.
+    pub(super) fn settings_sync_pets(&mut self, pets: &[String]) {
+        if let Some(s) = self.settings.as_mut() {
+            s.before.pets = pets.to_vec();
+            s.draft.pets = pets.to_vec();
+            s.shown.pets = pets.to_vec();
+            s.hover = None;
+        }
     }
 
     fn cancel_settings(&mut self) {
@@ -224,8 +245,8 @@ impl App {
         }
         let path = config::config_path();
         let result = (|| -> Result<bool, String> {
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let file_cfg = config::load(None)?;
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let (file, file_opts) = (Look::from_file(&file_cfg), Options::from_config(&file_cfg));
             let look = settings::write_changes(&text, &s.draft, &file, &s.opts, &file_opts)?;
             // La distribución va sobre lo anterior, con el mismo cuidado por los comentarios.
@@ -248,9 +269,6 @@ impl App {
                 let draft = s.draft.clone();
                 self.settings = None;
                 self.keys_forget();
-                // Lo guardado manda: lo elegido antes en el sidebar o con ⌘⌥T ya está en el archivo.
-                self.theme_override = None;
-                self.pet_override = None;
                 self.theme_preview = None;
                 self.reload_config();
                 self.font_size = draft.font_size;

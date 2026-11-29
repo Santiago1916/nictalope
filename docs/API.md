@@ -43,6 +43,8 @@ nictalope split --json                   # {"id":5}
   carpeta del panel de `--pane`.
 - Lo que va después de `--` (o desde el primer argumento que no sea opción) es el comando. Un solo argumento va tal cual al shell (`-- "make test | tee log"`);
   varios se juntan con comillas donde hagan falta. Los agentes (`claude`, `codex`, `agy`, `opencode`) reciben su puente de hooks y sus servidores MCP igual que desde el sidebar. Al terminar el comando queda un shell normal.
+- Un panel retenido por el freno de gasto (`[budget]`) no puede abrir otro con un comando (sería abrir otro agente
+  que sigue gastando): vuelve un error. Sin comando, un shell, sí.
 - El panel nuevo hereda el perfil de cuenta del panel que se divide. El foco no se mueve, salvo con `--focus`.
 
 ### `send`: escribir en un panel
@@ -60,6 +62,11 @@ no línea por línea. Con `--enter`, el Enter sale un momento después y por sep
 difusión del sidebar: si fuera pegado, Claude Code lo tomaría como un salto de línea. El salto final de la entrada
 estándar no cuenta; el Enter lo decide `--enter`. Si el texto parece traer un secreto y `[secrets] warn = true`,
 nictalope lo retiene y pide confirmación en la ventana (con opción de mandarlo tapado).
+
+Si el panel está retenido por el freno de gasto (`[budget]`, o esperando el costo del turno que acaba de terminar),
+no se escribe nada en él: con `--enter` el texto va a su cola de nictalope (sale cuando subas el presupuesto o elijas
+«Seguir») y el resultado es `{"queued": "..."}`; un pegado sin `--enter` o un Enter solo no se hacen y vuelven
+como error (`nictalope send: el panel está sin presupuesto…`, código 1).
 
 ### `read-screen`: leer un panel
 
@@ -178,7 +185,7 @@ de pedido y una línea JSON de respuesta.
 | `cmd`         | Campos (todos opcionales salvo `title`)                        | `result`                                         |
 |---------------|----------------------------------------------------------------|--------------------------------------------------|
 | `split`       | `target`, `down`, `cwd` (absoluta), `command`, `focus`         | `{"id": 5}`                                      |
-| `send`        | `target`, `text`, `enter`                                      | `null` (o `{"pending": "..."}` si pide confirmar un secreto) |
+| `send`        | `target`, `text`, `enter`                                      | `null` (o `{"pending": "..."}` si pide confirmar un secreto, o `{"queued": "..."}` si el panel está sin presupuesto) |
 | `read-screen` | `target`, `lines`                                              | `{"text": "..."}`                                |
 | `notify`      | `title`, `body`                                                | `null`                                           |
 | `list`        | —                                                              | `{"panes": [...]}`                               |

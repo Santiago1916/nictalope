@@ -66,7 +66,6 @@ jobs:
   # Prueba de humo de la interfaz: abre la app real con escenarios (paleta, ajustes, lector, métricas,
   # grabadora de vuelo, revisión, split), guarda una captura de cada uno y falla si la app se cae o la
   # captura sale vacía. Las capturas quedan como artefacto del run y la tabla en el resumen.
-  # Todavía no está en `check`: cuando lleve un tiempo en verde, súmalo a `check.needs`.
   ui:
     name: ui (${{ matrix.name }})
     needs: build
@@ -95,8 +94,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          # Suma SHA-256 del paquete oficial pal1000/mesa-dist-win 26.3.1 (mesa3d-26.3.1-release-msvc.7z).
+          # Para actualizar al cambiar de versión: curl -fsSL -o /tmp/mesa.7z <url> && shasum -a 256 /tmp/mesa.7z && rm /tmp/mesa.7z
           $url = "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z"
+          $expectedSha256 = "64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1"
           curl.exe -fsSL --retry 3 -o mesa.7z $url
+          $actualSha256 = (Get-FileHash -Path mesa.7z -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            Remove-Item -Force mesa.7z -ErrorAction SilentlyContinue
+            throw "Suma SHA-256 inesperada para mesa.7z: $actualSha256 (esperada: $expectedSha256)"
+          }
           7z x mesa.7z -o_mesa -y | Out-Null
           $x64 = Get-ChildItem -Path _mesa -Directory -Recurse -Filter x64 | Select-Object -First 1 -ExpandProperty FullName
           foreach ($dll in @("opengl32.dll", "libgallium_wgl.dll", "dxil.dll")) {
@@ -137,10 +144,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Nombre fijo que exigen las reglas de main y develop: pasa solo si pasaron los 4 sistemas.
+  # Nombre fijo que exigen las reglas de main y develop: pasa solo si pasaron los 4 sistemas y la prueba de UI.
   check:
-    needs: build
+    needs: [build, ui]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: '[[ "${{ needs.build.result }}" == "success" ]]'
+      - run: '[[ "${{ needs.build.result }}" == "success" && "${{ needs.ui.result }}" == "success" ]]'

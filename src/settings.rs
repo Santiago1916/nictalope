@@ -41,7 +41,7 @@ impl Look {
         }
     }
 
-    /// Lo que dice el archivo, sin lo elegido en el selector del sidebar ni en ⌘⌥T.
+    /// El aspecto que describe `cfg` (tal como viene de `config.toml`).
     pub fn from_file(cfg: &Config) -> Self {
         let pets = if cfg.pet.enabled { cfg.pet.kinds.clone() } else { Vec::new() };
         Self::current(cfg, pets)
@@ -375,16 +375,147 @@ pub fn write_changes(
     if opts.quick_hotkey != file_opts.quick_hotkey {
         put(Some("quick_terminal"), "hotkey", opts.quick_hotkey.as_str().into())?;
     }
-    Ok(changed.then(|| doc.to_string()))
+    Ok(changed.then(|| preserve_eol(text, doc.to_string())))
+}
+
+/// `toml_edit` normaliza los saltos de línea a `\n`: si el archivo venía con CRLF (Windows), se respeta.
+fn preserve_eol(original: &str, out: String) -> String {
+    if original.contains("\r\n") { out.replace("\r\n", "\n").replace('\n', "\r\n") } else { out }
+}
+
+/// Actualiza `theme` en el texto de `config.toml` respetando comentarios y formato. `None` si ya tenía ese valor.
+pub fn write_theme(text: &str, theme: &str) -> Result<Option<String>, String> {
+    use toml_edit::Value;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("config.toml: {e}"))?;
+    if doc.get("theme").and_then(|i| i.as_str()) == Some(theme) {
+        return Ok(None);
+    }
+    if doc.get("theme").is_none() {
+        let line = format!("theme = {}", Value::from(theme).decorated("", ""));
+        let with = insert_root_line(text, &line);
+        if let Ok(d) = with.parse::<toml_edit::DocumentMut>()
+            && d.get("theme").and_then(|i| i.as_str()) == Some(theme)
+        {
+            return Ok(Some(preserve_eol(text, d.to_string())));
+        }
+    }
+    set(&mut doc, None, "theme", theme.into())?;
+    Ok(Some(preserve_eol(text, doc.to_string())))
+}
+
+/// Actualiza `[pet] enabled` y `kinds` en el texto de `config.toml` respetando comentarios. `None` si no cambia nada.
+pub fn write_pets(text: &str, pets: &[String]) -> Result<Option<String>, String> {
+    use toml_edit::{Array, Value};
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("config.toml: {e}"))?;
+    let tbl = doc.get("pet").and_then(|i| i.as_table_like());
+    let cur_enabled = tbl.and_then(|t| t.get("enabled")).and_then(|i| i.as_bool());
+    let cur_kinds: Option<Vec<&str>> =
+        tbl.and_then(|t| t.get("kinds")).and_then(|i| i.as_array()).and_then(|a| a.iter().map(|v| v.as_str()).collect());
+    let want_enabled = !pets.is_empty();
+    let want_kinds: Vec<&str> = pets.iter().map(String::as_str).collect();
+    let same_kinds = cur_kinds.as_deref() == Some(want_kinds.as_slice());
+    let mut changed = false;
+    if cur_enabled != Some(want_enabled) {
+        set(&mut doc, Some("pet"), "enabled", want_enabled.into())?;
+        changed = true;
+    }
+    if want_enabled && !same_kinds {
+        let arr: Array = want_kinds.into_iter().collect();
+        set(&mut doc, Some("pet"), "kinds", Value::Array(arr))?;
+        changed = true;
+    }
+    Ok(changed.then(|| preserve_eol(text, doc.to_string())))
+}
+
+/// Migra `theme` y `pets` desde un `state.json` anterior al texto de `config.toml` solo cuando esas
+/// claves no estaban ya definidas en `config.toml` (lo escrito en `config.toml` siempre gana).
+pub fn migrate_look(text: &str, theme: Option<&str>, pets: Option<&[String]>) -> Result<Option<String>, String> {
+    let theme = theme.filter(|t| crate::themes::preset(t).is_some());
+    if theme.is_none() && pets.is_none() {
+        return Ok(None);
+    }
+    let doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("config.toml: {e}"))?;
+    let need_theme = theme.filter(|_| doc.get("theme").is_none());
+    let has_pets =
+        doc.get("pet").and_then(|i| i.as_table_like()).is_some_and(|t| t.contains_key("enabled") || t.contains_key("kinds"));
+    let need_pets = pets.filter(|_| !has_pets);
+    let mut current: Option<String> = None;
+    if let Some(t) = need_theme
+        && let Some(next) = write_theme(current.as_deref().unwrap_or(text), t)?
+    {
+        current = Some(next);
+    }
+    if let Some(p) = need_pets
+        && let Some(next) = write_pets(current.as_deref().unwrap_or(text), p)?
+    {
+        current = Some(next);
+    }
+    Ok(current)
+}
+
+fn update_file(path: &std::path::Path, f: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<bool, String> {
+    if path.exists() {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
+        return match f(&text)? {
+            Some(out) => std::fs::write(path, out).map(|_| true).map_err(|e| e.to_string()),
+            None => Ok(false),
+        };
+    }
+    let out = f(crate::config::TEMPLATE)?.unwrap_or_else(|| crate::config::TEMPLATE.to_string());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, out).map(|_| true).map_err(|e| e.to_string())
+}
+
+/// Guarda `theme` en `path` (creándolo desde `TEMPLATE` si aún no existe; sin pisarlo si está roto).
+pub fn save_theme_at(path: &std::path::Path, theme: &str) -> Result<bool, String> {
+    update_file(path, |text| write_theme(text, theme))
+}
+
+/// Guarda las mascotas en `path` (creándolo desde `TEMPLATE` si aún no existe; sin pisarlo si está roto).
+pub fn save_pets_at(path: &std::path::Path, pets: &[String]) -> Result<bool, String> {
+    update_file(path, |text| write_pets(text, pets))
+}
+
+/// Migra `theme` y `pets` desde `state.json` al archivo `path`. Si `path` aún no existía, parte de `TEMPLATE`.
+pub fn migrate_file(path: &std::path::Path, theme: Option<&str>, pets: Option<&[String]>) -> Result<bool, String> {
+    let theme = theme.filter(|t| crate::themes::preset(t).is_some());
+    if theme.is_none() && pets.is_none() {
+        return Ok(false);
+    }
+    if path.exists() {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
+        return match migrate_look(&text, theme, pets)? {
+            Some(out) => std::fs::write(path, out).map(|_| true).map_err(|e| e.to_string()),
+            None => Ok(false),
+        };
+    }
+    let mut out = crate::config::TEMPLATE.to_string();
+    if let Some(t) = theme
+        && let Some(next) = write_theme(&out, t)?
+    {
+        out = next;
+    }
+    if let Some(p) = pets
+        && let Some(next) = write_pets(&out, p)?
+    {
+        out = next;
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, out).map(|_| true).map_err(|e| e.to_string())
 }
 
 /// `line` justo antes de la primera tabla del archivo, sin separarla de los comentarios que la
 /// describen (los que están pegados encima, sin línea en blanco). Sin tablas, va al final.
 fn insert_root_line(text: &str, line: &str) -> String {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let lines: Vec<&str> = text.lines().collect();
     let Some(mut at) = lines.iter().position(|l| l.trim_start().starts_with('[')) else {
-        let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-        return format!("{text}{sep}{line}\n");
+        let sep = if text.is_empty() || text.ends_with('\n') { "" } else { nl };
+        return format!("{text}{sep}{line}{nl}");
     };
     while at > 0 && lines[at - 1].trim_start().starts_with('#') {
         at -= 1;
@@ -393,9 +524,9 @@ fn insert_root_line(text: &str, line: &str) -> String {
     out.push(line.to_string());
     out.push(String::new());
     out.extend(lines[at..].iter().map(|l| l.to_string()));
-    let mut s = out.join("\n");
+    let mut s = out.join(nl);
     if text.ends_with('\n') {
-        s.push('\n');
+        s.push_str(nl);
     }
     s
 }
@@ -666,5 +797,72 @@ mod tests {
         other.theme = "nord".into();
         assert!(wl("theme = [", &other, &look).is_err());
         assert!(wl("ui = 3\n", &Look { corner_radius: 2, ..look.clone() }, &look).is_err());
+        assert!(write_theme("theme = [", "nord").is_err());
+        assert!(write_pets("pet = 3\n", &["gato".into()]).is_err());
+    }
+
+    #[test]
+    fn write_theme_preserves_comments_and_crlf() {
+        let tpl = crate::config::TEMPLATE;
+        assert_eq!(write_theme(tpl, "nictalope").unwrap(), None);
+        let out = write_theme(tpl, "dracula").unwrap().unwrap();
+        assert!(out.starts_with("# nictalope — configuración\n"));
+        assert!(out.contains("theme = \"dracula\"\n"));
+        assert_eq!(tpl.lines().zip(out.lines()).filter(|(a, b)| a != b).count(), 1);
+
+        // Con comentario en la misma línea y con CRLF sin clave previa.
+        let inline = "theme = \"nictalope\"   # mi tema favorito\n[font]\nsize = 14.0\n";
+        let out2 = write_theme(inline, "nord").unwrap().unwrap();
+        assert_eq!(out2.lines().next().unwrap().find('#'), inline.lines().next().unwrap().find('#'));
+        assert_eq!(cfg(&out2).theme.as_deref(), Some("nord"));
+
+        let crlf = "# cabecera\r\n\r\n# fuente\r\n[font]\r\nsize = 14.0\r\n";
+        let out3 = write_theme(crlf, "tokyo-night").unwrap().unwrap();
+        assert!(out3.starts_with("# cabecera\r\n\r\ntheme = \"tokyo-night\"\r\n\r\n# fuente\r\n[font]\r\n"), "{out3:?}");
+    }
+
+    #[test]
+    fn write_pets_handles_multiple_and_empty_preserving_comments() {
+        let tpl = crate::config::TEMPLATE;
+        assert_eq!(write_pets(tpl, &["buho".into()]).unwrap(), None);
+        let pets = vec!["gato".to_string(), "zorro".to_string()];
+        let out = write_pets(tpl, &pets).unwrap().unwrap();
+        let old_kinds = tpl.lines().find(|l| l.starts_with("kinds =")).unwrap();
+        let new_kinds = out.lines().find(|l| l.starts_with("kinds =")).unwrap();
+        assert_eq!(new_kinds.find('#'), old_kinds.find('#'));
+        assert_eq!(Look::from_file(&cfg(&out)).pets, pets);
+
+        let off = write_pets(&out, &[]).unwrap().unwrap();
+        assert!(!cfg(&off).pet.enabled);
+        assert!(Look::from_file(&cfg(&off)).pets.is_empty());
+        assert!(off.contains("# buho, gato, zorro"));
+        assert_eq!(write_pets(&off, &[]).unwrap(), None);
+
+        let minimal = "# mi config\n[font]\nsize = 14.0\n";
+        let created = write_pets(minimal, &["gato".into()]).unwrap().unwrap();
+        assert!(created.contains("# mi config"));
+        let c = cfg(&created);
+        assert!(c.pet.enabled && c.pet.kinds == vec!["gato".to_string()]);
+    }
+
+    #[test]
+    fn migrate_look_only_fills_missing_keys() {
+        let minimal = "# mi config\n[font]\nsize = 14.0\n";
+        let pets = vec!["gato".to_string()];
+        let out = migrate_look(minimal, Some("dracula"), Some(&pets)).unwrap().unwrap();
+        assert!(out.contains("# mi config"));
+        let c = cfg(&out);
+        assert_eq!(c.theme.as_deref(), Some("dracula"));
+        assert!(c.pet.enabled && c.pet.kinds == pets);
+
+        // Si config.toml ya tiene theme o [pet], manda config.toml.
+        let existing = "theme = \"nord\"\n[pet]\nkinds = [\"zorro\"]\n";
+        assert_eq!(migrate_look(existing, Some("dracula"), Some(&pets)).unwrap(), None);
+
+        // Lista vacía en state.json migra como enabled = false cuando [pet] solo tenía place.
+        let partial = "[pet]\nplace = \"terminal\"\n";
+        let out_empty = migrate_look(partial, None, Some(&[])).unwrap().unwrap();
+        let cp = cfg(&out_empty);
+        assert!(!cp.pet.enabled && cp.pet.place == "terminal");
     }
 }

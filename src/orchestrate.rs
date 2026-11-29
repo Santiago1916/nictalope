@@ -18,7 +18,20 @@ pub const RELAY_MAX_CHARS: usize = 30_000;
 pub enum Step {
     /// Pegar el texto (y después mandar el Enter aparte).
     Paste(String),
+    /// Lo mismo, pero sale de la cola, de un relevo o de la verificación (no de una acción tuya en
+    /// ese momento): solo se pega si en el panel sigue corriendo un agente.
+    Queued(String),
     Enter,
+}
+
+impl Step {
+    /// El texto de un pegado (de cualquier origen).
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Step::Paste(t) | Step::Queued(t) => Some(t),
+            Step::Enter => None,
+        }
+    }
 }
 
 /// Envíos pendientes: el pegado y su Enter separado, para uno o varios paneles a la vez.
@@ -33,6 +46,11 @@ impl Outbox {
         self.items.push((pane, at, Step::Paste(text)));
     }
 
+    /// Como `paste_at`, para lo que sale de la cola, un relevo o la verificación (ver `Step::Queued`).
+    pub fn paste_queued_at(&mut self, pane: PaneId, text: String, at: Instant) {
+        self.items.push((pane, at, Step::Queued(text)));
+    }
+
     pub fn enter_at(&mut self, pane: PaneId, at: Instant) {
         self.items.push((pane, at, Step::Enter));
     }
@@ -43,7 +61,7 @@ impl Outbox {
         let mut keep = Vec::new();
         for (pane, at, step) in std::mem::take(&mut self.items) {
             if at <= now {
-                if matches!(step, Step::Paste(_)) {
+                if step.text().is_some() {
                     keep.push((pane, now + ENTER_DELAY, Step::Enter));
                 }
                 out.push((pane, step));
@@ -88,6 +106,11 @@ pub struct Queues {
 impl Queues {
     pub fn push(&mut self, pane: PaneId, text: String) {
         self.map.entry(pane).or_default().push_back(text);
+    }
+
+    /// Devuelve un prompt al principio de la cola (salió y no se pudo pegar).
+    pub fn push_front(&mut self, pane: PaneId, text: String) {
+        self.map.entry(pane).or_default().push_front(text);
     }
 
     pub fn pop(&mut self, pane: PaneId) -> Option<String> {
@@ -184,6 +207,29 @@ mod tests {
         o.drop_latest_enter(1);
         let later = o.due(now + ENTER_DELAY);
         assert_eq!(later, vec![(2, Step::Enter)]);
+    }
+
+    #[test]
+    fn queued_pastes_keep_their_origin_and_get_their_enter() {
+        let t0 = Instant::now();
+        let mut o = Outbox::default();
+        o.paste_queued_at(4, "siguiente".into(), t0);
+        o.paste_at(5, "ls".into(), t0);
+        let due = o.due(t0);
+        assert_eq!(due, vec![(4, Step::Queued("siguiente".into())), (5, Step::Paste("ls".into()))]);
+        assert_eq!(due[0].1.text(), Some("siguiente"));
+        assert_eq!(Step::Enter.text(), None);
+        assert_eq!(o.due(t0 + ENTER_DELAY), vec![(4, Step::Enter), (5, Step::Enter)]);
+    }
+
+    #[test]
+    fn a_prompt_that_could_not_go_returns_first() {
+        let mut q = Queues::default();
+        q.push(3, "b".into());
+        q.push_front(3, "a".into());
+        assert_eq!(q.pop(3).as_deref(), Some("a"));
+        assert_eq!(q.pop(3).as_deref(), Some("b"));
+        assert_eq!(q.len(3), 0);
     }
 
     #[test]

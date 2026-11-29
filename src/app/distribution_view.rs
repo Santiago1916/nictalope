@@ -4,7 +4,7 @@
 //! distribution.rs.
 
 use super::*;
-use crate::distribution::{self, Chrome, DISTRIBUTIONS, Distribution, Saved, Shape, Side};
+use crate::distribution::{self, Chrome, DISTRIBUTIONS, Distribution, Saved, Shape, Side, Sidebar};
 
 /// La sección «Distribución» mientras el panel de Ajustes está abierto.
 pub(super) struct LayoutPick {
@@ -33,7 +33,7 @@ impl LayoutPick {
     pub(super) fn saved(&self, file: &Saved) -> Option<Saved> {
         let draft = self.draft.and_then(distribution::find);
         let chrome = match draft {
-            Some(d) if self.picked => d.chrome(&self.before),
+            Some(d) if self.picked && d.sidebar != Sidebar::Keep => d.chrome(&self.before),
             _ => file.chrome,
         };
         let default = match (self.new_tabs, draft) {
@@ -280,7 +280,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for d in row {
-                        let r = self.distribution_card(ui, d, w, lp.draft == Some(d.id));
+                        let r = self.distribution_card(ui, d, lp.before, w, lp.draft == Some(d.id));
                         if r.hovered() {
                             hovered = Some(d.id);
                         }
@@ -307,7 +307,7 @@ impl App {
         clicked
     }
 
-    fn distribution_card(&self, ui: &mut egui::Ui, d: &Distribution, w: f32, selected: bool) -> egui::Response {
+    fn distribution_card(&self, ui: &mut egui::Ui, d: &Distribution, base: Chrome, w: f32, selected: bool) -> egui::Response {
         let (text, muted, accent, surface, bg) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface, self.ui.bg);
         let preview_h = (w * 0.56).round();
         let (rect, resp) = ui.allocate_exact_size(vec2(w, preview_h + 40.0), Sense::click());
@@ -318,7 +318,7 @@ impl App {
         let p = ui.painter();
         p.rect_filled(preview, CornerRadius::same(10), if resp.hovered() { lift(surface, 0.03) } else { surface });
         let ink = if selected { accent } else { muted };
-        paint_scheme(p, preview.shrink(10.0), d, ink, bg);
+        paint_scheme(p, preview.shrink(10.0), d, base, ink, bg);
         let stroke = if selected {
             Stroke::new(2.0, accent)
         } else if resp.hovered() {
@@ -343,17 +343,19 @@ impl App {
 /// El esquema de una distribución con bloques redondeados: sidebar (con dos tarjetas), pestañas,
 /// los paneles en su forma y la barra de estado. `ink` es el color de los bloques (el acento en la
 /// elegida) y `bg` el fondo de la mini ventana.
-fn paint_scheme(p: &egui::Painter, rect: Rect, d: &Distribution, ink: Color32, bg: Color32) {
+fn paint_scheme(p: &egui::Painter, rect: Rect, d: &Distribution, base: Chrome, ink: Color32, bg: Color32) {
     let r = |x: f32| CornerRadius::same(x.round() as u8);
     p.rect_filled(rect, r(6.0), bg);
     let win = rect.shrink(4.0);
     let gap = 3.0;
     let soft = ink.gamma_multiply(0.35);
     let solid = ink.gamma_multiply(0.8);
+    let chrome = d.chrome(&base);
     let mut body = win;
-    if d.sidebar {
-        let sw = (win.width() * if d.narrow { 0.13 } else { 0.27 }).round();
-        let side = match d.side {
+    if chrome.visible {
+        let narrow = chrome.narrow();
+        let sw = (win.width() * if narrow { 0.13 } else { 0.27 }).round();
+        let side = match chrome.side {
             Side::Left => Rect::from_min_size(win.min, vec2(sw, win.height())),
             Side::Right => Rect::from_min_max(egui::pos2(win.right() - sw, win.top()), win.max),
         };
@@ -362,13 +364,13 @@ fn paint_scheme(p: &egui::Painter, rect: Rect, d: &Distribution, ink: Color32, b
         for i in 0..2 {
             let top = side.top() + 5.0 + i as f32 * 12.0;
             let card = Rect::from_min_size(egui::pos2(side.left() + 3.0, top), vec2(side.width() - 6.0, 9.0));
-            if d.narrow {
+            if narrow {
                 p.circle_filled(card.center(), 2.5, solid);
             } else {
                 p.rect_filled(card, r(2.5), solid);
             }
         }
-        body = match d.side {
+        body = match chrome.side {
             Side::Left => Rect::from_min_max(egui::pos2(side.right() + gap, win.top()), win.max),
             Side::Right => Rect::from_min_max(win.min, egui::pos2(side.left() - gap, win.bottom())),
         };

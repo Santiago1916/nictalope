@@ -193,6 +193,20 @@ pub struct Prompt {
     pub nth: usize,
 }
 
+impl Prompt {
+    /// Primeras líneas para el tooltip de la línea de tiempo, con los secretos tapados si `mask`.
+    /// `self.text` queda intacto para encontrar el turno al abrirlo en el lector.
+    pub fn preview(&self, mask: bool) -> String {
+        let text = if mask {
+            std::borrow::Cow::Owned(crate::secrets_guard::redact(&self.text))
+        } else {
+            std::borrow::Cow::Borrowed(self.text.as_str())
+        };
+        let body: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
+        if body.chars().count() > 400 { format!("{}…", body.chars().take(400).collect::<String>()) } else { body }
+    }
+}
+
 /// Un turno: de tu mensaje a la última respuesta, con los tokens que gastó.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Turn {
@@ -218,9 +232,8 @@ fn one_line(s: &str, max: usize) -> String {
     if flat.chars().count() > max { format!("{}…", flat.chars().take(max).collect::<String>()) } else { flat }
 }
 
-/// La entrada de una herramienta en pocas palabras (rutas relativas a la carpeta del agente), con
-/// los secretos tapados: se muestra en la línea de tiempo y se guarda en `<datos>/flight/`.
-pub fn summarize(input: &Value, cwd: Option<&str>) -> String {
+/// Texto representativo de la entrada de una herramienta (con rutas relativas a `cwd`), sin cortar ni tapar.
+pub fn tool_text(input: &Value, cwd: Option<&str>) -> String {
     let field = ["command", "file_path", "notebook_path", "pattern", "url", "query", "description", "prompt", "path"]
         .iter()
         .find_map(|k| input[*k].as_str().filter(|s| !s.trim().is_empty()));
@@ -229,12 +242,21 @@ pub fn summarize(input: &Value, cwd: Option<&str>) -> String {
         None if input.is_null() => String::new(),
         None => input.to_string(),
     };
-    let text = match cwd.map(|c| c.trim_end_matches(['/', '\\'])) {
+    match cwd.map(|c| c.trim_end_matches(['/', '\\'])) {
         Some(c) if !c.is_empty() => text.replace(&format!("{c}/"), "").replace(&format!("{c}\\"), ""),
         _ => text,
-    };
+    }
+}
+
+fn summarize_text(text: &str, mask: bool) -> String {
     // Tapar antes de cortar: el pedazo de un secreto cortado ya no se reconoce.
-    one_line(&crate::secrets_guard::redact(&text), 90)
+    if mask { one_line(&crate::secrets_guard::redact(text), 90) } else { one_line(text, 90) }
+}
+
+/// La entrada de una herramienta en pocas palabras (rutas relativas a la carpeta del agente), con
+/// los secretos tapados si `mask`.
+pub fn summarize(input: &Value, cwd: Option<&str>, mask: bool) -> String {
+    summarize_text(&tool_text(input, cwd), mask)
 }
 
 /// El texto de un `tool_result` (cadena o bloques).
@@ -258,8 +280,8 @@ fn asked_you(v: &Value) -> bool {
 }
 
 /// Reconstruye la sesión desde las líneas JSONL del transcript. `now` decide si un turno sin cierre
-/// sigue en marcha o quedó abandonado.
-pub fn parse_transcript(jsonl: &str, now: Ms) -> Transcript {
+/// sigue en marcha o quedó abandonado; `mask` tapa los secretos en las entradas y errores mostrados.
+pub fn parse_transcript(jsonl: &str, now: Ms, mask: bool) -> Transcript {
     let mut t = Transcript::default();
     let mut pending: HashMap<String, usize> = HashMap::new();
     // Tokens por respuesta (Claude repite la misma respuesta en varias líneas): (turno, tokens).
@@ -299,7 +321,8 @@ pub fn parse_transcript(jsonl: &str, now: Ms) -> Transcript {
                         tool.end = Some(ts);
                         if b["is_error"] == true {
                             tool.failed = true;
-                            let text = crate::secrets_guard::redact(&result_text(&b["content"]));
+                            let raw = result_text(&b["content"]);
+                            let text = if mask { crate::secrets_guard::redact(&raw) } else { raw };
                             tool.error = text.lines().find(|l| !l.trim().is_empty()).map(|l| one_line(l, 120));
                         }
                         if asked_you(&v) {
@@ -353,7 +376,7 @@ pub fn parse_transcript(jsonl: &str, now: Ms) -> Transcript {
                         t.tools.push(Tool {
                             at: ts,
                             name: b["name"].as_str().unwrap_or("?").to_string(),
-                            summary: summarize(&b["input"], cwd),
+                            summary: summarize(&b["input"], cwd, mask),
                             ..Default::default()
                         });
                         pending.insert(id, t.tools.len() - 1);
@@ -400,12 +423,36 @@ pub fn parse_transcript(jsonl: &str, now: Ms) -> Transcript {
 
 // ------------------------------------------------------------------ registro en vivo
 
+/// Herramienta registrada en vivo en esta ejecución: conserva en memoria tanto la versión tapada
+/// como la original para respetar `[secrets] mask` sin escribir jamás el secreto en disco.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveTool {
+    pub at: Ms,
+    pub name: String,
+    pub masked: String,
+    pub raw: String,
+    pub failed: bool,
+}
+
+impl LiveTool {
+    pub fn to_tool(&self, mask: bool) -> Tool {
+        Tool {
+            at: self.at,
+            end: Some(self.at),
+            name: self.name.clone(),
+            summary: if mask { self.masked.clone() } else { self.raw.clone() },
+            failed: self.failed,
+            error: None,
+        }
+    }
+}
+
 /// Lo registrado en vivo de un panel, en esta ejecución de la app.
 #[derive(Clone, Debug, Default)]
 pub struct Live {
     pub session: Option<String>,
     pub marks: Vec<(Ms, Mark)>,
-    pub tools: Vec<Tool>,
+    pub tools: Vec<LiveTool>,
 }
 
 impl Live {
@@ -473,16 +520,18 @@ impl Recorder {
     }
 
     /// Una herramienta avisada por el puente (`PostToolUse`), para agentes sin transcript legible.
-    /// Lo que se guarda va siempre con los secretos tapados.
+    /// En disco va siempre con los secretos tapados; en memoria se conserva también el resumen sin
+    /// tapar por si `[secrets] mask = false`.
     pub fn tool(&mut self, pane: PaneId, session: Option<&str>, name: &str, summary: String, failed: bool, now: Ms) {
-        let summary = crate::secrets_guard::redact(&summary);
+        let masked = summarize_text(&summary, true);
+        let raw = summarize_text(&summary, false);
         let l = self.live(pane, session);
         let run = l.run().unwrap_or(now);
-        l.tools.push(Tool { at: now, end: Some(now), name: name.to_string(), summary: summary.clone(), failed, error: None });
+        l.tools.push(LiveTool { at: now, name: name.to_string(), masked: masked.clone(), raw, failed });
         if l.tools.len() > MAX_LIVE_TOOLS {
             l.tools.remove(0);
         }
-        self.append(session, json!({"run": run, "t": now, "tool": name, "s": summary, "failed": failed}));
+        self.append(session, json!({"run": run, "t": now, "tool": name, "s": masked, "failed": failed}));
     }
 
     pub fn get(&self, pane: PaneId) -> Option<&Live> {
@@ -548,7 +597,7 @@ pub struct Timeline {
 }
 
 /// Arma la línea de tiempo con el transcript, lo guardado de antes y lo registrado ahora.
-pub fn build(tr: &Transcript, past: &Past, live: Option<&Live>, now: Ms) -> Timeline {
+pub fn build(tr: &Transcript, past: &Past, live: Option<&Live>, now: Ms, mask: bool) -> Timeline {
     let mut runs: Vec<(Vec<(Ms, Mark)>, bool)> = past.runs.iter().map(|r| (r.clone(), false)).collect();
     if let Some(l) = live.filter(|l| !l.marks.is_empty()) {
         runs.push((l.marks.clone(), true));
@@ -559,7 +608,7 @@ pub fn build(tr: &Transcript, past: &Past, live: Option<&Live>, now: Ms) -> Time
     if tools.is_empty() {
         tools.extend(past.tools.iter().cloned());
         if let Some(l) = live {
-            tools.extend(l.tools.iter().cloned());
+            tools.extend(l.tools.iter().map(|t| t.to_tool(mask)));
         }
         tools.sort_by_key(|t| t.at);
     }
@@ -694,6 +743,7 @@ pub struct Flight {
     /// Archivo de lo registrado en vivo de esta sesión.
     pub saved: Option<PathBuf>,
     pub len: u64,
+    pub mask: bool,
     pub parsed: Transcript,
     pub past: Past,
     /// None: se ajusta a toda la sesión (y sigue creciendo con ella).
@@ -702,12 +752,13 @@ pub struct Flight {
 }
 
 impl Flight {
-    pub fn new(pane: PaneId, transcript: Option<PathBuf>, saved: Option<PathBuf>, run: Option<Ms>) -> Self {
+    pub fn new(pane: PaneId, transcript: Option<PathBuf>, saved: Option<PathBuf>, run: Option<Ms>, mask: bool) -> Self {
         let mut f = Self {
             pane,
             transcript,
             saved,
             len: 0,
+            mask,
             parsed: Transcript::default(),
             past: Past::default(),
             window: None,
@@ -721,7 +772,7 @@ impl Flight {
         if let Some(path) = &self.transcript {
             self.len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             if let Some(text) = crate::reader::read_tail(path) {
-                self.parsed = parse_transcript(&text, now_ms());
+                self.parsed = parse_transcript(&text, now_ms(), self.mask);
             }
         }
         if let Some(text) = self.saved.as_deref().and_then(|p| std::fs::read_to_string(p).ok()) {
@@ -729,8 +780,14 @@ impl Flight {
         }
     }
 
-    /// Relee si el transcript creció (como mucho una vez por segundo).
-    pub fn refresh(&mut self, run: Option<Ms>) -> bool {
+    /// Relee si cambió `mask` o si el transcript creció (como mucho una vez por segundo).
+    pub fn refresh(&mut self, run: Option<Ms>, mask: bool) -> bool {
+        if self.mask != mask {
+            self.mask = mask;
+            self.checked = Instant::now();
+            self.reload(run);
+            return true;
+        }
         if self.checked.elapsed().as_millis() < 1000 {
             return false;
         }
@@ -812,7 +869,7 @@ mod tests {
 
     #[test]
     fn rebuilds_a_session_from_the_transcript() {
-        let t = parse_transcript(&session(), at(410) + 30 * S);
+        let t = parse_transcript(&session(), at(410) + 30 * S, true);
         // Prompts (sin el /clear), con su ocurrencia para encontrarlos en el lector.
         assert_eq!(t.prompts.len(), 2);
         assert_eq!((t.prompts[0].at, t.prompts[0].nth), (at(10), 0));
@@ -850,7 +907,7 @@ mod tests {
 
     #[test]
     fn an_abandoned_turn_closes_at_its_last_message() {
-        let t = parse_transcript(&session(), at(410) + 30 * M);
+        let t = parse_transcript(&session(), at(410) + 30 * M, true);
         assert_eq!(t.marks.last(), Some(&(at(410), Mark::Done)));
     }
 
@@ -982,9 +1039,9 @@ mod tests {
 
     #[test]
     fn builds_the_timeline_and_summary() {
-        let tr = parse_transcript(&session(), at(410) + 30 * S);
+        let tr = parse_transcript(&session(), at(410) + 30 * S, true);
         let now = at(410) + 30 * S;
-        let tl = build(&tr, &Past::default(), None, now);
+        let tl = build(&tr, &Past::default(), None, now, true);
         assert_eq!((tl.start, tl.end), (at(0), now));
         let s = summary(&tl);
         assert_eq!(s.duration, now - at(0));
@@ -997,7 +1054,7 @@ mod tests {
         let mut r = Recorder::new(None);
         r.sample(2, None, true, false, 0);
         r.tool(2, None, "shell", "ls".into(), true, 10);
-        let tl = build(&Transcript::default(), &Past::default(), r.get(2), 100);
+        let tl = build(&Transcript::default(), &Past::default(), r.get(2), 100, true);
         assert_eq!(tl.tools.len(), 1);
         assert_eq!(tl.spans, vec![Span { start: 0, end: 100, phase: Phase::Working }]);
     }
@@ -1041,44 +1098,84 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_masked_in_summaries_and_on_disk() {
+    fn secrets_are_masked_on_disk_and_respect_mask_in_the_view() {
         // Una key inventada, armada en tiempo de ejecución.
         let key = ["gh", "p_", "Zx8Qm2Lp4Vn6Rt9Ks1Hd3Fg5Jb7Wc0Ye2Ua4"].concat();
         let cmd = format!("git clone https://x:{key}@github.com/a/b");
-        let s = summarize(&json!({ "command": cmd }), None);
-        assert!(!s.contains(&key) && s.contains("ghp_"), "{s}");
-        // Lo que se guarda va tapado aunque el que llama mande el texto tal cual.
+        let masked = summarize(&json!({ "command": cmd }), None, true);
+        assert!(!masked.contains(&key) && masked.contains("ghp_") && masked.contains(crate::secrets_guard::DOT), "{masked}");
+        assert_eq!(summarize(&json!({ "command": cmd }), None, false), cmd);
+
+        // Un secreto que cruza el corte de 90 caracteres se tapa antes de cortar (y con mask=false se ve tal cual).
+        let border = format!("{} {key}", "a".repeat(70));
+        let border_masked = summarize(&json!({ "command": border }), None, true);
+        assert!(!border_masked.contains("Zx8Qm2Lp") && border_masked.contains("ghp_••"), "{border_masked}");
+        let border_raw = summarize(&json!({ "command": border }), None, false);
+        assert!(border_raw.contains("ghp_Zx8Qm2Lp4Vn6Rt9"), "{border_raw}");
+
+        // En disco va siempre tapado; en memoria (`build`) respeta `mask` al vuelo.
         let dir = std::env::temp_dir().join(format!("nictalope-flight-secrets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let mut r = Recorder::new(Some(dir.clone()));
         r.sample(1, Some("s1"), true, false, 1000);
         r.tool(1, Some("s1"), "Bash", cmd.clone(), false, 2000);
+        r.tool(1, Some("s1"), "Bash", border.clone(), false, 2500);
         let saved = std::fs::read_to_string(r.path("s1").unwrap()).unwrap();
-        assert!(!saved.contains(&key), "{saved}");
-        assert!(!r.get(1).unwrap().tools[0].summary.contains(&key));
+        assert!(!saved.contains(&key) && !saved.contains("Zx8Qm2Lp"), "{saved}");
+        let tl_masked = build(&Transcript::default(), &Past::default(), r.get(1), 3000, true);
+        assert!(!tl_masked.tools[0].summary.contains(&key));
+        assert!(!tl_masked.tools[1].summary.contains("Zx8Qm2Lp") && tl_masked.tools[1].summary.contains("ghp_••"));
+        let tl_raw = build(&Transcript::default(), &Past::default(), r.get(1), 3000, false);
+        assert_eq!(tl_raw.tools[0].summary, cmd);
+        assert!(tl_raw.tools[1].summary.contains("ghp_Zx8Qm2Lp4Vn6Rt9"));
+
         // Un archivo viejo, guardado sin tapar, se tapa al leerlo.
         let old = json!({"run": 1, "t": 2, "tool": "Bash", "s": cmd}).to_string();
         assert!(!load_past(&old, None).tools[0].summary.contains(&key));
-        // La primera línea del error, también.
+
+        // En el transcript: entrada de herramienta, primera línea del error y preview del prompt respetan `mask`,
+        // y `Flight::refresh` relee al cambiar `mask` en caliente.
+        let prompt = format!("Despliega con {key}");
         let jsonl = [
+            json!({"type":"user","timestamp":"2026-11-29T09:59:50Z","message":{"content":prompt}}),
             json!({"type":"assistant","timestamp":"2026-11-29T10:00:00Z","message":{"id":"m1",
-                "content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"./deploy.sh"}}]}}),
+                "content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":cmd}}]}}),
             json!({"type":"user","timestamp":"2026-11-29T10:00:05Z","message":{"content":[
                 {"type":"tool_result","tool_use_id":"t1","is_error":true,"content":format!("401: token {key} rechazado")}]}}),
         ]
         .map(|v| v.to_string())
         .join("\n");
-        let t = parse_transcript(&jsonl, 0);
-        let err = t.tools[0].error.as_deref().unwrap();
+        let t_on = parse_transcript(&jsonl, 0, true);
+        assert!(!t_on.tools[0].summary.contains(&key) && t_on.tools[0].summary.contains("ghp_"));
+        let err = t_on.tools[0].error.as_deref().unwrap();
         assert!(err.starts_with("401: token ghp_") && !err.contains(&key), "{err}");
+        assert_eq!(t_on.prompts[0].text, prompt);
+        assert!(!t_on.prompts[0].preview(true).contains(&key) && t_on.prompts[0].preview(true).contains("ghp_"));
+        assert_eq!(t_on.prompts[0].preview(false), prompt);
+
+        let t_off = parse_transcript(&jsonl, 0, false);
+        assert_eq!(t_off.tools[0].summary, cmd);
+        assert_eq!(t_off.tools[0].error.as_deref(), Some(format!("401: token {key} rechazado").as_str()));
+
+        let tr_path = dir.join("transcript.jsonl");
+        std::fs::write(&tr_path, &jsonl).unwrap();
+        let mut f = Flight::new(1, Some(tr_path), None, None, true);
+        assert!(!f.parsed.tools[0].summary.contains(&key));
+        assert!(f.refresh(None, false));
+        assert_eq!(f.parsed.tools[0].summary, cmd);
+        assert!(f.parsed.tools[0].error.as_deref().unwrap().contains(&key));
+        assert!(!f.refresh(None, false));
+        assert!(f.refresh(None, true));
+        assert!(!f.parsed.tools[0].summary.contains(&key));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn summarizes_tool_inputs() {
-        assert_eq!(summarize(&json!({"command": "ls -la\n/x"}), None), "ls -la /x");
-        assert_eq!(summarize(&json!({"file_path": "/repo/src/main.rs"}), Some("/repo")), "src/main.rs");
-        assert_eq!(summarize(&json!({"todos": [1]}), None), r#"{"todos":[1]}"#);
-        assert_eq!(summarize(&Value::Null, None), "");
-        assert_eq!(summarize(&json!({"command": "x".repeat(200)}), None).chars().count(), 91);
+        assert_eq!(summarize(&json!({"command": "ls -la\n/x"}), None, true), "ls -la /x");
+        assert_eq!(summarize(&json!({"file_path": "/repo/src/main.rs"}), Some("/repo"), true), "src/main.rs");
+        assert_eq!(summarize(&json!({"todos": [1]}), None, true), r#"{"todos":[1]}"#);
+        assert_eq!(summarize(&Value::Null, None, true), "");
+        assert_eq!(summarize(&json!({"command": "x".repeat(200)}), None, true).chars().count(), 91);
     }
 }

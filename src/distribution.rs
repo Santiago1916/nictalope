@@ -211,29 +211,34 @@ fn same_shape(a: &Node, b: &Node) -> bool {
     }
 }
 
+/// Qué hace una distribución con el sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sidebar {
+    /// No se toca: queda donde está y con el ancho que tiene.
+    Keep,
+    /// Sin sidebar (lado y ancho quedan guardados para volver con ⌘B).
+    Hidden,
+    /// Visible, de este lado y compacto o de ancho normal.
+    Shown { side: Side, narrow: bool },
+}
+
 /// Una distribución de la galería.
 pub struct Distribution {
     /// Clave estable (`[layout] default`); el nombre y la descripción salen de i18n.
     pub id: &'static str,
     name: &'static str,
     desc: &'static str,
-    /// Con el sidebar visible o no.
-    pub sidebar: bool,
-    pub side: Side,
-    /// Sidebar compacto (angosto).
-    pub narrow: bool,
+    pub sidebar: Sidebar,
     pub shape: Shape,
 }
 
 macro_rules! dist {
-    ($id:literal, $sidebar:literal, $side:ident, $narrow:literal, $shape:ident) => {
+    ($id:literal, $sidebar:expr, $shape:ident) => {
         Distribution {
             id: $id,
             name: concat!("dist.", $id),
             desc: concat!("dist.", $id, ".desc"),
             sidebar: $sidebar,
-            side: Side::$side,
-            narrow: $narrow,
             shape: Shape::$shape,
         }
     };
@@ -241,14 +246,14 @@ macro_rules! dist {
 
 /// La galería. La primera es la de fábrica.
 pub const DISTRIBUTIONS: &[Distribution] = &[
-    dist!("clasico", true, Left, false, Keep),
-    dist!("enfoque", false, Left, false, Keep),
-    dist!("compacto", true, Left, true, Keep),
-    dist!("derecha", true, Right, false, Keep),
-    dist!("destacado", true, Left, false, Featured),
-    dist!("columnas", true, Left, false, Columns),
-    dist!("mosaico", true, Left, false, Grid),
-    dist!("pila", true, Left, false, Stack),
+    dist!("clasico", Sidebar::Shown { side: Side::Left, narrow: false }, Keep),
+    dist!("enfoque", Sidebar::Hidden, Keep),
+    dist!("compacto", Sidebar::Shown { side: Side::Left, narrow: true }, Keep),
+    dist!("derecha", Sidebar::Shown { side: Side::Right, narrow: false }, Keep),
+    dist!("destacado", Sidebar::Keep, Featured),
+    dist!("columnas", Sidebar::Keep, Columns),
+    dist!("mosaico", Sidebar::Keep, Grid),
+    dist!("pila", Sidebar::Keep, Stack),
 ];
 
 pub fn find(id: &str) -> Option<&'static Distribution> {
@@ -265,27 +270,31 @@ impl Distribution {
         self.desc
     }
 
-    /// El sidebar que deja esta distribución partiendo de `now`. Sin sidebar, lado y ancho quedan
-    /// como estaban (para cuando lo vuelvas a mostrar con ⌘B). Un ancho propio que no es compacto
-    /// se respeta; el compacto vuelve al de fábrica.
+    /// El sidebar que deja esta distribución partiendo de `now`. Las formas de paneles no lo
+    /// tocan; sin sidebar, lado y ancho quedan como estaban (para cuando lo vuelvas a mostrar con
+    /// ⌘B); un ancho propio que no es compacto se respeta y el compacto vuelve al de fábrica.
     pub fn chrome(&self, now: &Chrome) -> Chrome {
-        if !self.sidebar {
-            return Chrome { visible: false, ..*now };
+        match self.sidebar {
+            Sidebar::Keep => *now,
+            Sidebar::Hidden => Chrome { visible: false, ..*now },
+            Sidebar::Shown { side, narrow } => {
+                let width = match (narrow, now.narrow()) {
+                    (true, _) => NARROW_WIDTH,
+                    (false, true) => NORMAL_WIDTH,
+                    (false, false) => now.width,
+                };
+                Chrome { visible: true, side, width }
+            }
         }
-        let width = match (self.narrow, now.narrow()) {
-            (true, _) => NARROW_WIDTH,
-            (false, true) => NORMAL_WIDTH,
-            (false, false) => now.width,
-        };
-        Chrome { visible: true, side: self.side, width }
     }
 
-    /// El sidebar `c` es el de esta distribución.
+    /// El sidebar `c` es compatible con esta distribución.
     pub fn chrome_matches(&self, c: &Chrome) -> bool {
-        if !self.sidebar {
-            return !c.visible;
+        match self.sidebar {
+            Sidebar::Keep => true,
+            Sidebar::Hidden => !c.visible,
+            Sidebar::Shown { side, narrow } => c.visible && c.side == side && c.narrow() == narrow,
         }
-        c.visible && c.side == self.side && c.narrow() == self.narrow
     }
 
     /// Lo que se ve es esta distribución: el sidebar y, si la forma acomoda paneles, la pestaña.
@@ -453,27 +462,85 @@ mod tests {
         let now = Chrome { visible: true, side: Side::Left, width: 300.0 };
         let get = |id| find(id).unwrap().chrome(&now);
         assert_eq!(get("enfoque"), Chrome { visible: false, ..now });
-        assert_eq!(get("compacto").width, NARROW_WIDTH);
+        assert_eq!(get("compacto"), Chrome { visible: true, side: Side::Left, width: NARROW_WIDTH });
         assert_eq!(get("derecha"), Chrome { visible: true, side: Side::Right, width: 300.0 });
-        // Un ancho propio se respeta; el compacto vuelve al de fábrica.
-        assert_eq!(get("clasico").width, 300.0);
-        let narrow = Chrome { width: NARROW_WIDTH, ..now };
-        assert_eq!(find("mosaico").unwrap().chrome(&narrow).width, NORMAL_WIDTH);
-        for d in DISTRIBUTIONS {
-            assert!(d.chrome_matches(&d.chrome(&now)), "{}", d.id);
+        // Un ancho propio se respeta; el compacto vuelve al de fábrica en Clásico y Derecha.
+        assert_eq!(get("clasico"), Chrome { visible: true, side: Side::Left, width: 300.0 });
+        let right_narrow = Chrome { visible: true, side: Side::Right, width: NARROW_WIDTH };
+        assert_eq!(
+            find("clasico").unwrap().chrome(&right_narrow),
+            Chrome { visible: true, side: Side::Left, width: NORMAL_WIDTH }
+        );
+        assert_eq!(
+            find("derecha").unwrap().chrome(&right_narrow),
+            Chrome { visible: true, side: Side::Right, width: NORMAL_WIDTH }
+        );
+        assert_eq!(
+            find("compacto").unwrap().chrome(&right_narrow),
+            Chrome { visible: true, side: Side::Left, width: NARROW_WIDTH }
+        );
+        assert_eq!(find("enfoque").unwrap().chrome(&right_narrow), Chrome { visible: false, ..right_narrow });
+    }
+
+    #[test]
+    fn pane_shapes_preserve_sidebar_side_and_width() {
+        let states = [
+            Chrome { visible: true, side: Side::Left, width: NORMAL_WIDTH },
+            Chrome { visible: true, side: Side::Left, width: NARROW_WIDTH },
+            Chrome { visible: true, side: Side::Left, width: 300.0 },
+            Chrome { visible: true, side: Side::Right, width: NORMAL_WIDTH },
+            Chrome { visible: true, side: Side::Right, width: NARROW_WIDTH },
+            Chrome { visible: true, side: Side::Right, width: 300.0 },
+            Chrome { visible: false, side: Side::Right, width: NARROW_WIDTH },
+        ];
+        for state in states {
+            for id in ["destacado", "columnas", "mosaico", "pila"] {
+                let d = find(id).unwrap();
+                assert_eq!(d.sidebar, Sidebar::Keep, "{id}");
+                assert_eq!(d.chrome(&state), state, "{id} con {state:?}");
+                assert!(d.chrome_matches(&state), "{id} debe aceptar {state:?}");
+            }
+            for d in DISTRIBUTIONS {
+                assert!(d.chrome_matches(&d.chrome(&state)), "{} desde {state:?}", d.id);
+            }
         }
+        // Guardar tras elegir una forma con sidebar compacto a la derecha no toca `[sidebar]`.
+        let text = "[sidebar]\nside = \"right\"\nwidth = 180.0\n";
+        let file = Saved::from_config(&toml::from_str(text).unwrap());
+        let picked = Saved { chrome: find("mosaico").unwrap().chrome(&file.chrome), default: String::new() };
+        assert_eq!(write_changes(text, &picked, &file).unwrap(), None);
+        let with_default = Saved { default: "mosaico".into(), ..picked };
+        let out = write_changes(text, &with_default, &file).unwrap().unwrap();
+        let saved = Saved::from_config(&toml::from_str(&out).unwrap());
+        assert_eq!(saved.chrome, Chrome { visible: true, side: Side::Right, width: NARROW_WIDTH });
+        assert_eq!(saved.default, "mosaico");
     }
 
     #[test]
     fn the_current_distribution_is_recognized() {
         let c = Chrome { visible: true, side: Side::Left, width: NORMAL_WIDTH };
-        assert_eq!(current(&c, &Node::Leaf(1)).map(|d| d.id), Some("clasico"));
-        let grid = Shape::Grid.arrange(&[1, 2, 3, 4]).unwrap();
-        assert_eq!(current(&c, &grid).map(|d| d.id), Some("mosaico"));
         let hidden = Chrome { visible: false, ..c };
-        assert_eq!(current(&hidden, &grid).map(|d| d.id), Some("enfoque"));
+        let narrow = Chrome { width: NARROW_WIDTH, ..c };
         let right = Chrome { side: Side::Right, ..c };
+        let right_narrow = Chrome { side: Side::Right, width: NARROW_WIDTH, ..c };
+
+        assert_eq!(current(&c, &Node::Leaf(1)).map(|d| d.id), Some("clasico"));
+        assert_eq!(current(&hidden, &Node::Leaf(1)).map(|d| d.id), Some("enfoque"));
+        assert_eq!(current(&narrow, &Node::Leaf(1)).map(|d| d.id), Some("compacto"));
         assert_eq!(current(&right, &Node::Leaf(1)).map(|d| d.id), Some("derecha"));
+
+        let shapes = [
+            ("destacado", Shape::Featured.arrange(&[1, 2, 3]).unwrap()),
+            ("columnas", Shape::Columns.arrange(&[1, 2, 3]).unwrap()),
+            ("mosaico", Shape::Grid.arrange(&[1, 2, 3, 4]).unwrap()),
+            ("pila", Shape::Stack.arrange(&[1, 2, 3]).unwrap()),
+        ];
+        for (expected, tree) in &shapes {
+            for state in [c, right, narrow, right_narrow, hidden] {
+                assert_eq!(current(&state, tree).map(|d| d.id), Some(*expected), "{expected} con {state:?}");
+            }
+        }
+
         assert_eq!(find("MOSAICO").map(|d| d.id), Some("mosaico"));
         assert!(find("otra").is_none());
     }
