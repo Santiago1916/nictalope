@@ -594,7 +594,7 @@ background = true               # sesiones en segundo plano (claude agents)
 ide = true                      # nictalope como IDE de Claude: diff nativo de cada edición y contexto (⌘⌥K)
 
 # El mismo puente para Codex, agy y opencode abiertos desde nictalope (sin tocar su configuración):
-# trabajando / listo, archivos editados (choques y revisión) y último mensaje. Codex y opencode
+# trabajando / listo, archivos editados (choques y revisión) y último mensaje. Codex, opencode y agy
 # también mandan sus pedidos de permiso a la bandeja (se responden con `approvals` de arriba).
 [integrations.agents]
 codex = true

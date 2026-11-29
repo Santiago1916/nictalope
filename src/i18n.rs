@@ -394,6 +394,12 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("approvals.deny", "Denegar", "Deny", "Negar"),
     ("approvals.denied_msg", "Denegado desde nictalope.", "Denied from nictalope.", "Negado pelo nictalope."),
     ("approvals.notify", "{agent} pide permiso: {tool}", "{agent} asks for permission: {tool}", "{agent} pede permissão: {tool}"),
+    (
+        "approvals.agy_gone",
+        "agy ya no muestra ese pedido: respóndelo en su panel.",
+        "agy no longer shows that request: answer it in its pane.",
+        "O agy já não mostra esse pedido: responda no painel dele.",
+    ),
     ("status.permission", "Pide permiso", "Needs permission", "Pede permissão"),
     ("status.tasks", "tareas {done}/{all}", "tasks {done}/{all}", "tarefas {done}/{all}"),
     ("status.subagents", "subagentes {n}", "subagents {n}", "subagentes {n}"),

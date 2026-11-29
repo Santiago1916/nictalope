@@ -4,6 +4,7 @@
 use eframe::egui;
 
 mod agent_bridge;
+mod agy_osc;
 mod api;
 mod app;
 mod attempts;

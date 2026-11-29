@@ -127,9 +127,13 @@ impl App {
     fn ide_drop_approvals(&mut self, pane: PaneId) {
         let mut i = 0;
         while i < self.approvals.len() {
-            if self.approvals[i].pane == pane && DIFF_TOOLS.contains(&self.approvals[i].tool.as_str()) {
-                let a = self.approvals.remove(i);
-                let _ = a.reply.send(String::new());
+            if self.approvals[i].pane == pane
+                && self.approvals[i].reply.is_some()
+                && DIFF_TOOLS.contains(&self.approvals[i].tool.as_str())
+            {
+                if let Some(r) = self.approvals.remove(i).reply {
+                    let _ = r.send(String::new());
+                }
             } else {
                 i += 1;
             }
