@@ -5,9 +5,6 @@
 use super::*;
 use crate::git_info::{Checks, GitConfig, PaneGit, Req, Watcher};
 
-/// Rojo de un CI que falló (igual en todos los temas).
-const FAIL_RED: Color32 = Color32::from_rgb(235, 72, 72);
-
 /// El hilo que mira git, gh y los puertos, y el indexador de métricas (para el costo por rama).
 #[derive(Default)]
 pub(super) struct GitSide {
@@ -96,7 +93,7 @@ impl App {
         if let Some(pr) = &g.pr {
             let (mark, color) = match pr.checks {
                 Checks::Pass => (" ✓", self.ui.done),
-                Checks::Fail => (" ✗", FAIL_RED),
+                Checks::Fail => (" ✗", ui_kit::FAIL_RED),
                 Checks::Pending => (" ●", self.ui.working),
                 Checks::None => ("", self.ui.accent),
             };

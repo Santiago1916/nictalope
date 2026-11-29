@@ -9,8 +9,11 @@ impl App {
         let Some(p) = self.panes.get(&id) else { return };
         let hook = p.hook.as_ref();
         let cwd = self.procs.get(&id).and_then(|x| x.cwd.clone());
-        let transcript = hook.and_then(|h| h.transcript.clone()).or_else(|| {
-            p.session_id.as_deref().and_then(|sid| sessions::transcript_path(p.claude_dir.as_deref(), cwd.as_deref(), sid))
+        // NICTALOPE_DEMO_READER=<transcript.jsonl>: para probar el lector con un transcript dado.
+        let transcript = std::env::var_os("NICTALOPE_DEMO_READER").map(PathBuf::from).or_else(|| {
+            hook.and_then(|h| h.transcript.clone()).or_else(|| {
+                p.session_id.as_deref().and_then(|sid| sessions::transcript_path(p.claude_dir.as_deref(), cwd.as_deref(), sid))
+            })
         });
         let r = Reader::new(id, transcript, hook.and_then(|h| h.last_message.clone()));
         if r.turns.is_empty() {
@@ -34,9 +37,9 @@ impl App {
         // Mientras el agente trabaja, se revisa seguido si hay respuesta nueva.
         self.ctx.request_repaint_after(Duration::from_millis(700));
         let name = self.display_name(r.pane);
-        let (text, muted, accent, surface, bg) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface, self.ui.bg);
+        let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
         let radius = CornerRadius::same(self.cfg.ui.corner_radius);
-        let (mut close, mut copy) = (false, false);
+        let mut copy = false;
         let n = r.turns.len();
 
         // ← y → cambian de respuesta (si no se está escribiendo en otro lado).
@@ -54,42 +57,40 @@ impl App {
             });
         }
 
-        egui::Panel::top("reader-head")
-            .exact_size(40.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(tf("reader.title", &[("agent", &name)])).size(14.0).strong().color(text));
-                    if ui
-                        .add_enabled(r.index > 0, egui::Button::new("‹"))
-                        .on_hover_text(t("reader.prev"))
-                        .accessible_name(t("reader.prev"))
-                        .clicked()
-                    {
-                        r.index -= 1;
-                        r.scroll_to_top = true;
-                    }
-                    ui.label(RichText::new(format!("{}/{n}", r.index + 1)).size(11.5).monospace().color(muted));
-                    if ui
-                        .add_enabled(r.index + 1 < n, egui::Button::new("›"))
-                        .on_hover_text(t("reader.next"))
-                        .accessible_name(t("reader.next"))
-                        .clicked()
-                    {
-                        r.index += 1;
-                        r.scroll_to_top = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(RichText::new("✕").size(13.0)).on_hover_text(t("review.close")).clicked() {
-                            close = true;
-                        }
-                        if ui.button(RichText::new(t("reader.copy")).size(12.0)).clicked() {
-                            copy = true;
-                        }
-                    });
-                });
-            });
+        let kit = self.kit();
+        let head = kit.header(
+            ui,
+            "reader-head",
+            &tf("reader.title", &[("agent", &name)]),
+            t("review.close"),
+            |ui| {
+                if ui
+                    .add_enabled(r.index > 0, egui::Button::new("‹"))
+                    .on_hover_text(t("reader.prev"))
+                    .accessible_name(t("reader.prev"))
+                    .clicked()
+                {
+                    r.index -= 1;
+                    r.scroll_to_top = true;
+                }
+                ui.label(RichText::new(format!("{}/{n}", r.index + 1)).size(11.5).monospace().color(muted));
+                if ui
+                    .add_enabled(r.index + 1 < n, egui::Button::new("›"))
+                    .on_hover_text(t("reader.next"))
+                    .accessible_name(t("reader.next"))
+                    .clicked()
+                {
+                    r.index += 1;
+                    r.scroll_to_top = true;
+                }
+            },
+            |ui| {
+                if ui.button(RichText::new(t("reader.copy")).size(ui_kit::TEXT_BODY)).clicked() {
+                    copy = true;
+                }
+            },
+        );
+        let close = head.close;
 
         let turn = r.current().cloned().unwrap_or_default();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg)).show(ui, |ui| {
@@ -123,7 +124,7 @@ impl App {
                                     }
                                 },
                             );
-                            ui.add_space(14.0);
+                            ui.add_space(ui_kit::SPACE_L);
                         }
                         let style = ui.style_mut();
                         style.override_font_id = None;

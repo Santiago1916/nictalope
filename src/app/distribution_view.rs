@@ -44,6 +44,11 @@ impl LayoutPick {
         (self.picked || self.new_tabs != self.before_new_tabs).then_some(Saved { chrome, default })
     }
 
+    /// Se eligió una distribución o se cambió «Usar en pestañas nuevas» (hay algo por guardar).
+    pub(super) fn touched(&self) -> bool {
+        self.picked || self.new_tabs != self.before_new_tabs
+    }
+
     /// Fuera de la sección no hay tarjeta bajo el ratón.
     pub(super) fn left_section(&mut self) {
         self.hover = None;
@@ -295,7 +300,7 @@ impl App {
         ui.add_space(8.0);
         let can = lp.draft.is_some();
         ui.add_enabled_ui(can, |ui| {
-            ui.checkbox(&mut lp.new_tabs, RichText::new(t("settings.layout_new_tabs")).size(12.0));
+            self.kit().toggle(ui, &mut lp.new_tabs, t("settings.layout_new_tabs"), None);
         });
         ui.horizontal(|ui| {
             ui.add_space(24.0);
@@ -326,11 +331,8 @@ impl App {
         p.rect_stroke(preview, CornerRadius::same(10), stroke, egui::StrokeKind::Inside);
         let y = preview.bottom() + 6.0;
         let title = if selected { format!("✓ {name}") } else { name.to_string() };
-        // Las letras de fábrica de egui no traen negrita: el nombre se dibuja dos veces, corrido medio punto.
         let color = if selected { accent } else { text };
-        for dx in [0.0, 0.6] {
-            p.text(egui::pos2(rect.left() + 2.0 + dx, y), Align2::LEFT_TOP, &title, FontId::proportional(12.5), color);
-        }
+        p.text(egui::pos2(rect.left() + 2.0, y), Align2::LEFT_TOP, &title, ui_kit::bold_font(12.5), color);
         let desc = truncate(desc, (w / 5.6) as usize);
         p.text(egui::pos2(rect.left() + 2.0, y + 17.0), Align2::LEFT_TOP, desc, FontId::proportional(10.5), muted);
         if resp.hovered() {

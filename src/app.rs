@@ -29,6 +29,7 @@ use crate::sessions::{self, PaneProc, Snapshot, Target, Targets};
 use crate::state::{self, SavedNode, State};
 use crate::themes;
 use crate::tips::{TIPS, TipAction};
+use crate::ui_kit;
 use crate::updates::{self, Release};
 
 mod a11y_view;
@@ -41,20 +42,26 @@ mod distribution_view;
 mod flight_view;
 mod git_info_view;
 mod ide_view;
+mod image_preview_view;
 mod metrics_view;
 mod orchestrate_view;
+mod plugin_agent_view;
 mod plugins_view;
 mod project_view;
 mod quick_view;
 mod reader_view;
 mod review_view;
 mod secrets_view;
+mod settings_plugins;
 mod settings_view;
 mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
 mod stuck_view;
 mod translucency_view;
+mod ui_kit_view;
+mod unattended_view;
+mod vault_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -217,12 +224,13 @@ pub struct App {
     update: Option<Release>,
     /// Seguridad de pegado y secretos: lo retenido hasta confirmar y lo que se tapa en pantalla.
     guard: secrets_view::Guard,
+    /// Imágenes pegadas en los paneles y sus miniaturas (ver image_preview_view.rs).
+    images: image_preview_view::Images,
     palette: Palette,
     /// Idioma elegido en la app (se guarda en state.json).
     lang_override: Option<String>,
     /// Servidores de mcp.toml.
     mcp: Vec<crate::mcp::McpServer>,
-    secret_dialog: Option<SecretDialog>,
     confirm: Option<Confirm>,
     /// Canal local con los hooks de los agentes.
     bridge: Option<crate::bridge::Bridge>,
@@ -251,6 +259,8 @@ pub struct App {
     a11y: crate::a11y::Cache,
     /// Terminal rápida: atajo global, su panel y su ventana.
     quick: quick_view::Quick,
+    /// Modo despierto y activadores programados (vista Horario).
+    unattended: unattended_view::Unattended,
 }
 
 struct Approval {
@@ -269,14 +279,6 @@ pub struct BgSession {
     name: String,
     state: String,
     cwd: String,
-}
-
-#[derive(Default)]
-struct SecretDialog {
-    name: String,
-    value: String,
-    note: String,
-    error: Option<String>,
 }
 
 /// Confirmación de una acción delicada.
@@ -310,6 +312,9 @@ struct DevHooks {
     settings_opened: bool,
     settings_saved: bool,
     settings_hover: Option<crate::settings::Look>,
+    /// Acciones de «Claves» (NICTALOPE_DEMO_SETTINGS=keys:...): las que esperan y las de este cuadro.
+    settings_keys_later: Vec<vault_view::KeyDo>,
+    settings_keys: Vec<vault_view::KeyDo>,
 }
 
 const TERM_ID: &str = "nictalope-term";
@@ -401,10 +406,10 @@ impl App {
             update_rx: None,
             update: None,
             guard: Default::default(),
+            images: Default::default(),
             palette: Palette::default(),
             lang_override: saved.as_ref().and_then(|s| s.language.clone()),
             mcp: Vec::new(),
-            secret_dialog: None,
             confirm: None,
             bridge: None,
             bridge_rx: None,
@@ -423,6 +428,7 @@ impl App {
             stuck: Default::default(),
             a11y: Default::default(),
             quick: quick_view::Quick::new(&ctx),
+            unattended: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -441,6 +447,7 @@ impl App {
         }
         app.rebuild_pets();
         app.quick_apply_config();
+        app.unattended_apply_config();
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
         install_fonts(&ctx, &app.cfg);
         app.apply_visuals();
@@ -669,50 +676,32 @@ impl App {
         let mut next = false;
         let mut close = false;
         let mut run = None;
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .stroke(Stroke::new(1.0, lift(self.ui.surface, 0.04).gamma_multiply(fade)))
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("✦ {}", t(tip.title)))
-                                .size(12.0)
-                                .strong()
-                                .color(self.ui.accent.gamma_multiply(fade)),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
-                                .accessible_name(t("a11y.close_tip"))
-                                .clicked()
-                            {
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.label(RichText::new(t(tip.body)).size(11.0).color(self.ui.text.gamma_multiply(0.85 * fade)));
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if let Some(label) = tip.button
-                            && ui
-                                .add(egui::Button::new(RichText::new(t(label)).size(11.0)).fill(lift(self.ui.surface, 0.05)))
-                                .clicked()
-                        {
-                            run = Some(tip.action);
-                        }
-                        if ui
-                            .add(egui::Button::new(RichText::new(t("tip.next")).size(11.0).color(self.ui.muted)).frame(false))
-                            .clicked()
-                        {
-                            next = true;
+        let kit = self.kit();
+        self.kit().side_card(lift(self.ui.surface, 0.04).gamma_multiply(fade)).show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(ui_kit::bold(format!("✦ {}", t(tip.title)), 12.0).color(self.ui.accent.gamma_multiply(fade)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if kit.dismiss_button(ui, t("a11y.close_tip")) {
+                            close = true;
                         }
                     });
                 });
+                ui.label(RichText::new(t(tip.body)).size(11.0).color(self.ui.text.gamma_multiply(0.85 * fade)));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if let Some(label) = tip.button
+                        && ui.add(kit.small_button(t(label))).clicked()
+                    {
+                        run = Some(tip.action);
+                    }
+                    if ui.add(kit.link_button(t("tip.next"))).clicked() {
+                        next = true;
+                    }
+                });
             });
+        });
         if next {
             self.tip_idx = (self.tip_idx + 1) % TIPS.len();
             self.tip_since = Instant::now();
@@ -728,39 +717,29 @@ impl App {
     fn update_card(&mut self, ui: &mut egui::Ui) {
         let Some(r) = self.update.clone() else { return };
         let mut action = None;
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .stroke(Stroke::new(1.0, self.ui.done.gamma_multiply(0.6)))
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(tf("update.available", &[("v", &r.version)])).size(12.0).strong().color(self.ui.done));
-                    ui.label(RichText::new(tf("update.current", &[("v", updates::CURRENT)])).size(11.0).color(self.ui.muted));
-                    if !r.notes.is_empty() {
-                        ui.label(RichText::new(&r.notes).size(11.0).color(self.ui.text.gamma_multiply(0.85)));
+        let kit = self.kit();
+        self.kit().side_card(self.ui.done.gamma_multiply(0.6)).show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.label(ui_kit::bold(tf("update.available", &[("v", &r.version)]), 12.0).color(self.ui.done));
+                ui.label(RichText::new(tf("update.current", &[("v", updates::CURRENT)])).size(11.0).color(self.ui.muted));
+                if !r.notes.is_empty() {
+                    ui.label(RichText::new(&r.notes).size(11.0).color(self.ui.text.gamma_multiply(0.85)));
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(kit.small_button(t("update.how"))).clicked() {
+                        action = Some(0);
                     }
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add(egui::Button::new(RichText::new(t("update.how")).size(11.0)).fill(lift(self.ui.surface, 0.05)))
-                            .clicked()
-                        {
-                            action = Some(0);
-                        }
-                        if ui.add(egui::Button::new(RichText::new(t("update.notes")).size(11.0)).frame(false)).clicked() {
-                            action = Some(1);
-                        }
-                        if ui
-                            .add(egui::Button::new(RichText::new(t("update.skip")).size(11.0).color(self.ui.muted)).frame(false))
-                            .clicked()
-                        {
-                            action = Some(2);
-                        }
-                    });
+                    if ui.add(egui::Button::new(RichText::new(t("update.notes")).size(11.0)).frame(false)).clicked() {
+                        action = Some(1);
+                    }
+                    if ui.add(kit.link_button(t("update.skip"))).clicked() {
+                        action = Some(2);
+                    }
                 });
             });
+        });
         match action {
             Some(0) => {
                 let cmd = platform::update_command(env!("CARGO_MANIFEST_DIR"));
@@ -832,6 +811,9 @@ impl App {
             detail: String::new(),
             cat: "cat.action",
         });
+        for (a, key) in [(Action::Schedule, "act.schedule"), (Action::Awake, "act.awake")] {
+            items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        }
         items.push(Item {
             choice: Choice::Welcome,
             title: t("act.show_welcome").into(),
@@ -947,7 +929,8 @@ impl App {
                 self.save_state(true);
             }
             Choice::Lang(l) => self.set_language(l),
-            Choice::NewSecret => self.secret_dialog = Some(SecretDialog::default()),
+            // Las claves se guardan en Ajustes › Claves (el valor no queda en memoria ni en el borrador).
+            Choice::NewSecret => self.open_settings(settings_view::Section::Keys),
             Choice::Secret(name) => {
                 if alt {
                     self.confirm = Some(Confirm::DeleteSecret(name));
@@ -996,71 +979,7 @@ impl App {
     }
 
     fn modal_frame(&self, danger: bool) -> egui::Frame {
-        let stroke = if danger { Color32::from_rgb(255, 110, 110) } else { self.ui.accent.gamma_multiply(0.5) };
-        egui::Frame::new()
-            .fill(self.ui.bg)
-            .stroke(Stroke::new(1.0, stroke))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(18))
-    }
-
-    /// Diálogo para guardar un secreto en el llavero del sistema. El valor nunca se muestra.
-    fn secret_modal(&mut self, ui: &mut egui::Ui) {
-        let Some(mut d) = self.secret_dialog.take() else { return };
-        let mut done = None;
-        let frame = self.modal_frame(false);
-        let resp = egui::Modal::new(Id::unique("secret-dialog")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(440.0);
-            ui.label(RichText::new(format!("🔒 {}", t("secret.title"))).size(15.0).strong().color(self.ui.text));
-            ui.label(RichText::new(t("secret.body")).size(11.5).color(self.ui.muted));
-            ui.add_space(8.0);
-            ui.label(RichText::new(t("secret.name")).size(11.0).color(self.ui.muted));
-            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("bitbucket").desired_width(f32::INFINITY));
-            ui.label(RichText::new(t("secret.value")).size(11.0).color(self.ui.muted));
-            let v = ui.add(egui::TextEdit::singleline(&mut d.value).password(true).desired_width(f32::INFINITY));
-            ui.label(RichText::new(t("secret.note")).size(11.0).color(self.ui.muted));
-            ui.add(egui::TextEdit::singleline(&mut d.note).desired_width(f32::INFINITY));
-            ui.add_space(6.0);
-            ui.label(RichText::new(t("secret.warn")).size(10.5).color(self.ui.working));
-            if let Some(e) = &d.error {
-                ui.label(RichText::new(e).size(11.0).color(Color32::from_rgb(255, 120, 120)));
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let enter = v.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if enter
-                    || ui
-                        .add(egui::Button::new(RichText::new(t("secret.save")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
-                        .clicked()
-                {
-                    done = Some(true);
-                }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
-                    done = Some(false);
-                }
-            });
-        });
-        if resp.should_close() && done.is_none() {
-            done = Some(false);
-        }
-        match done {
-            Some(true) => {
-                let name = d.name.trim().to_lowercase();
-                match crate::secrets::save(&name, &d.value, d.note.trim()) {
-                    Ok(()) => {
-                        // El valor se limpia de la memoria de la UI apenas se guarda.
-                        d.value.clear();
-                        self.toast(tf("secret.saved", &[("name", &name)]));
-                    }
-                    Err(e) => {
-                        d.error = Some(tf("secret.error", &[("e", &e)]));
-                        self.secret_dialog = Some(d);
-                    }
-                }
-            }
-            Some(false) => {}
-            None => self.secret_dialog = Some(d),
-        }
+        self.kit().modal_frame(danger)
     }
 
     /// Confirmaciones: borrar un secreto o escribir en la config global de agy.
@@ -1097,22 +1016,12 @@ impl App {
                 }
             }
         };
-        let mut choice = None;
-        let frame = self.modal_frame(danger);
-        let resp = egui::Modal::new(Id::unique("confirm-dialog")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(420.0);
-            ui.label(RichText::new(&title).size(15.0).strong().color(self.ui.text));
-            ui.label(RichText::new(&body).size(11.5).color(self.ui.muted));
+        let kit = self.kit();
+        let resp = kit.modal(ui.ctx(), Id::unique("confirm-dialog"), danger, 420.0, &title, &body, |ui| {
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(ok).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked() {
-                    choice = Some(true);
-                }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
-                    choice = Some(false);
-                }
-            });
+            kit.modal_actions(ui, ok, danger)
         });
+        let mut choice = resp.inner;
         if resp.should_close() && choice.is_none() {
             choice = Some(false);
         }
@@ -1178,7 +1087,7 @@ impl App {
             .inner_margin(Margin::same(22));
         let resp = egui::Modal::new(Id::unique("welcome")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(440.0);
-            ui.label(RichText::new(t("welcome.title")).size(20.0).strong().color(self.ui.accent));
+            ui.label(ui_kit::bold(t("welcome.title"), 20.0).color(self.ui.accent));
             ui.label(RichText::new(t("welcome.subtitle")).size(12.5).color(self.ui.muted));
             ui.add_space(12.0);
             for (title, body) in [
@@ -1186,7 +1095,7 @@ impl App {
                 ("welcome.f2.title", "welcome.f2.body"),
                 ("welcome.f3.title", "welcome.f3.body"),
             ] {
-                ui.label(RichText::new(format!("✦ {}", t(title))).size(12.5).strong().color(self.ui.text));
+                ui.label(ui_kit::bold(format!("✦ {}", t(title)), 12.5).color(self.ui.text));
                 ui.label(RichText::new(t(body)).size(11.5).color(self.ui.muted));
                 ui.add_space(4.0);
             }
@@ -1316,6 +1225,8 @@ impl App {
         }
         let command = inj.as_ref().map(|i| i.command.as_str()).or(command);
         let mut extra_env = inj.as_ref().map(|i| i.env.clone()).unwrap_or_default();
+        // El entorno que declaran los plugins activos (`env` en plugin.toml).
+        extra_env.extend(crate::plugins::env_of(&self.plugins.list));
         // Canal de los hooks: cualquier agente del panel puede avisarle a nictalope. Cada panel lleva
         // su propio token: la app sabe qué panel habla por él (ver bridge.rs).
         if let Some(b) = &self.bridge {
@@ -1408,6 +1319,7 @@ impl App {
             b.tokens.revoke(id);
         }
         self.procs.remove(&id);
+        self.images_forget(id);
         self.orch_forget(id);
         self.attempts_forget(id);
         if let Some(ti) = self.tabs.iter().position(|t| leaves(&t.root).contains(&id)) {
@@ -1607,6 +1519,7 @@ impl App {
         self.apply_visuals();
         self.rebuild_pets();
         self.quick_apply_config();
+        self.unattended_apply_config();
     }
 
     fn apply_visuals(&self) {
@@ -1662,6 +1575,9 @@ impl App {
     fn handle_bridge(&mut self, ev: crate::bridge::BridgeEvent, window_focused: bool) {
         self.plugins.on_event(&ev.event, &ev.payload);
         let pay = &ev.payload;
+        if ev.event == "SessionStart" {
+            self.images_session(ev.pane, pay["session_id"].as_str(), pay["source"].as_str());
+        }
         let name = if self.panes.contains_key(&ev.pane) { self.display_name(ev.pane) } else { String::new() };
         let Some(p) = self.panes.get_mut(&ev.pane) else {
             if let Some(r) = ev.reply {
@@ -1855,64 +1771,51 @@ impl App {
         }
         let mut answer = None;
         let mut jump = None;
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .stroke(Stroke::new(1.0, self.ui.working.gamma_multiply(0.7)))
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+        self.kit().side_card(self.ui.working.gamma_multiply(0.7)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                ui_kit::bold(format!("⚠ {}", tf("approvals.title", &[("n", &self.approvals.len().to_string())])), 12.0)
+                    .color(self.ui.working),
+            );
+            for (i, a) in self.approvals.iter().enumerate() {
+                ui.add_space(6.0);
+                let who = self.panes.get(&a.pane).map(|_| self.display_name(a.pane)).unwrap_or_default();
+                if ui
+                    .add(
+                        egui::Label::new(RichText::new(truncate(&who, 34)).size(10.5).color(self.ui.muted)).sense(Sense::click()),
+                    )
+                    .clicked()
+                {
+                    jump = Some(a.pane);
+                }
                 ui.label(
-                    RichText::new(format!("⚠ {}", tf("approvals.title", &[("n", &self.approvals.len().to_string())])))
-                        .size(12.0)
-                        .strong()
-                        .color(self.ui.working),
+                    RichText::new(format!("{} · {}", a.tool, truncate(&a.summary, 70)))
+                        .monospace()
+                        .size(11.0)
+                        .color(self.ui.text),
                 );
-                for (i, a) in self.approvals.iter().enumerate() {
-                    ui.add_space(6.0);
-                    let who = self.panes.get(&a.pane).map(|_| self.display_name(a.pane)).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new(RichText::new(t("approvals.allow")).size(11.0)).fill(lift(self.ui.surface, 0.06)))
+                        .clicked()
+                    {
+                        answer = Some((i, "allow"));
+                    }
+                    if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
+                        answer = Some((i, "session"));
+                    }
                     if ui
                         .add(
-                            egui::Label::new(RichText::new(truncate(&who, 34)).size(10.5).color(self.ui.muted))
-                                .sense(Sense::click()),
+                            egui::Button::new(RichText::new(t("approvals.deny")).size(11.0).color(self.kit().danger))
+                                .frame(false),
                         )
                         .clicked()
                     {
-                        jump = Some(a.pane);
+                        answer = Some((i, "deny"));
                     }
-                    ui.label(
-                        RichText::new(format!("{} · {}", a.tool, truncate(&a.summary, 70)))
-                            .monospace()
-                            .size(11.0)
-                            .color(self.ui.text),
-                    );
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(t("approvals.allow")).size(11.0))
-                                    .fill(lift(self.ui.surface, 0.06)),
-                            )
-                            .clicked()
-                        {
-                            answer = Some((i, "allow"));
-                        }
-                        if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
-                            answer = Some((i, "session"));
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(t("approvals.deny")).size(11.0).color(Color32::from_rgb(255, 120, 120)),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            answer = Some((i, "deny"));
-                        }
-                    });
-                }
-            });
+                });
+            }
+        });
         ui.add_space(8.0);
         if let Some((i, d)) = answer {
             self.answer_approval(i, d);
@@ -1934,7 +1837,7 @@ impl App {
             ui.horizontal(|ui| {
                 let color = match s.state.as_str() {
                     "working" => self.ui.working,
-                    "blocked" => Color32::from_rgb(255, 160, 90),
+                    "blocked" => self.kit().warn,
                     "done" => self.ui.done,
                     _ => self.ui.muted,
                 };
@@ -2167,6 +2070,8 @@ impl App {
             Action::NextPrompt => self.jump_prompt(false),
             Action::CopyLastOutput => self.copy_last_output(),
             Action::QuickTerminal => self.quick_toggle(),
+            Action::Schedule => self.toggle_schedule(),
+            Action::Awake => self.awake_cycle(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -2532,7 +2437,7 @@ impl App {
                             new_here = Some(d);
                         }
                     });
-                    ui.add_space(2.0);
+                    ui.add_space(ui_kit::SPACE_XS);
                     for e in items {
                         let selected = Some(e.id) == focused;
                         let ctx_warn = self.context_warn(e.id);
@@ -2627,14 +2532,10 @@ impl App {
                                 *pcolor,
                             );
                         }
-                        let name = truncate(&e.name, ((rect.width() - 70.0) / 6.8) as usize);
-                        painter.text(
-                            rect.left_top() + vec2(24.0, 6.0),
-                            egui::Align2::LEFT_TOP,
-                            name,
-                            FontId::proportional(12.5),
-                            self.ui.text,
-                        );
+                        // El nombre en negrita, recortado midiendo (deja lugar para la edad, a la derecha).
+                        let name_font = ui_kit::bold_font(12.5);
+                        let name = ui_kit::fit(ui.ctx(), &e.name, &name_font, rect.width() - 70.0);
+                        painter.text(rect.left_top() + vec2(24.0, 6.0), egui::Align2::LEFT_TOP, name, name_font, self.ui.text);
                         // El subtítulo se corta antes de la etiqueta del perfil para no encimarse.
                         let reserve = if e.profile.is_some() { 78.0 } else { 16.0 };
                         let sub = truncate(&e.sub, ((rect.width() - 24.0 - reserve) / 5.6).max(8.0) as usize);
@@ -2652,7 +2553,7 @@ impl App {
                                 egui::Align2::LEFT_TOP,
                                 label,
                                 FontId::proportional(10.5),
-                                stuck_view::STUCK_AMBER,
+                                ui_kit::STUCK_AMBER,
                             );
                         }
                         painter.text(
@@ -2895,12 +2796,13 @@ impl App {
         let Some(p) = self.panes.get(&id) else { return };
         let proc = self.procs.get(&id);
         ui.horizontal_centered(|ui| {
-            let muted = self.ui.muted;
-            let small = |t: String| RichText::new(t).size(11.0).color(muted);
+            let kit = self.kit();
+            let muted = kit.muted;
+            let small = |t: String| RichText::new(t).size(ui_kit::TEXT_SMALL).color(muted);
             if let (Some(agent), Some(c)) = (proc.and_then(|x| x.agent), proc.and_then(|x| x.cauce.as_ref()))
                 && let Some(task) = c.task_for(agent)
             {
-                ui.label(RichText::new(format!("◆ {task}")).size(11.0).color(self.ui.accent));
+                kit.chip(ui, &format!("◆ {task}"), kit.accent);
             }
             if !p.mcp_servers.is_empty() {
                 ui.label(
@@ -2912,7 +2814,7 @@ impl App {
                 let prof = profiles::by_name(&self.cfg, name);
                 let color = prof.and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.accent);
                 let gh = prof.and_then(|x| x.github_user.as_deref()).map(|u| format!(" · gh {u}")).unwrap_or_default();
-                ui.label(RichText::new(format!("● {name}{gh}")).size(11.0).color(color));
+                kit.chip(ui, &format!("{name}{gh}"), color);
             }
             if let Some(cwd) = proc.and_then(|x| x.cwd.as_ref()) {
                 ui.label(small(short_path(cwd)));
@@ -2922,9 +2824,10 @@ impl App {
             }
             self.plugin_segments(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.awake_indicator(ui);
                 ui.label(small(format!("{}×{}", p.cols, p.rows)));
                 if let Some(q) = p.hook.as_ref().map(|h| &h.quota) {
-                    let warn = Color32::from_rgb(255, 170, 90);
+                    let warn = kit.warn;
                     for (key, value) in [("quota.seven", q.seven_day), ("quota.five", q.five_hour)] {
                         if let Some((pct, reset)) = value {
                             let color = if pct >= 80.0 { warn } else { muted };
@@ -2950,7 +2853,7 @@ impl App {
                     }
                 }
                 if let Some(e) = &self.error {
-                    ui.label(RichText::new(e).size(11.0).color(Color32::from_rgb(224, 108, 117)));
+                    kit.error(ui, e);
                 }
             });
         });
@@ -2995,6 +2898,7 @@ impl App {
         {
             p.paste(&finder::quote_dropped(&dropped));
             focus_to = Some(id);
+            self.images_dropped(id, &dropped);
         }
         let link_mod = ui.input(|i| if IS_MAC { i.modifiers.mac_cmd } else { i.modifiers.ctrl });
         let mut open_link: Option<(PaneId, Found)> = None;
@@ -3220,6 +3124,8 @@ impl App {
                 painter.rect_filled(*rect, 0.0, Color32::from_black_alpha((50.0 * dim) as u8));
             }
         }
+
+        self.paint_pasted_images(ui, &a11y_panes);
 
         // Divisores arrastrables.
         let mut drag = None;
@@ -3512,6 +3418,9 @@ impl App {
                     if let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id)) {
                         p.paste(&finder::quote_dropped(&paths));
                     }
+                    if let Some(id) = self.focused_id() {
+                        self.images_dropped(id, &paths);
+                    }
                 }
                 // "review" o "review:archivo:línea:texto|…": abre la revisión del panel enfocado con esos
                 // comentarios; NICTALOPE_DEMO_REVIEW_DRAFT="índice:texto" deja uno a medio escribir.
@@ -3560,6 +3469,7 @@ impl App {
                 }
                 Some("reader") => self.run_action(Action::Reader),
                 Some("flight") => self.run_action(Action::Flight),
+                Some("schedule") => self.run_action(Action::Schedule),
                 // "menu:col:fila": abre el menú del clic derecho en esa celda del panel enfocado.
                 Some(a) if a.starts_with("menu:") => self.demo_term_menu(&a["menu:".len()..]),
                 // "cauce:claim|release|worktree|done:tarea:runner": abre la confirmación de esa acción de
@@ -3734,13 +3644,15 @@ impl App {
                         ui.label(RichText::new(count).size(11.0).color(muted)).on_hover_text(t("search.help"));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let small = |s: &str| egui::Button::new(RichText::new(s).size(12.0).color(muted)).frame(false);
-                            if ui.add(small("✕")).clicked() {
+                            if self.kit().dismiss_button(ui, t("a11y.close")) {
                                 close = true;
                             }
-                            if ui.add(small("↓")).on_hover_text(t("search.newer")).clicked() {
+                            let newer = t("search.newer");
+                            if ui.add(small("↓")).on_hover_text(newer).accessible_name(newer).clicked() {
                                 step = Some(false);
                             }
-                            if ui.add(small("↑")).on_hover_text(t("search.older")).clicked() {
+                            let older = t("search.older");
+                            if ui.add(small("↑")).on_hover_text(older).accessible_name(older).clicked() {
                                 step = Some(true);
                             }
                         });
@@ -3921,6 +3833,17 @@ impl App {
             }
             return;
         }
+        // En la vista Horario no se escribe en el terminal; Esc la cierra.
+        if self.schedule_open() {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open {
+                self.close_schedule();
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // Con la barra de búsqueda abierta, el teclado es de ella.
         if self.palette.open {
             for a in actions {
@@ -3944,6 +3867,8 @@ impl App {
             };
             let mut paste_later = None;
             let mut copy_later = None;
+            let mut image_later = None;
+            let agent_here = self.procs.get(&id).and_then(|x| x.agent).is_some();
             if let Some(p) = self.panes.get_mut(&id) {
                 let mode = p.mode();
                 let mut suppress_text = false;
@@ -3973,6 +3898,10 @@ impl App {
                             suppress_text = false;
                             if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
                                 p.write(bytes);
+                                // ⌃V: el agente lee la imagen del portapapeles; nictalope guarda su copia.
+                                if key == Key::V && modifiers.ctrl && !modifiers.shift && !modifiers.alt {
+                                    image_later = Some(image_preview_view::ImageSource::Clipboard);
+                                }
                                 // Con el protocolo kitty en «todas las teclas», la letra ya fue como escape.
                                 let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
                                 suppress_text = (modifiers.alt && opt_alt) || modifiers.ctrl || all_keys;
@@ -3984,6 +3913,13 @@ impl App {
                             }
                         }
                         egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
+                        // Solo una imagen en el portapapeles (⌘V; Ctrl+V fuera de macOS): al agente se le manda ⌃V.
+                        egui::Event::PasteImage(img) => {
+                            if agent_here || p.hook.is_some() {
+                                p.write(ctrl_letter(mode, b'v'));
+                            }
+                            image_later = Some(image_preview_view::ImageSource::Pasted(img));
+                        }
                         egui::Event::Paste(t) => {
                             let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
                             match held(&t, shell) {
@@ -4018,6 +3954,9 @@ impl App {
             }
             if let Some((t, lines)) = paste_later {
                 self.paste_guarded(id, t, lines);
+            }
+            if let Some(src) = image_later {
+                self.image_pasted(id, src);
             }
             if let Some(s) = copy_later {
                 let _ = self.copy_guarded(s);
@@ -4080,6 +4019,7 @@ impl eframe::App for App {
         self.shell_marks_tick(window_focused);
         self.stuck_tick(window_focused);
         self.flight_tick();
+        self.unattended_tick();
 
         self.measure_cell();
         self.sync_targets();
@@ -4125,6 +4065,8 @@ impl eframe::App for App {
                 self.metrics_ui(ui)
             } else if self.flight.is_some() {
                 self.flight_ui(ui)
+            } else if self.schedule_open() {
+                self.schedule_ui(ui)
             } else {
                 self.terminals(ui)
             }
@@ -4137,7 +4079,6 @@ impl eframe::App for App {
         self.settings_ui(&ctx);
         self.welcome(ui);
         self.paste_confirm(ui);
-        self.secret_modal(ui);
         self.confirm_modal(ui);
         self.plugins_frame(ui);
         self.broadcast_ui(ui);
@@ -4158,6 +4099,7 @@ impl eframe::App for App {
         self.stop_recordings();
         self.save_state(true);
         self.ide.shutdown();
+        self.unattended_shutdown();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -4247,6 +4189,8 @@ fn install_fonts(ctx: &egui::Context, cfg: &Config) {
             }
         }
     }
+    // Negrita de verdad para los títulos (va después de los respaldos, para heredarlos).
+    ui_kit::install_bold(&mut defs);
     ctx.set_fonts(defs);
 }
 

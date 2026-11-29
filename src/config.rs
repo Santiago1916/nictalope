@@ -46,6 +46,12 @@ pub struct Config {
     pub quick_terminal: crate::quick::QuickConfig,
     /// Distribución con que nacen las pestañas nuevas (`[layout] default`). Ver distribution.rs.
     pub layout: crate::distribution::LayoutConfig,
+    /// Modo despierto: que el equipo no se duerma con agentes en automático. Ver awake.rs.
+    pub awake: crate::awake::AwakeConfig,
+    /// Activadores programados (`[[schedule]]`): un mensaje a un agente a una hora. Ver schedule.rs.
+    pub schedule: Vec<crate::schedule::Entry>,
+    /// Jornada y márgenes de la vista Horario (`[schedule_view]`).
+    pub schedule_view: crate::schedule::ViewConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -210,7 +216,7 @@ impl Default for SecurityConfig {
 #[serde(default)]
 pub struct PetConfig {
     pub enabled: bool,
-    /// buho, gato, zorro, fantasma, robot, o el nombre de una de `[[pet.custom]]`.
+    /// Una de `pet::BUILTIN` (buho, gato, perro, dragon…) o el nombre de una de `[[pet.custom]]`.
     pub kinds: Vec<String>,
     /// "sidebar" (no tapa el texto) o "terminal" (pasea por abajo del terminal).
     pub place: String,
@@ -310,6 +316,8 @@ pub struct TerminalConfig {
     pub editor: Option<String>,
     /// Protocolo de teclado kitty para los programas que lo piden (⇧⏎, Esc y Ctrl+letra sin ambigüedad).
     pub kitty_keyboard: bool,
+    /// Miniatura de las imágenes pegadas junto a su marcador (`[Image #1]`). Ver pasted_images.rs.
+    pub image_previews: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -342,6 +350,9 @@ impl Default for Config {
             secrets: crate::secrets_guard::GuardConfig::default(),
             quick_terminal: crate::quick::QuickConfig::default(),
             layout: crate::distribution::LayoutConfig::default(),
+            awake: crate::awake::AwakeConfig::default(),
+            schedule: Vec::new(),
+            schedule_view: crate::schedule::ViewConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -429,6 +440,7 @@ impl Default for TerminalConfig {
             restore_sessions: true,
             editor: None,
             kitty_keyboard: true,
+            image_previews: true,
         }
     }
 }
@@ -614,7 +626,7 @@ accessibility = "auto"          # lectores de pantalla: auto (cuando uno lo pide
 
 [pet]
 enabled = true
-kinds = ["buho"]                # buho, gato, zorro, fantasma, robot (puedes poner varias)
+kinds = ["buho"]                # buho, gato, zorro, fantasma, robot, perro, pinguino, rana, pulpo, capibara, ajolote, mapache, dragon (puedes poner varias)
 place = "sidebar"               # sidebar | terminal
 scale = 3.0
 fps = 12
@@ -716,6 +728,7 @@ idle_after_ms = 1500            # sin salida durante esto => la sesión pasa a "
 close_on_exit = true
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
 kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
+image_previews = true           # miniatura de las imágenes pegadas junto a su [Image #1]; pasar el ratón la agranda
 # editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
 
 # Grabar un panel (⌘⇧O): asciicast v2, se reproduce con `asciinema play archivo.cast`.
@@ -763,6 +776,39 @@ autohide = true                 # se esconde sola al pasar a otra ventana
 # shells que hagan falta en la misma carpeta. Vacío = un panel. Se elige en ⚙ Ajustes → Distribución.
 [layout]
 default = ""
+
+# Modo despierto: que el equipo no entre en reposo mientras los agentes trabajan solos. El ☕ de la
+# barra de estado lo cambia rápido (apagado → siempre → auto) y la vista Horario lo muestra.
+# Ojo: con la tapa cerrada un portátil macOS duerme igual, salvo con corriente y monitor externo.
+# Despertar el equipo dormido a una hora se puede con `sudo pmset repeat wakeorpoweron MTWRF 03:55:00`
+# (macOS, pide sudo): nictalope no lo hace por ti.
+[awake]
+mode = "off"                    # off | on (siempre) | auto (mientras un agente trabaja o hay un activador cerca)
+display = false                 # true = también la pantalla encendida
+auto_hours = 8                  # en auto: un activador dentro de estas horas mantiene el equipo despierto
+
+# Activadores programados: a una hora, un mensaje corto a un agente. Sirve para alinear las
+# ventanas de uso de 5 h del modelo con tu jornada: un «hola» a las 4:00 abre la ventana 4–9 y
+# otro a las 9:00 la de 9–14, así llegas al trabajo con una ventana nueva que dura hasta las 14.
+# Si la app estaba cerrada o el equipo dormido y ya pasó la hora por más de grace_mins, no se
+# dispara tarde: queda «saltado». Registro: schedule-log.jsonl en la carpeta de datos.
+# Vista Horario en la barra de búsqueda; en la terminal: `nictalope schedule list | run <nombre>`.
+# [[schedule]]
+# name = "abrir ventana temprano"
+# at = "04:00"                  # hora local
+# days = "lun-vie"              # o "todos", "sáb,dom", "laborables", "mon-fri"…
+# agent = "claude"              # claude | codex | gemini | opencode
+# profile = ""                  # perfil de cuenta ([[profiles]]); vacío = el de la carpeta o el por defecto
+# message = "hola"              # lo más corto posible
+# mode = "oneshot"              # oneshot: proceso aparte sin panel (claude -p "hola" --model haiku, sin herramientas) | pane: a un panel de esa carpeta
+# cwd = "~"
+# model = ""                    # oneshot: vacío = el más barato (haiku en Claude)
+# command = ""                  # oneshot: comando propio en vez del del agente ({message} = el mensaje)
+[schedule_view]
+workday = "09:00-18:00"         # tu jornada: la vista dibuja encima las ventanas de 5 h
+window_hours = 5                # largo de la ventana de uso del modelo
+grace_mins = 10                 # pasada la hora por más que esto (app cerrada, equipo dormido) = saltado
+timeout_secs = 180              # corta un oneshot que tarde más que esto
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
@@ -815,6 +861,8 @@ default = ""
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
 # quick_terminal = ""            # sin atajo de fábrica dentro de la app (el global va en [quick_terminal])
 # settings = "cmd+alt+,"         # panel de Ajustes: diseños, colores, mascota y transparencia
+# schedule = ""                  # sin atajo de fábrica: vista Horario (activadores y modo despierto)
+# awake = ""                     # sin atajo de fábrica: cambiar el modo despierto (apagado → siempre → auto)
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
@@ -899,5 +947,7 @@ mod tests {
         assert_eq!(cfg.quick_terminal, d.quick_terminal);
         assert_eq!(cfg.layout, d.layout);
         assert_eq!(cfg.sidebar.side, d.sidebar.side);
+        assert_eq!(cfg.awake, d.awake);
+        assert_eq!(cfg.schedule_view, d.schedule_view);
     }
 }

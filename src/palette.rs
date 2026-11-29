@@ -11,6 +11,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Id, Key, Margin, Modifiers, Ri
 use crate::i18n::{Lang, t};
 use crate::keys::Action;
 use crate::layout::PaneId;
+use crate::ui_kit::{self, POPUP_RADIUS, TEXT_SMALL, TEXT_TINY};
 
 #[derive(Clone, Debug)]
 pub enum Choice {
@@ -190,7 +191,7 @@ impl Palette {
                 egui::Frame::new()
                     .fill(c.surface.gamma_multiply(fade))
                     .stroke(Stroke::new(1.0, c.muted.gamma_multiply(0.35 * fade)))
-                    .corner_radius(CornerRadius::same(14))
+                    .corner_radius(CornerRadius::same(POPUP_RADIUS))
                     .inner_margin(Margin::same(12))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 10],
@@ -237,21 +238,25 @@ impl Palette {
                             if resp.clicked() {
                                 clicked = Some(i);
                             }
+                            let cat = t(it.cat);
+                            // Las filas se dibujan a mano: el lector de pantalla necesita su nombre.
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{cat}: {}", it.title))
+                            });
                             let p = ui.painter();
                             if selected {
-                                p.rect_filled(rect, CornerRadius::same(8), c.bg.gamma_multiply(0.9));
+                                p.rect_filled(rect, CornerRadius::same(ui_kit::CARD_MIN_RADIUS), c.bg.gamma_multiply(0.9));
                                 p.rect_filled(
                                     egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(2.0, 18.0)),
                                     1.0,
                                     c.accent,
                                 );
                             }
-                            let cat = t(it.cat);
                             p.text(
                                 rect.left_center() + vec2(12.0, 0.0),
                                 Align2::LEFT_CENTER,
                                 cat,
-                                FontId::proportional(10.5),
+                                FontId::proportional(TEXT_TINY),
                                 c.muted,
                             );
                             p.text(
@@ -265,7 +270,7 @@ impl Palette {
                                 rect.right_center() - vec2(10.0, 0.0),
                                 Align2::RIGHT_CENTER,
                                 truncate(&it.detail, 34),
-                                FontId::proportional(11.0),
+                                FontId::proportional(TEXT_SMALL),
                                 c.muted,
                             );
                         }
@@ -275,7 +280,7 @@ impl Palette {
                         } else {
                             t("palette.keys")
                         };
-                        ui.label(RichText::new(footer).size(10.5).color(c.muted));
+                        ui.label(RichText::new(footer).size(TEXT_TINY).color(c.muted));
                         if let Some(i) = clicked {
                             picked = Some((i, ui.input(|i| i.modifiers.command)));
                         }

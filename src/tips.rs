@@ -64,6 +64,7 @@ pub const TIPS: &[Tip] = &[
     tip!("layouts"),
     tip!("quick_terminal", TipAction::OpenConfig),
     tip!("settings", TipAction::Settings),
+    tip!("schedule", TipAction::OpenConfig),
 ];
 
 #[cfg(test)]

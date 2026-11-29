@@ -43,6 +43,8 @@ pub enum Action {
     Flight,
     QuickTerminal,
     Settings,
+    Schedule,
+    Awake,
     GotoTab(usize),
 }
 
@@ -86,6 +88,8 @@ impl Action {
             "flight" => Self::Flight,
             "quick_terminal" => Self::QuickTerminal,
             "settings" => Self::Settings,
+            "schedule" => Self::Schedule,
+            "awake" => Self::Awake,
             _ => return None,
         })
     }

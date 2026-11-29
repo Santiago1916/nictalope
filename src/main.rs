@@ -9,6 +9,7 @@ mod agy_osc;
 mod api;
 mod app;
 mod attempts;
+mod awake;
 mod bridge;
 mod cauce;
 // Solo para activar sus fuentes de emoji (ver Cargo.toml).
@@ -31,8 +32,10 @@ mod metrics;
 mod orchestrate;
 mod palette;
 mod pane;
+mod pasted_images;
 mod pet;
 mod platform;
+mod plugin_files;
 mod plugins;
 mod profiles;
 mod project;
@@ -40,6 +43,7 @@ mod quick;
 mod reader;
 mod record;
 mod review;
+mod schedule;
 mod secrets;
 mod secrets_guard;
 mod sessions;
@@ -52,8 +56,10 @@ mod stuck;
 mod themes;
 mod tips;
 mod translucency;
+mod ui_kit;
 mod underline;
 mod updates;
+mod vault;
 mod workflows;
 
 fn main() -> eframe::Result {
@@ -90,6 +96,10 @@ fn main() -> eframe::Result {
     // `nictalope plugin list | add <ruta|url> [--yes] | approve <nombre> | revoke <nombre> | remove <nombre>`.
     if args.get(1).map(String::as_str) == Some("plugin") {
         std::process::exit(plugins::cli(&args[2..]));
+    }
+    // `nictalope schedule list | run <nombre>`: los activadores programados (ver schedule.rs).
+    if args.get(1).map(String::as_str) == Some("schedule") {
+        std::process::exit(schedule::cli(&args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("--version") {
         println!("nictalope {}", env!("CARGO_PKG_VERSION"));

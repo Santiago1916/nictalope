@@ -167,44 +167,45 @@ impl App {
         let tl = flight::build(&f.parsed, &f.past, live, now);
         let sum = flight::summary(&tl);
         let name = self.display_name(f.pane);
-        let (text, muted, bg) = (self.ui.text, self.ui.muted, self.ui.bg);
-        let mut close = false;
+        let muted = self.ui.muted;
         let mut open_turn = None;
 
-        egui::Panel::top("flight-head")
-            .exact_size(40.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(tf("flight.title", &[("agent", &name)])).size(14.0).strong().color(text));
-                    ui.add_space(8.0);
+        let kit = self.kit();
+        let close = kit
+            .header(
+                ui,
+                "flight-head",
+                &tf("flight.title", &[("agent", &name)]),
+                t("flight.close"),
+                |ui| {
+                    ui.add_space(ui_kit::SPACE_M);
                     let source = match (f.transcript.is_some() && f.parsed.first.is_some(), live.is_some()) {
                         (true, true) => t("flight.source_both"),
                         (true, false) => t("flight.source_transcript"),
                         _ => t("flight.source_live"),
                     };
-                    ui.label(RichText::new(source).size(11.0).color(muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(RichText::new("✕").size(13.0)).on_hover_text(t("flight.close")).clicked() {
-                            close = true;
-                        }
-                        if ui
-                            .add_enabled(f.window.is_some(), egui::Button::new(RichText::new(t("flight.fit")).size(12.0)))
-                            .clicked()
-                        {
-                            f.window = None;
-                        }
-                    });
-                });
-            });
+                    ui.label(RichText::new(source).size(ui_kit::TEXT_SMALL).color(muted));
+                },
+                |ui| {
+                    if ui
+                        .add_enabled(
+                            f.window.is_some(),
+                            egui::Button::new(RichText::new(t("flight.fit")).size(ui_kit::TEXT_BODY)),
+                        )
+                        .clicked()
+                    {
+                        f.window = None;
+                    }
+                },
+            )
+            .close;
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg).inner_margin(Margin::same(16))).show(
             ui,
             |ui| {
                 egui::ScrollArea::vertical().id_salt("flight-body").auto_shrink([false, false]).show(ui, |ui| {
                     self.flight_cards(ui, &sum);
-                    ui.add_space(14.0);
+                    ui.add_space(ui_kit::SPACE_L);
                     open_turn = self.flight_canvas(ui, &mut f, &tl);
                     // NICTALOPE_DEMO_FLIGHT_OPEN=<n>: abre el prompt n en el lector, como el clic (una vez).
                     static DEMO_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -216,7 +217,7 @@ impl App {
                     {
                         open_turn = Some((pr.text.clone(), pr.nth));
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(ui_kit::SPACE_M);
                     self.flight_legend(ui);
                 });
             },
@@ -244,25 +245,11 @@ impl App {
 
     /// Resumen arriba: duración, % de cada estado, herramientas y tokens.
     fn flight_cards(&self, ui: &mut egui::Ui, s: &flight::Summary) {
-        let c = &self.ui;
-        let radius = CornerRadius::same(self.cfg.ui.corner_radius.max(8));
         // Seis tarjetas que se reparten el ancho (y bajan de fila si no caben).
         let width = ((ui.available_width() - 50.0) / 6.0 - 24.0).clamp(110.0, 170.0);
+        let kit = self.kit();
         let card = |ui: &mut egui::Ui, dot: Option<Color32>, title: &str, big: String, sub: String| {
-            egui::Frame::new().fill(c.surface).corner_radius(radius).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    ui.horizontal(|ui| {
-                        if let Some(color) = dot {
-                            let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 4.0, color);
-                        }
-                        ui.label(RichText::new(title).size(11.0).color(c.muted));
-                    });
-                    ui.label(RichText::new(big).size(20.0).strong().color(c.text));
-                    ui.label(RichText::new(sub).size(10.5).color(c.muted));
-                });
-            });
+            kit.stat_card(ui, width, dot, title, &big, &sub);
         };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
@@ -555,7 +542,7 @@ impl App {
             match h {
                 Hover::Span(i) => {
                     let s = &tl.spans[*i];
-                    ui.label(RichText::new(Self::phase_name(s.phase)).strong().color(self.phase_color(s.phase)));
+                    ui.label(ui_kit::bold(Self::phase_name(s.phase), ui_kit::TEXT_LEAD).color(self.phase_color(s.phase)));
                     let range = format!("{} – {}", Self::clock(s.start, true), Self::clock(s.end, true));
                     ui.label(RichText::new(format!("{range} · {}", flight::fmt_dur(s.end - s.start))).size(11.0).color(c.muted));
                 }
@@ -576,7 +563,7 @@ impl App {
                 Hover::Tool(i) => {
                     let tool = &tl.tools[*i];
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&tool.name).strong().color(self.tool_color(&tool.name)));
+                        ui.label(ui_kit::bold(&tool.name, ui_kit::TEXT_LEAD).color(self.tool_color(&tool.name)));
                         let when = Self::clock(tool.at, true);
                         let dur = tool.end.map(|e| format!(" · {}", flight::fmt_dur(e - tool.at))).unwrap_or_default();
                         ui.label(RichText::new(format!("{when}{dur}")).size(11.0).color(c.muted));
@@ -594,7 +581,9 @@ impl App {
                     let tk = &turn.tokens;
                     let range = format!("{} – {}", Self::clock(turn.start, secs), Self::clock(turn.end, secs));
                     ui.label(RichText::new(tf("flight.turn", &[("t", &range)])).size(11.0).color(c.accent));
-                    ui.label(RichText::new(tf("flight.tok_total", &[("n", &fmt_tokens(tk.total()))])).strong().color(c.text));
+                    ui.label(
+                        ui_kit::bold(tf("flight.tok_total", &[("n", &fmt_tokens(tk.total()))]), ui_kit::TEXT_LEAD).color(c.text),
+                    );
                     let detail = tf(
                         "flight.tok_detail",
                         &[
@@ -631,7 +620,7 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                 ui.painter().rect_filled(r, CornerRadius::same(2), color);
                 ui.label(RichText::new(s).size(11.0).color(c.muted));
-                ui.add_space(8.0);
+                ui.add_space(ui_kit::SPACE_M);
             };
             for phase in [Phase::Working, Phase::Waiting, Phase::Idle] {
                 item(ui, self.phase_color(phase), Self::phase_name(phase));

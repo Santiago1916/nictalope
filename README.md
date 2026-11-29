@@ -56,12 +56,15 @@ Acciones, sesiones, archivos, temas, mascotas, idiomas, secretos y servidores MC
 - **⌘ + clic** sobre un link lo abre en el navegador, y sobre `archivo:línea` abre tu editor justo en esa línea (VS Code, Cursor, Zed o el que pongas en `[terminal] editor`).
 - **⌘E** pone una etiqueta sobre cada link, ruta, hash o IP en pantalla. Escribes la letra y se copia; en mayúscula, se pega en el prompt.
 - **Arrastra archivos o imágenes** sobre un panel y su ruta queda en el prompt, lista para pasársela a Claude.
+- **Ves lo que pegaste:** al pegar una imagen (⌃V o ⌘V) o soltarla sobre el panel, su miniatura aparece encima del `[Image #1]` del prompt; al pasar el ratón se agranda y con un clic se abre (`[terminal] image_previews`).
 
 En Linux y Windows, ⌘ es Ctrl+Shift (⌘F = Ctrl+Shift+F) y el clic de los links va con Ctrl.
 
 ![Búsqueda en el historial con las coincidencias resaltadas](docs/img/search.png)
 
 ![Selección rápida: una etiqueta sobre cada ruta, link, hash e IP](docs/img/hints.png)
+
+![Miniaturas de dos imágenes pegadas sobre sus marcadores [Image #1] y [Image #2], con la primera agrandada](docs/img/image-previews.png)
 
 ### Salta entre comandos y copia su salida
 nictalope reconoce las marcas de prompt del shell (OSC 133), y en zsh y bash las agrega solo, sin tocar tu `~/.zshrc`.
@@ -215,6 +218,8 @@ nictalope plugin list
 
 El de Playwright trae los tests con UI, `codegen`, el último reporte y el MCP de Playwright para que Claude maneje el navegador. El formato está en [docs/PLUGINS.md](docs/PLUGINS.md).
 
+El de [Archify](https://github.com/tt-a1i/archify) (`nictalope plugin add archify`) instala el skill solo en tu proyecto y le pide al agente del panel un diagrama interactivo del repo, de la rama o de una pregunta; cuando el HTML está listo, un aviso lo abre en el navegador.
+
 ![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
 
 ### Terminal rápida con un atajo global
@@ -225,13 +230,24 @@ Viene apagada porque el atajo le gana a las demás apps (⌃\` es también el de
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
 ### Ajustes con vista previa
-El botón **⚙ Ajustes** del pie del sidebar (o ⌘⌥,) abre un panel con seis secciones. En **Diseño** eliges entre 8 diseños (Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico, Pastel): cada tarjeta es una mini terminal con sus colores, su letra y su mascota, y al pasar el ratón la ventana entera se pone así. **Colores** y **Mascota** son el tema y las mascotas de siempre. En **Ventana** está la transparencia en % (de 0 a 70), el desenfoque de macOS, la letra y las esquinas. **Privacidad** reúne la terminal rápida (con su atajo), lo que la API les permite a los agentes y la guardia de secretos, cada opción con una línea que explica qué hace. «Guardar» escribe solo lo que cambió en `config.toml`, sin borrar tus comentarios; Esc deja todo como estaba.
+El botón **⚙ Ajustes** del pie del sidebar (o ⌘⌥,) abre un panel con nueve secciones. En **Diseño** eliges entre 8 diseños (Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico, Pastel): cada tarjeta es una mini terminal con sus colores, su letra y su mascota, y al pasar el ratón la ventana entera se pone así. **Colores** y **Mascota** son el tema y las mascotas de siempre. En **Ventana** está la transparencia en % (de 0 a 70), el desenfoque de macOS, la letra y las esquinas. **Privacidad** reúne la terminal rápida (con su atajo), lo que la API les permite a los agentes y la guardia de secretos, cada opción con una línea que explica qué hace. **Claves** es la bóveda de secretos: la lista de tus claves (solo el nombre, nunca el valor), dónde la usa cada una y las referencias `secret:x` que apuntan a una que no existe; ahí agregas una (el valor se escribe oculto y va directo al llavero), reemplazas su valor, la borras o copias su referencia `secret:nombre`, y eso se aplica al momento. **Horario** fija el modo despierto (apagado, siempre o auto, y si también la pantalla) y tu jornada, muestra los activadores con su próxima ejecución y abre la vista Horario completa. «Guardar» escribe solo lo que cambió en `config.toml`, sin borrar tus comentarios; Esc deja todo como estaba.
+
+**Plugins** lista los instalados y los que vienen con la app (Playwright, Archify) con su estado, y los instala, aprueba (viendo qué van a poder hacer), activa, desactiva o quita al momento, con sus acciones a un clic.
 
 ![Panel de ajustes con la galería de diseños](docs/img/settings.png)
+
+![Sección Claves del panel de ajustes con claves de prueba, dónde se usan y una que falta](docs/img/settings-vault.png)
 
 En **Distribución** eliges cómo se acomoda la ventana: Clásico, Enfoque (sin sidebar), Compacto (sidebar angosto), Sidebar a la derecha, Destacado (uno grande y los demás apilados), Columnas, Mosaico (2×2) y Pila. El sidebar se previsualiza al pasar el ratón; el clic acomoda los paneles de la pestaña actual (abre shells en la misma carpeta si faltan, no cierra ninguno) y Cancelar lo deshace. Con «Usar en pestañas nuevas», ⌘T las abre así (`[layout] default`); también están en ⌘P («Distribución: Mosaico»).
 
 ![Distribución Destacado con tres paneles y la galería de distribuciones](docs/img/layouts.png)
+
+### Horario y modo despierto
+Las ventanas de uso de 5 h del modelo empiezan con tu primer mensaje. Con `[[schedule]]`, nictalope manda uno corto a la hora que digas: un «hola» a las 4:00 abre la ventana 4–9 y otro a las 9:00 la de 9–14, así llegas a la jornada con una ventana nueva. En `mode = "oneshot"` corre aparte y barato (`claude -p` con haiku, sin herramientas ni MCP, con el perfil de cuenta que elijas); en `mode = "pane"` abre siempre un panel nuevo en esa carpeta (nunca escribe en uno tuyo que espera un permiso o tiene un borrador). Si la app estaba cerrada o el equipo dormido y la hora ya pasó, no se dispara tarde: queda «saltado» en el registro, y con varias ventanas abiertas solo una dispara. La vista **Horario** (⌘P o Ajustes › Horario) muestra la próxima ejecución, el último resultado, «Probar ahora» y tu día en una franja de 24 h con la jornada y las ventanas que quedan abiertas. Desde la terminal: `nictalope schedule list | run <nombre>`.
+
+El **modo despierto** (el ☕ de la barra de estado, Ajustes › Horario o `[awake] mode = "on" | "auto"`) evita el reposo por inactividad mientras un agente trabaja o hay un activador cerca, y lo suelta al apagarlo o al cerrar la app. Con la tapa cerrada, un portátil macOS duerme igual salvo con corriente y monitor externo; despertarlo a una hora (`sudo pmset repeat wakeorpoweron MTWRF 03:55:00`) pide sudo, y nictalope no lo hace.
+
+![Horario con la jornada y las ventanas de 5 h](docs/img/schedule.png)
 
 ### Fondo translúcido
 Con la transparencia de **Ajustes › Ventana** (o `opacity` en `[window]`, de 0.3 a 1.0) el fondo del terminal deja ver lo que hay detrás; el texto sigue opaco y el sidebar queda un poco más opaco para que se lea. En macOS, `blur = true` desenfoca el fondo y el cambio se ve en vivo; en Linux y Windows, la primera vez que la bajas de 1.0 pide reiniciar la app.
@@ -246,7 +262,7 @@ Ocho temas incluidos, con el negro minimalista por defecto. Pasas el mouse por u
 ### Mascotas que reaccionan a tus agentes
 Duermen si no pasa nada, caminan mientras un agente trabaja, preguntan cuando uno te espera y celebran cuando termina. También puedes dibujar la tuya.
 
-<p align="center"><img src="docs/img/pets.png" width="520" alt="Búho, gato, zorro, fantasma y robot en pixel art"></p>
+<p align="center"><img src="docs/img/pets.png" width="520" alt="Las trece mascotas en pixel art, dormidas en el pie del sidebar"></p>
 
 ### Bienvenida en tu idioma
 Español, inglés o portugués, con tema y mascota a elección desde el primer minuto.
@@ -265,10 +281,10 @@ nictalope se puede usar con VoiceOver, Narrador u Orca. Cada panel se publica co
 - **Tokens por sesión** (Claude Code): contexto actual, total de la conversación y modelo, leídos de forma incremental y sin duplicados desde `~/.claude/projects`.
 - **Las conversaciones no se pierden**: al lanzar `claude`, nictalope le asigna un `--session-id`. Al cerrar guarda pestañas, splits y carpetas, y al reabrir retoma cada conversación con `claude --resume <id>`.
 - **Notificación de macOS** cuando un agente termina y la ventana no está al frente.
-- **Ajustes con vista previa** (⚙ en el sidebar o ⌘⌥,): 8 diseños listos (tema + letra + esquinas + transparencia + mascota) que se ven en la ventana al pasar el ratón, 8 distribuciones (sidebar oculto, angosto o a la derecha; paneles en destacado, columnas, mosaico o pila), % de transparencia y los interruptores de privacidad, guardados en tu `config.toml` sin tocar tus comentarios.
+- **Ajustes con vista previa** (⚙ en el sidebar o ⌘⌥,): 8 diseños listos (tema + letra + esquinas + transparencia + mascota) que se ven en la ventana al pasar el ratón, 8 distribuciones (sidebar oculto, angosto o a la derecha; paneles en destacado, columnas, mosaico o pila), % de transparencia, los interruptores de privacidad, el modo despierto y tu jornada, guardados en tu `config.toml` sin tocar tus comentarios; y tus claves de la bóveda (solo los nombres y dónde se usan) para agregarlas, reemplazarlas o borrarlas.
 - **Temas incluidos** con selector en vivo (Ajustes o ⌘⌥T): nictalope (negro minimalista con acento verde, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
 - **Varias sesiones y varias cuentas**: abre tantas sesiones de Claude (o Codex, agy…) como quieras, cada una en su pestaña o split. Con **perfiles**, cada panel usa su propia cuenta de Claude (`CLAUDE_CONFIG_DIR`), su cuenta de GitHub (token de `gh` solo en ese panel) y su identidad de git, elegidos al abrir la sesión o según la carpeta. La cuenta global del sistema no se toca.
-- **Mascotas en pixel art** que reaccionan a tus agentes: duermen si no pasa nada, caminan mientras uno trabaja, preguntan cuando uno te espera y celebran cuando termina. Al hacer clic te cuentan cómo van tus sesiones. Trae búho, gato, zorro, fantasma y robot, y puedes dibujar las tuyas en `[[pet.custom]]`.
+- **Mascotas en pixel art** que reaccionan a tus agentes: duermen si no pasa nada, caminan mientras uno trabaja, preguntan cuando uno te espera y celebran cuando termina. Al hacer clic te cuentan cómo van tus sesiones. Trae búho, gato, zorro, fantasma, robot, perro, pingüino, rana, pulpo, capibara, ajolote, mapache y dragón, cada una con su voz, y puedes dibujar las tuyas en `[[pet.custom]]`.
 - **Amigable desde el primer minuto**: bienvenida para elegir tema y mascota, tarjetas de «prueba esto» con un botón para aplicarlo, y vista previa en vivo de los temas al pasar el mouse.
 - **Aviso de nuevas versiones** con los pasos para actualizar (se apaga con `[updates] check = false`).
 - **Seguridad local**: confirmación al pegar varias líneas, control del portapapeles (OSC 52) y archivos de estado privados. Ver [SECURITY.md](SECURITY.md).
@@ -509,7 +525,7 @@ La barra de estado muestra **⚡ MCP n** en los paneles que recibieron servidore
 ## Bóveda de secretos
 
 Guarda tokens y claves en el **llavero del sistema** (Keychain en macOS, Credential Manager en Windows, Secret Service en Linux), cifrados por el sistema operativo:
-- **Desde la app:** barra de búsqueda › «Guardar un secreto». El valor se escribe oculto.
+- **Desde la app:** ⚙ Ajustes › Claves (lista, dónde se usa cada una, agregar, reemplazar, borrar y copiar la referencia) o la barra de búsqueda › «Guardar un secreto». El valor se escribe oculto.
 - **Desde la terminal:** `nictalope secret set bitbucket < token.txt`, `nictalope secret list` y `nictalope secret rm bitbucket`.
 
 Úsalos como `secret:nombre` en `mcp.toml` o en el `env` de un perfil: el valor llega solo al panel que lo necesita y nunca queda en un archivo. nictalope guarda solo la lista de nombres.
@@ -537,7 +553,7 @@ Sin telemetría. La única llamada de red es el aviso de versiones (opcional). T
 
 ## Estado y hoja de ruta
 
-Es un proyecto joven. [ROADMAP.md](ROADMAP.md) tiene lo que viene: un panel de ajustes, un modo despierto con activadores programados, un daemon para que los agentes sobrevivan al cierre de la ventana, imágenes del protocolo kitty, ligaduras y emoji a color, y el costo por PR. La arquitectura está en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Es un proyecto joven. [ROADMAP.md](ROADMAP.md) tiene lo que viene: un daemon para que los agentes sobrevivan al cierre de la ventana, imágenes del protocolo kitty, ligaduras y emoji a color, y el costo por PR. La arquitectura está en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## ¿En qué se diferencia?
 

@@ -47,12 +47,16 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
   - detector de agente atascado;
   - guardia de secretos;
   - grabadora de vuelo.
+- **Épica 006** (hecha):
+  - modo despierto y activadores programados (Horario, `nictalope schedule`);
+  - Ajustes con Claves (bóveda), Horario y Plugins;
+  - plugin de Archify;
+  - vista previa de imágenes pegadas;
+  - 8 mascotas nuevas con voz propia;
+  - kit de componentes y negrita real;
+  - prueba de humo de la interfaz en la CI.
 - **Integraciones:** cauce hecha: estado, sidecar `<repo>-ops` al lado del repo, tomar, soltar y cerrar tareas con confirmación y abrir su worktree.
 - **Lo que sigue:** probar a mano en Linux y Windows; Codex y opencode reales.
-
-## En curso
-
-- **Modo despierto y activadores programados.**
 
 ## Después
 

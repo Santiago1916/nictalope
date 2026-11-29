@@ -7,8 +7,6 @@ use crate::context::{self, Compact};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// El mismo naranja de advertencia que las cuotas en la barra de estado.
-const WARN: Color32 = Color32::from_rgb(255, 170, 90);
 /// Alto extra de la tarjeta con el aviso de contexto.
 pub(super) const CONTEXT_ROW: f32 = 18.0;
 
@@ -31,8 +29,10 @@ impl App {
     /// hiciste clic en «Compactar».
     pub(super) fn paint_context_row(&self, ui: &mut egui::Ui, rect: Rect, id: PaneId, pct: u8) -> bool {
         let radius = CornerRadius::same(self.cfg.ui.corner_radius);
+        // El mismo naranja de advertencia que las cuotas en la barra de estado.
+        let warn = self.kit().warn;
         let painter = ui.painter().clone();
-        painter.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, WARN.gamma_multiply(0.55)), egui::StrokeKind::Inside);
+        painter.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, warn.gamma_multiply(0.55)), egui::StrokeKind::Inside);
         let y = rect.bottom() - CONTEXT_ROW + 1.0;
         let threshold = self.cfg.sidebar.context_warn.to_string();
         let pct_s = pct.to_string();
@@ -42,7 +42,7 @@ impl App {
             Align2::LEFT_TOP,
             format!("◔ {}", tf("ctx.warn", &[("p", &pct_s)])),
             FontId::proportional(10.5),
-            WARN,
+            warn,
         );
         ui.interact(text, Id::unique(("ctx-warn", id)), Sense::hover()).on_hover_text(hint);
         let state = self.compact_state(id);
@@ -57,8 +57,8 @@ impl App {
         let btn = Rect::from_min_size(egui::pos2(rect.right() - 8.0 - size.x, y - 1.0), size);
         let resp = ui.interact(btn, Id::unique(("ctx-compact", id)), if enabled { Sense::click() } else { Sense::hover() });
         let fill = match state {
-            Compact::Ready if resp.hovered() => WARN,
-            Compact::Ready => WARN.gamma_multiply(0.85),
+            Compact::Ready if resp.hovered() => warn,
+            Compact::Ready => warn.gamma_multiply(0.85),
             _ => self.ui.surface,
         };
         painter.rect_filled(btn, CornerRadius::same(4), fill);

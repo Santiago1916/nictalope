@@ -227,50 +227,46 @@ impl App {
         let (text, muted, accent, surface, bg) = (c.text, c.muted, c.accent, c.surface, c.bg);
         let (green, red) = (self.theme.ansi[2], self.theme.ansi[1]);
         let mut decision = None;
-        let mut hide = false;
 
-        egui::Panel::top("ide-head")
-            .exact_size(40.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let title = if f.status == FileStatus::Added { "ide.title_new" } else { "ide.title" };
-                    ui.label(RichText::new(tf(title, &[("agent", &name)])).size(14.0).strong().color(text));
+        let kit = self.kit();
+        let title = if f.status == FileStatus::Added { "ide.title_new" } else { "ide.title" };
+        let hide = kit
+            .header(
+                ui,
+                "ide-head",
+                &tf(title, &[("agent", &name)]),
+                t("ide.hide"),
+                |ui| {
                     ui.label(RichText::new(&f.path).size(12.5).monospace().color(accent));
                     ui.label(RichText::new(format!("+{} −{}", f.added, f.removed)).size(11.5).monospace().color(muted));
                     if total > 1 {
                         ui.label(RichText::new(tf("ide.queue", &[("n", &total.to_string())])).size(11.5).color(muted));
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(RichText::new("✕").size(13.0)).on_hover_text(t("ide.hide")).clicked() {
-                            hide = true;
-                        }
-                        let secs = waited.as_secs();
-                        ui.label(RichText::new(tf("ide.waiting", &[("s", &secs.to_string())])).size(11.0).color(muted));
-                    });
-                });
-            });
+                },
+                |ui| {
+                    let secs = waited.as_secs();
+                    ui.label(RichText::new(tf("ide.waiting", &[("s", &secs.to_string())])).size(ui_kit::TEXT_SMALL).color(muted));
+                },
+            )
+            .close;
 
-        egui::Panel::bottom("ide-foot")
-            .exact_size(44.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 7)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(t("ide.hint")).size(11.0).color(muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ok = egui::Button::new(RichText::new(t("ide.accept")).size(13.0).color(bg)).fill(green);
-                        if ui.add(ok).clicked() {
-                            decision = Some(true);
-                        }
-                        let no = egui::Button::new(RichText::new(t("ide.reject")).size(13.0).color(text)).fill(surface);
-                        if ui.add(no).clicked() {
-                            decision = Some(false);
-                        }
-                    });
-                });
-            });
+        kit.footer(
+            ui,
+            "ide-foot",
+            |ui| {
+                kit.hint(ui, t("ide.hint"));
+            },
+            |ui| {
+                let ok = egui::Button::new(RichText::new(t("ide.accept")).size(13.0).color(bg)).fill(green);
+                if ui.add(ok).clicked() {
+                    decision = Some(true);
+                }
+                let no = egui::Button::new(RichText::new(t("ide.reject")).size(13.0).color(text)).fill(surface);
+                if ui.add(no).clicked() {
+                    decision = Some(false);
+                }
+            },
+        );
 
         let mono = FontId::monospace((self.font_size - 1.0).clamp(9.0, 22.0));
         let (cw, row_h) = ui.ctx().fonts_mut(|fo| (fo.glyph_width(&mono, 'M'), fo.row_height(&mono)));
@@ -318,10 +314,10 @@ impl App {
                     painter.text(egui::pos2(rect.left() + gutter, y), Align2::LEFT_CENTER, shown, mono.clone(), color);
                 }
                 if f.truncated {
-                    ui.add_space(8.0);
+                    ui.add_space(ui_kit::SPACE_M);
                     ui.label(RichText::new(t("review.truncated")).size(11.0).color(muted));
                 }
-                ui.add_space(24.0);
+                ui.add_space(ui_kit::SPACE_XL);
             });
         });
 
@@ -349,35 +345,28 @@ impl App {
         }
         let mut open = None;
         let mut answer = None;
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(0.6)))
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(tf("ide.card", &[("n", &items.len().to_string())])).size(12.0).strong().color(self.ui.text),
-                );
-                for (i, pane, file, added, removed) in &items {
-                    ui.add_space(4.0);
-                    let label = format!("{} · {}", self.display_name(*pane), truncate(file, 34));
-                    let r = ui.add(egui::Label::new(RichText::new(label).size(11.5).color(self.ui.text)).sense(Sense::click()));
-                    if r.on_hover_text(t("ide.card_open")).clicked() {
-                        open = Some(*pane);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("+{added} −{removed}")).size(10.5).monospace().color(self.ui.muted));
-                        if ui.small_button(t("ide.accept")).clicked() {
-                            answer = Some((*i, true));
-                        }
-                        if ui.small_button(t("ide.reject")).clicked() {
-                            answer = Some((*i, false));
-                        }
-                    });
+        self.kit().side_card(self.ui.accent.gamma_multiply(0.6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.kit().section_title(ui, &tf("ide.card", &[("n", &items.len().to_string())]));
+            for (i, pane, file, added, removed) in &items {
+                ui.add_space(ui_kit::SPACE_S);
+                let label = format!("{} · {}", self.display_name(*pane), truncate(file, 34));
+                let r = ui.add(egui::Label::new(RichText::new(label).size(11.5).color(self.ui.text)).sense(Sense::click()));
+                if r.on_hover_text(t("ide.card_open")).clicked() {
+                    open = Some(*pane);
                 }
-            });
-        ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("+{added} −{removed}")).size(10.5).monospace().color(self.ui.muted));
+                    if ui.small_button(t("ide.accept")).clicked() {
+                        answer = Some((*i, true));
+                    }
+                    if ui.small_button(t("ide.reject")).clicked() {
+                        answer = Some((*i, false));
+                    }
+                });
+            }
+        });
+        ui.add_space(ui_kit::SPACE_M);
         if let Some((i, accept)) = answer {
             self.ide_decide(i, accept);
         } else if let Some(pane) = open {
