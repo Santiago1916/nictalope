@@ -314,22 +314,48 @@ impl Tap {
 }
 
 /// El PTY de alacritty con un grifo: lee y escribe igual, y copia lo que pasa si se está grabando.
+/// También reconoce las marcas del shell (OSC 133, ver shell_marks.rs), que alacritty descarta.
 pub struct RecPty<P> {
     inner: P,
     tap: Tap,
+    /// Lector de los avisos OSC 7501 de agy (ver agy_osc.rs).
+    watch: Option<crate::agy_osc::Watch>,
+    marks: Option<crate::shell_marks::Tracker>,
 }
 
 impl<P> RecPty<P> {
     pub fn new(inner: P, tap: Tap) -> Self {
-        Self { inner, tap }
+        Self { inner, tap, watch: None, marks: None }
+    }
+
+    pub fn with_watch(mut self, watch: crate::agy_osc::Watch) -> Self {
+        self.watch = Some(watch);
+        self
+    }
+
+    /// Con las marcas del shell: se anotan en `marks` y en la grilla (la grabación las guarda tal cual).
+    pub fn with_marks(mut self, marks: crate::shell_marks::Marks) -> Self {
+        self.marks = Some(crate::shell_marks::Tracker::new(marks));
+        self
     }
 }
 
 impl<P: EventedReadWrite> io::Read for RecPty<P> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.inner.reader().read(buf)?;
+        let Self { inner, tap, watch, marks } = self;
+        // La grabación y el lector de agy reciben los bytes tal como salen del PTY.
+        let mut raw_out = |raw: &[u8]| {
+            tap.output(raw);
+            if let Some(w) = watch {
+                w.output(raw);
+            }
+        };
+        if let Some(m) = marks {
+            return m.read(inner.reader(), buf, &mut raw_out);
+        }
+        let n = inner.reader().read(buf)?;
         if n > 0 {
-            self.tap.output(&buf[..n]);
+            raw_out(&buf[..n]);
         }
         Ok(n)
     }

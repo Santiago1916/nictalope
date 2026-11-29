@@ -1,0 +1,46 @@
+# Archify (https://github.com/tt-a1i/archify, Apache-2.0) desde nictalope: el agente del panel
+# convierte el repo, una rama o una pregunta en un HTML interactivo que funciona sin conexión.
+# Instálalo desde ⚙ Ajustes › Plugins o con `nictalope plugin add archify`.
+# Formato completo: docs/PLUGINS.md
+name = "archify"
+version = "0.1.0"
+description = "Diagramas interactivos del repo, de una rama o de una pregunta, hechos por el agente del panel con Archify"
+
+# Archify revisa una vez al día si hay versión nueva: en los paneles de nictalope, apagado.
+env = { ARCHIFY_UPDATE_CHECK_DISABLED = "1", ARCHIFY_UPDATE_NOTICE_DISABLED = "1" }
+
+# Instalar el skill en el proyecto (nunca con --global). El script muestra el comando exacto y
+# pregunta antes de correrlo.
+[[actions]]
+title = "Archify: instalar en este proyecto"
+command = "sh {plugin}/scripts/install.sh {agent}"
+open = "right"
+
+[[actions]]
+title = "Archify: instalar también archify-pr (PR walkthroughs)"
+command = "sh {plugin}/scripts/install.sh {agent} --pr"
+open = "right"
+
+# Pedidos para el agente del panel enfocado (se pegan como un prompt, con la guardia de secretos).
+[[actions]]
+title = "Archify: diagramar este repo"
+prompt = "Usa Archify para hacer un diagrama de arquitectura de este repositorio: los componentes principales y cómo se conectan en tiempo de ejecución. Lee el código antes de dibujar, guarda el resultado en la carpeta .archify/ y dame el enlace al HTML."
+
+[[actions]]
+title = "Archify: explicar esta rama o PR"
+prompt = "Usa Archify para explicar los cambios de la rama {branch} contra {base} como un recorrido de PR (PR walkthrough): marca en el diagrama qué cambió y por qué. Guarda el HTML en la carpeta .archify/ y no publiques nada en GitHub."
+
+[[actions]]
+title = "Archify: diagnóstico de arquitectura"
+prompt = "Usa Archify Code Analysis en este repositorio: acoplamiento entre módulos, ciclos de dependencias y hotspots. Usa --out .archify/analysis para que el resultado quede en .archify/, y dame el enlace al HTML con una o dos observaciones."
+
+[[actions]]
+title = "Archify: responder como página"
+ask = "¿Qué quieres que Archify responda como página?"
+prompt = "Usa Archify para responder como una página (explainer): {input}. Guarda el HTML en la carpeta .archify/ y dame el enlace."
+
+# Cuando el agente deja un HTML nuevo en .archify/ (de la carpeta del panel), nictalope avisa
+# con un botón para abrirlo en el navegador.
+[[outputs]]
+glob = ".archify/**/*.html"
+label = "Abrir diagrama"

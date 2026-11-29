@@ -46,11 +46,36 @@ impl App {
     /// Manda lo que venció del outbox: el pegado ahora y su Enter un rato después.
     pub(super) fn tick_outbox(&mut self) {
         let now = Instant::now();
+        // Lo que trae un secreto (difusión, relevo, cola) se retiene con su Enter: un aviso por texto.
+        let mut held: Vec<(String, Vec<PaneId>)> = Vec::new();
         for (id, step) in self.orch.outbox.due(now) {
+            if let Step::Paste(text) = &step
+                && crate::secrets_guard::contains(text)
+                && self.cfg.secrets.warn
+            {
+                self.orch.outbox.drop_latest_enter(id);
+                match held.iter_mut().find(|(t, _)| t == text) {
+                    Some((_, ids)) => ids.push(id),
+                    None => held.push((text.clone(), vec![id])),
+                }
+                continue;
+            }
             if let Some(p) = self.panes.get_mut(&id) {
                 match step {
                     Step::Paste(text) => p.paste(&text),
                     Step::Enter => p.write(vec![b'\r']),
+                }
+            }
+        }
+        for (text, ids) in held {
+            if !self.hold_send(ids.clone(), &text, None) {
+                // Ya se había confirmado: sale como siempre.
+                let enter = now + orchestrate::ENTER_DELAY;
+                for id in ids {
+                    if let Some(p) = self.panes.get_mut(&id) {
+                        p.paste(&text);
+                        self.orch.outbox.enter_at(id, enter);
+                    }
                 }
             }
         }
@@ -222,39 +247,31 @@ impl App {
         }
         let n = self.orch.picked.ids().len();
         let (mut send, mut clear) = (false, false);
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(0.6)))
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("✓ {}", tf("broadcast.picked", &[("n", &n.to_string())])))
-                            .size(11.5)
-                            .color(self.ui.accent),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(t("broadcast.clear")).size(11.0).color(self.ui.muted))
-                                    .frame(false),
-                            )
-                            .clicked()
-                        {
-                            clear = true;
-                        }
-                    });
+        self.kit().side_card(self.ui.accent.gamma_multiply(0.6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("✓ {}", tf("broadcast.picked", &[("n", &n.to_string())])))
+                        .size(11.5)
+                        .color(self.ui.accent),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(RichText::new(t("broadcast.clear")).size(11.0).color(self.ui.muted)).frame(false))
+                        .clicked()
+                    {
+                        clear = true;
+                    }
                 });
-                ui.add_space(4.0);
-                let btn = egui::Button::new(RichText::new(t("broadcast.send_btn")).size(11.5).color(self.ui.bg))
-                    .fill(self.ui.accent)
-                    .min_size(vec2(ui.available_width(), 22.0));
-                if ui.add(btn).clicked() {
-                    send = true;
-                }
             });
+            ui.add_space(4.0);
+            let btn = egui::Button::new(RichText::new(t("broadcast.send_btn")).size(11.5).color(self.ui.bg))
+                .fill(self.ui.accent)
+                .min_size(vec2(ui.available_width(), 22.0));
+            if ui.add(btn).clicked() {
+                send = true;
+            }
+        });
         ui.add_space(6.0);
         if clear {
             self.orch.picked.clear();
@@ -321,7 +338,7 @@ impl App {
         let resp = egui::Modal::new(Id::unique("broadcast-dialog")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(480.0);
             if !b.confirming {
-                ui.label(RichText::new(tf("broadcast.title", &[("n", &n)])).size(15.0).strong().color(text_c));
+                ui.label(ui_kit::bold(tf("broadcast.title", &[("n", &n)]), 15.0).color(text_c));
                 ui.label(RichText::new(t("broadcast.hint")).size(11.5).color(muted));
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -353,7 +370,7 @@ impl App {
                     }
                 });
             } else {
-                ui.label(RichText::new(tf("broadcast.confirm_title", &[("n", &n)])).size(15.0).strong().color(text_c));
+                ui.label(ui_kit::bold(tf("broadcast.confirm_title", &[("n", &n)]), 15.0).color(text_c));
                 ui.add_space(6.0);
                 egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(
                     ui,

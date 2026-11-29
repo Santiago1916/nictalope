@@ -6,12 +6,15 @@
 //! por hora; el índice se guarda en la carpeta de estado (`metrics-index.json`, JSON compacto) para
 //! no releer gigas cada vez. El costo se calcula al mostrar, con la tabla de precios (configurable
 //! en `[metrics.prices]`), así que cambiar un precio no obliga a reindexar.
+//!
+//! Aparte se acumula el uso por (proyecto, rama git, modelo) con el `gitBranch` de cada línea: es
+//! lo que muestra el sidebar como «costo de la rama» (ver `branch_cost`).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -22,7 +25,8 @@ use crate::config::Config;
 /// Fecha de los precios incluidos (precios públicos de la API de Anthropic, USD por millón de tokens).
 pub const PRICES_DATE: &str = "2026-11-03";
 
-const INDEX_VERSION: u32 = 1;
+/// 2: suma las cubetas por rama (hay que releer los transcripts para tenerlas completas).
+const INDEX_VERSION: u32 = 2;
 const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
@@ -198,6 +202,8 @@ pub struct Usage {
     /// Tipo de subagente (`attributionAgent`), si lo dice la línea.
     pub agent: Option<String>,
     pub sidechain: bool,
+    /// Rama git en la que corría la sesión (`gitBranch`; «HEAD» = sin rama).
+    pub branch: Option<String>,
     pub tokens: Tokens,
 }
 
@@ -211,6 +217,8 @@ struct LineJson {
     is_sidechain: bool,
     #[serde(rename = "attributionAgent")]
     attribution_agent: Option<String>,
+    #[serde(rename = "gitBranch")]
+    git_branch: Option<String>,
     message: Option<MessageJson>,
 }
 
@@ -239,7 +247,7 @@ struct CacheJson {
 }
 
 /// FNV-1a: estable entre versiones de Rust (el índice guardado depende de esto).
-fn fnv(s: &str) -> u64 {
+pub(crate) fn fnv(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in s.bytes() {
         h ^= b as u64;
@@ -281,6 +289,7 @@ pub fn parse_line(line: &str) -> Option<Usage> {
         cwd: v.cwd.filter(|c| !c.is_empty()),
         agent: v.attribution_agent.filter(|a| !a.is_empty()),
         sidechain: v.is_sidechain,
+        branch: v.git_branch.filter(|b| !b.is_empty() && b != "HEAD"),
         tokens,
     })
 }
@@ -374,11 +383,15 @@ pub fn short_name(path: &str) -> &str {
 /// (hora Unix / 3600, proyecto, modelo, agente, carpeta de Claude): ids de `strings`.
 pub type Key = (i64, u32, u32, u32, u32);
 
+/// (proyecto, rama, modelo): ids de `strings`. Sin hora: el sidebar solo quiere el acumulado.
+pub type BranchKey = (u32, u32, u32);
+
 #[derive(Default)]
 pub struct Index {
     strings: Vec<String>,
     ids: HashMap<String, u32>,
     buckets: HashMap<Key, Tokens>,
+    branches: HashMap<BranchKey, Tokens>,
     /// Hasta dónde se leyó cada transcript.
     files: HashMap<PathBuf, u64>,
     seen: HashSet<u64>,
@@ -402,16 +415,22 @@ struct Saved {
     files: Vec<(String, u64)>,
     seen: Vec<u64>,
     rows: Vec<Row>,
+    #[serde(default)]
+    branches: Vec<BranchRow>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Row(i64, u32, u32, u32, u32, u64, u64, u64, u64, u64, u64);
+
+#[derive(Serialize, Deserialize)]
+struct BranchRow(u32, u32, u32, u64, u64, u64, u64, u64, u64);
 
 /// Lo que ve la interfaz: una copia de las cubetas.
 #[derive(Default, Clone)]
 pub struct Snapshot {
     pub strings: Vec<String>,
     pub rows: Vec<(Key, Tokens)>,
+    pub branches: Vec<(BranchKey, Tokens)>,
 }
 
 impl Snapshot {
@@ -446,6 +465,10 @@ impl Index {
             .unwrap_or_else(|| if u.sidechain || ctx.subagent { "subagent".into() } else { String::new() });
         let key = (u.ts.div_euclid(HOUR), self.intern(&project), self.intern(&u.model), self.intern(&agent), ctx.root);
         self.buckets.entry(key).or_default().add(&u.tokens);
+        if let Some(b) = &u.branch {
+            let bkey = (key.1, self.intern(b), key.2);
+            self.branches.entry(bkey).or_default().add(&u.tokens);
+        }
         self.dirty = true;
         true
     }
@@ -484,7 +507,11 @@ impl Index {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot { strings: self.strings.clone(), rows: self.buckets.iter().map(|(k, t)| (*k, *t)).collect() }
+        Snapshot {
+            strings: self.strings.clone(),
+            rows: self.buckets.iter().map(|(k, t)| (*k, *t)).collect(),
+            branches: self.branches.iter().map(|(k, t)| (*k, *t)).collect(),
+        }
     }
 
     pub fn load(path: &Path) -> Index {
@@ -504,6 +531,9 @@ impl Index {
         for Row(h, p, m, a, r, input, cache_write, cache_write_1h, cache_read, output, messages) in saved.rows {
             idx.buckets.insert((h, p, m, a, r), Tokens { input, cache_write, cache_write_1h, cache_read, output, messages });
         }
+        for BranchRow(p, b, m, input, cache_write, cache_write_1h, cache_read, output, messages) in saved.branches {
+            idx.branches.insert((p, b, m), Tokens { input, cache_write, cache_write_1h, cache_read, output, messages });
+        }
         idx
     }
 
@@ -519,6 +549,13 @@ impl Index {
                 .iter()
                 .map(|(&(h, p, m, a, r), t)| {
                     Row(h, p, m, a, r, t.input, t.cache_write, t.cache_write_1h, t.cache_read, t.output, t.messages)
+                })
+                .collect(),
+            branches: self
+                .branches
+                .iter()
+                .map(|(&(p, b, m), t)| {
+                    BranchRow(p, b, m, t.input, t.cache_write, t.cache_write_1h, t.cache_read, t.output, t.messages)
                 })
                 .collect(),
         };
@@ -694,6 +731,48 @@ impl Indexer {
     }
 }
 
+/// El indexador compartido: el panel de métricas y el sidebar (costo por rama) usan el mismo hilo,
+/// así no hay dos leyendo los mismos transcripts ni escribiendo el mismo índice. Vive mientras
+/// alguien lo tenga; si cambiaron las carpetas que se leen, arranca uno nuevo.
+pub fn shared_indexer(cfg: &Config, ctx: &egui::Context) -> Arc<Indexer> {
+    static CURRENT: Mutex<Weak<Indexer>> = Mutex::new(Weak::new());
+    let roots = roots(cfg);
+    let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = cur.upgrade().filter(|i| i.roots == roots) {
+        return i;
+    }
+    let i = Arc::new(Indexer::spawn(roots, index_path(), ctx.clone()));
+    *cur = Arc::downgrade(&i);
+    i
+}
+
+// ------------------------------------------------------------------ costo por rama
+
+/// `path` es `prefix` o está adentro.
+fn under(path: &str, prefix: &str) -> bool {
+    let prefix = prefix.trim_end_matches(['/', '\\']);
+    !prefix.is_empty() && path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+}
+
+/// Tokens y costo de las sesiones de Claude en la rama `branch` de un repo. `repos` son las
+/// carpetas que cuentan como ese repo (la del worktree y la del repo principal): una sesión entra
+/// si su proyecto está en alguna (los worktrees de `.claude/worktrees` ya vienen plegados al repo).
+pub fn branch_cost(snap: &Snapshot, repos: &[String], branch: &str, custom: &HashMap<String, PriceConfig>) -> (Tokens, f64) {
+    let repos: Vec<String> = repos.iter().map(|r| project_of(r)).collect();
+    let mut prices: HashMap<u32, Option<Price>> = HashMap::new();
+    let (mut tokens, mut cost) = (Tokens::default(), 0.0);
+    for &((project, b, model), t) in &snap.branches {
+        if snap.str(b) != branch || !repos.iter().any(|r| under(snap.str(project), r)) {
+            continue;
+        }
+        tokens.add(&t);
+        if let Some(p) = *prices.entry(model).or_insert_with(|| price_for(snap.str(model), custom)) {
+            cost += t.cost(&p);
+        }
+    }
+    (tokens, cost)
+}
+
 // ------------------------------------------------------------------ informe
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -867,7 +946,7 @@ pub fn report(
 // ------------------------------------------------------------------ estado de la vista
 
 pub struct Panel {
-    pub indexer: Indexer,
+    pub indexer: Arc<Indexer>,
     pub dim: Dim,
     /// Rango: últimos N días (`None` = todo).
     pub days: Option<u32>,
@@ -881,13 +960,7 @@ type CacheKey = (u64, Dim, Option<u32>, i64);
 
 impl Panel {
     pub fn new(cfg: &Config, ctx: egui::Context) -> Panel {
-        Panel {
-            indexer: Indexer::spawn(roots(cfg), index_path(), ctx),
-            dim: Dim::Day,
-            days: Some(30),
-            by_cost: true,
-            cache: None,
-        }
+        Panel { indexer: shared_indexer(cfg, &ctx), dim: Dim::Day, days: Some(30), by_cost: true, cache: None }
     }
 
     /// El informe para lo elegido (se recalcula con datos nuevos o cada minuto).
@@ -987,6 +1060,45 @@ mod tests {
         assert_eq!(project_of("/w/repo/.claude/worktrees/agent-1"), "/w/repo");
         assert_eq!(project_of("/w/repo/"), "/w/repo");
         assert_eq!(short_name("/w/repo"), "repo");
+    }
+
+    #[test]
+    fn sums_cost_per_repo_and_branch() {
+        let mut idx = Index::default();
+        let root = idx.intern("/c");
+        let ctx = FileCtx { root, project: "-w-app".into(), agent: None, subagent: false };
+        let with = |id: &str, cwd: &str, branch: &str| {
+            let l = line(id, id, "2026-11-28T10:00:00Z", "claude-opus-5-5", &format!(r#","gitBranch":"{branch}""#));
+            parse_line(&l.replace("\"cwd\":\"/w/app\"", &format!("\"cwd\":\"{cwd}\""))).unwrap()
+        };
+        assert_eq!(with("a", "/w/app", "feat/x").branch.as_deref(), Some("feat/x"));
+        assert_eq!(with("h", "/w/app", "HEAD").branch, None, "sin rama no cuenta");
+        idx.add(&with("1", "/w/app", "feat/x"), &ctx);
+        idx.add(&with("2", "/w/app/src", "feat/x"), &ctx);
+        idx.add(&with("3", "/w/app/.claude/worktrees/agent-1", "feat/x"), &ctx);
+        idx.add(&with("4", "/w/app", "main"), &ctx);
+        idx.add(&with("5", "/w/app-otra", "feat/x"), &ctx);
+        idx.add(&with("6", "/w/wt-fuera", "feat/x"), &ctx);
+        let snap = idx.snapshot();
+        let none = HashMap::new();
+        let (t, cost) = branch_cost(&snap, &["/w/app".into()], "feat/x", &none);
+        assert_eq!(t.messages, 3, "el repo, una subcarpeta y su worktree; no /w/app-otra");
+        let one = price_for("claude-opus-5-5", &none).unwrap();
+        let per = Tokens { input: 10, cache_write: 60, cache_write_1h: 40, cache_read: 1000, output: 20, messages: 1 }.cost(&one);
+        assert!((cost - 3.0 * per).abs() < 1e-12);
+        // Un worktree fuera del repo cuenta si se pasa su carpeta.
+        let (t, _) = branch_cost(&snap, &["/w/app/".into(), "/w/wt-fuera".into()], "feat/x", &none);
+        assert_eq!(t.messages, 4);
+        assert_eq!(branch_cost(&snap, &["/w/app".into()], "main", &none).0.messages, 1);
+        assert_eq!(branch_cost(&snap, &["/w/app".into()], "nada", &none).0.messages, 0);
+        assert_eq!(branch_cost(&snap, &[String::new()], "feat/x", &none).0.messages, 0);
+        // Se guarda y se carga con las ramas.
+        let dir = std::env::temp_dir().join(format!("nictalope-branch-{}", std::process::id()));
+        let path = dir.join("index.json");
+        idx.save(&path).unwrap();
+        let back = Index::load(&path).snapshot();
+        assert_eq!(branch_cost(&back, &["/w/app".into()], "feat/x", &none).0.messages, 3);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Un ~/.claude sintético: dos sesiones (una repite una respuesta de la otra, como al retomar),

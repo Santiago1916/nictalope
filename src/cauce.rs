@@ -2,7 +2,8 @@
 //! una instancia de cauce, nictalope muestra qué tarea tiene tomada cada agente y lo que espera
 //! decisión humana. La lectura corre los comandos `--json` de su CLI (`runners`, `human`, `inbox`,
 //! `recurring`, `tree`) en un hilo aparte, con timeout. Lo único que escribe son las acciones que la
-//! persona confirma en la app: tomar o soltar una tarea y abrir su worktree.
+//! persona confirma en la app: tomar o soltar una tarea, abrir su worktree y cerrarla con su evidencia
+//! (`ops done`, desde el formulario de `app/cauce_view.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -200,6 +201,8 @@ pub enum Op {
     Release,
     /// Crea (o reutiliza) el worktree de la tarea y devuelve su carpeta.
     Worktree,
+    /// Cierra la tarea con su evidencia (pasa a `planning/done/`). Necesita los campos: va por [`done`].
+    Done,
 }
 
 /// Nombre de runner de cauce para el agente de un panel (agy se llama antigravity en cauce).
@@ -213,15 +216,13 @@ pub fn runner_for(agent: Option<&str>) -> String {
 
 /// Corre la acción en la instancia. Devuelve el mensaje de cauce o, para `Worktree`, la carpeta.
 pub fn act(root: &Path, op: Op, task: &str, runner: &str) -> Result<String, String> {
-    let node = crate::platform::node().ok_or("cauce necesita Node.js y no lo encontré")?;
     let verb = match op {
         Op::Claim => "claim",
         Op::Release => "release",
         Op::Worktree => "worktree",
+        Op::Done => return Err("cerrar una tarea necesita su evidencia: usa el formulario".into()),
     };
-    let mut cmd = Command::new(&node);
-    cmd.arg(root.join("tools/ops.js")).arg(verb).arg(root.join("planning")).arg(task).current_dir(root);
-    cmd.env("CAUCE_RUNNER", runner);
+    let mut cmd = ops_command(root, verb, task, runner)?;
     if op == Op::Worktree {
         cmd.arg("--json");
     }
@@ -241,6 +242,417 @@ pub fn act(root: &Path, op: Op, task: &str, runner: &str) -> Result<String, Stri
             .ok_or_else(|| "cauce no devolvió la carpeta".into());
     }
     Ok(stdout.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string())
+}
+
+/// Un id de tarea sirve si es solo `[A-Za-z0-9._-]` (y no `.` ni `..`): va en nombres de archivo
+/// (`done/<tarea>.md`) y de ramas, y no puede salirse de su carpeta.
+pub fn valid_task(task: &str) -> bool {
+    !task.is_empty()
+        && task != "."
+        && task != ".."
+        && !task.starts_with('-')
+        && task.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn check_task(task: &str) -> Result<(), String> {
+    if valid_task(task) { Ok(()) } else { Err(format!("id de tarea inválido: {task:?}")) }
+}
+
+/// `node tools/ops.js <verbo> <planning> <tarea>` en la raíz de la instancia, como el runner dado.
+fn ops_command(root: &Path, verb: &str, task: &str, runner: &str) -> Result<Command, String> {
+    check_task(task)?;
+    let node = crate::platform::node().ok_or("cauce necesita Node.js y no lo encontré")?;
+    let mut cmd = Command::new(&node);
+    cmd.arg(root.join("tools/ops.js")).arg(verb).arg(root.join("planning")).arg(task).current_dir(root);
+    cmd.env("CAUCE_RUNNER", runner);
+    Ok(cmd)
+}
+
+/// Lo que juzga quien cierra una tarea: los campos del archivo de `ops done --fields`. El resto de la
+/// entrada (aceptación, fecha y carril) lo saca cauce del disco.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DoneFields {
+    /// Qué quedó hecho, con un resultado pegado (`115/115 tests`, `exit 0`).
+    pub done: String,
+    /// Qué se vio por el camino real.
+    pub qa: String,
+    /// Una traza `CN → prueba` por línea (se unen con `; `).
+    pub tests: String,
+    /// `<sha> <asunto>` o `n/a — razón`.
+    pub commit: String,
+    pub review: String,
+    pub critique: String,
+    /// Opcional: una decisión no obvia con `[fuente: …]` o `[supuesto: …]`.
+    pub decisions: String,
+}
+
+/// Los campos del archivo, en el orden en que se escriben. Todos son obligatorios menos `decisions`.
+pub const DONE_KEYS: [&str; 7] = ["done", "qa", "tests", "decisions", "commit", "review", "critique"];
+
+impl DoneFields {
+    pub fn get(&self, key: &str) -> &str {
+        match key {
+            "done" => &self.done,
+            "qa" => &self.qa,
+            "tests" => &self.tests,
+            "commit" => &self.commit,
+            "review" => &self.review,
+            "critique" => &self.critique,
+            _ => &self.decisions,
+        }
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> &mut String {
+        match key {
+            "done" => &mut self.done,
+            "qa" => &mut self.qa,
+            "tests" => &mut self.tests,
+            "commit" => &mut self.commit,
+            "review" => &mut self.review,
+            "critique" => &mut self.critique,
+            _ => &mut self.decisions,
+        }
+    }
+
+    /// Las trazas de `tests`: una por línea y, dentro de una línea, cortadas en cada `;` que abre otra
+    /// traza (como corta cauce, para no partir la prosa de una prueba).
+    fn traces(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for line in self.tests.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let mut current = String::new();
+            for part in line.split(';') {
+                if !current.is_empty() && opens_trace(part) {
+                    out.push(std::mem::take(&mut current).trim().to_string());
+                } else if !current.is_empty() {
+                    current.push(';');
+                }
+                current.push_str(part);
+            }
+            if !current.trim().is_empty() {
+                out.push(current.trim().to_string());
+            }
+        }
+        out
+    }
+}
+
+/// El archivo de `--fields`: una línea `clave: valor` por campo. Los saltos de línea dentro de un valor se
+/// vuelven espacios (cauce lee un renglón sin sangría como basura) y las trazas de `tests` se unen con `; `.
+pub fn fields_text(f: &DoneFields) -> String {
+    let mut out = String::new();
+    for key in DONE_KEYS {
+        let value =
+            if key == "tests" { f.traces().join("; ") } else { f.get(key).split_whitespace().collect::<Vec<_>>().join(" ") };
+        if key == "decisions" && value.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("{key}: {value}\n"));
+    }
+    out
+}
+
+/// Lo que falta o no tiene la forma que `ops done` pide, revisado antes de correrlo (así se marca en el
+/// formulario sin esperar a node). `ops` vuelve a validar todo antes de escribir.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// Un campo obligatorio vacío.
+    Missing(&'static str),
+    /// Un criterio que la tarea cita y `tests` no rastrea con `CN → prueba`.
+    Untraced(String),
+    /// Una traza de `tests` que no es `CN → prueba`, `A → prueba` ni `n/a — razón`.
+    BadTrace(String),
+    /// `commit` no es `<sha> <asunto>` ni `n/a — razón`.
+    Commit,
+    /// Ni `done` ni `qa` pegan un número, un N/M o un exit code (ni lo justifican con `n/a — razón`).
+    NoResult,
+}
+
+/// `n/a — razón` (con raya o guion): la salida explícita que cauce acepta en varios campos.
+fn justified(s: &str) -> bool {
+    let s = s.trim().to_lowercase();
+    let Some(rest) = s.strip_prefix("n/a") else { return false };
+    let rest = rest.trim_start();
+    rest.strip_prefix('—').or(rest.strip_prefix('-')).is_some_and(|r| !r.trim().is_empty())
+}
+
+/// Si el texto empieza otra traza: `CN →`, `A →` (o con `->`) o `n/a —`.
+fn opens_trace(s: &str) -> bool {
+    let s = s.trim_start();
+    if s.to_lowercase().starts_with("n/a") {
+        return s[3..].trim_start().starts_with(['—', '-']);
+    }
+    let rest = if let Some(r) = s.strip_prefix(['A', 'a']) {
+        r
+    } else if let Some(r) = s.strip_prefix(['C', 'c']) {
+        let after = r.trim_start_matches(|c: char| c.is_ascii_digit());
+        if after.len() == r.len() {
+            return false;
+        }
+        after
+    } else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    rest.starts_with('→') || rest.starts_with("->")
+}
+
+/// `CN → prueba` (o `->`, o `A → …`): el criterio (`C1`, `A`) si la traza nombra una prueba.
+fn trace_criterion(line: &str) -> Option<String> {
+    let (head, tail) = line.split_once('→').or_else(|| line.split_once("->"))?;
+    let id = head.trim().to_uppercase();
+    let valid = id == "A" || (id.len() > 1 && id.starts_with('C') && id[1..].chars().all(|c| c.is_ascii_digit()));
+    (valid && tail.trim().chars().count() >= 2).then_some(id)
+}
+
+/// Números, palabras y signos sueltos, en minúsculas (para buscar resultados sin expresiones regulares).
+fn tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut kind = 0;
+    for c in s.to_lowercase().chars() {
+        let k = if c.is_ascii_digit() {
+            1
+        } else if c.is_alphabetic() {
+            2
+        } else {
+            0
+        };
+        if (k != kind || k == 0) && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        kind = k;
+        if k != 0 {
+            cur.push(c);
+        } else if !c.is_whitespace() {
+            out.push(c.to_string());
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Un resultado pegado, como lo busca `check` de cauce: un exit code (`exit 0`, `exit code: 1`,
+/// `código de salida 0`), un `N/M`, un número de pruebas (`41 tests`, `pass 41`) o `n/a — razón`.
+fn has_result(s: &str) -> bool {
+    if justified(s) || s.split(['.', ';']).any(justified) {
+        return true;
+    }
+    const UNITS: [&str; 13] =
+        ["passed", "failed", "pass", "fail", "prueba", "pruebas", "test", "tests", "caso", "casos", "verde", "verdes", "ok"];
+    let t = tokens(s);
+    let is = |i: usize, w: &str| t.get(i).is_some_and(|x| x == w);
+    let num = |i: usize| t.get(i).is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()));
+    (0..t.len()).any(|i| {
+        let after = if is(i, "exit") {
+            Some(i + 1 + usize::from(is(i + 1, "code") || is(i + 1, "status")))
+        } else if is(i, "código") && is(i + 1, "de") && is(i + 2, "salida") {
+            Some(i + 3)
+        } else {
+            None
+        };
+        if let Some(j) = after
+            && num(j + usize::from(is(j, "=") || is(j, ":")))
+        {
+            return true;
+        }
+        (num(i) && is(i + 1, "/") && num(i + 2))
+            || (num(i) && t.get(i + 1).is_some_and(|w| UNITS.contains(&w.as_str())))
+            || (["pass", "fail", "tests"].iter().any(|w| is(i, w)) && num(i + 1))
+    })
+}
+
+/// Revisa los campos contra lo que `ops done` exige: `cited` son los criterios que la tarea cita.
+pub fn check_fields(f: &DoneFields, cited: &[String]) -> Vec<Problem> {
+    let mut out: Vec<Problem> =
+        DONE_KEYS.iter().filter(|k| **k != "decisions" && f.get(k).trim().is_empty()).map(|k| Problem::Missing(k)).collect();
+    let traces = f.traces();
+    let mut traced = Vec::new();
+    for line in &traces {
+        match trace_criterion(line) {
+            Some(id) => traced.push(id),
+            None if justified(line) => {}
+            None => out.push(Problem::BadTrace(line.clone())),
+        }
+    }
+    // `tests: n/a — razón` no rastrea nada a propósito; con alguna traza, cada criterio citado necesita la suya.
+    let all_na = !traces.is_empty() && traces.iter().all(|l| justified(l));
+    if !all_na && !traces.is_empty() {
+        out.extend(cited.iter().filter(|id| !traced.contains(id)).map(|id| Problem::Untraced(id.clone())));
+    }
+    let commit_ok = f.commit.split('|').all(|part| {
+        let part = part.trim();
+        justified(part)
+            || part.split_once(char::is_whitespace).is_some_and(|(sha, rest)| {
+                (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit()) && !rest.trim().is_empty()
+            })
+    });
+    if !f.commit.trim().is_empty() && !commit_ok {
+        out.push(Problem::Commit);
+    }
+    if !(f.done.trim().is_empty() && f.qa.trim().is_empty()) && !has_result(&f.done) && !has_result(&f.qa) {
+        out.push(Problem::NoResult);
+    }
+    out
+}
+
+/// `(→ C1, C2)` o `*(criterios 1, 2)*` dentro de una línea → `["C1", "C2"]`, como los lee cauce.
+fn criteria_refs(text: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    for group in text.split('(').skip(1) {
+        let inner = group.split(')').next().unwrap_or("").trim_start();
+        let low = inner.to_lowercase();
+        let body = if let Some(b) = inner.strip_prefix('→').or(inner.strip_prefix("->")) {
+            b
+        } else if low.starts_with("criterio") {
+            &inner["criterio".len()..]
+        } else {
+            continue;
+        };
+        for word in body.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let digits = word.strip_prefix(['C', 'c']).unwrap_or(word);
+            let id = format!("C{digits}");
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && !refs.contains(&id) {
+                refs.push(id);
+            }
+        }
+    }
+    refs
+}
+
+fn md_files(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Los criterios que cita la tarea, con su texto de la épica: de su línea en la cola (`BACKLOG.md`,
+/// `backlog/`) y de su historia en `roadmap/`, que es la que `ops done` cruza con `tests`.
+pub fn criteria_for(root: &Path, task: &str) -> Vec<(String, String)> {
+    let planning = root.join("planning");
+    let mark = format!("**{task}**");
+    let mut refs: Vec<String> = Vec::new();
+    let mut add = |line: &str| {
+        for r in criteria_refs(line) {
+            if !refs.contains(&r) {
+                refs.push(r);
+            }
+        }
+    };
+    let mut epic = String::new();
+    let mut queue = vec![planning.join("BACKLOG.md")];
+    queue.extend(md_files(&planning.join("backlog")));
+    for file in queue {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        for line in text.lines().filter(|l| l.contains(&mark)) {
+            add(line);
+            if let Some(n) = line.split("(epic:").nth(1).and_then(|r| r.split(')').next()) {
+                epic = n.trim().to_string();
+            }
+        }
+    }
+    // En la épica, la historia de la tarea suma sus criterios y la sección de criterios da el texto.
+    let mut texts: HashMap<String, String> = HashMap::new();
+    for file in md_files(&planning.join("roadmap")) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let num = text.lines().find_map(|l| l.strip_prefix("epic:")).map(|n| n.trim().to_string()).unwrap_or_default();
+        let story = text.lines().any(|l| l.contains(&mark));
+        if !story && (epic.is_empty() || num != epic) {
+            continue;
+        }
+        text.lines().filter(|l| l.contains(&mark)).for_each(&mut add);
+        for line in text.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("- **C") else { continue };
+            let Some((n, body)) = rest.split_once("**") else { continue };
+            let n: String = n.chars().take_while(char::is_ascii_digit).collect();
+            if !n.is_empty() {
+                let body = body.trim_start().trim_start_matches(['—', '-']).trim();
+                texts.entry(format!("C{n}")).or_insert_with(|| body.to_string());
+            }
+        }
+    }
+    refs.into_iter().map(|id| (id.clone(), texts.get(&id).cloned().unwrap_or_default())).collect()
+}
+
+/// `tests` precargado: una línea `CN → ` por criterio, para que solo falte nombrar la prueba.
+pub fn tests_template(criteria: &[(String, String)]) -> String {
+    criteria.iter().map(|(id, _)| format!("{id} → ")).collect::<Vec<_>>().join("\n")
+}
+
+/// El último commit de la rama de la tarea (`task/<tarea>`, la que arma `ops worktree`) como
+/// `<sha> <asunto>`, si la rama existe en el repo.
+pub fn last_commit(repo: &Path, task: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["log", "-1", "--format=%h %s"])
+        .arg(format!("refs/heads/task/{task}"))
+        .arg("--")
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !line.is_empty()).then_some(line)
+}
+
+/// Corre `ops done` con los campos. Devuelve lo que cauce dice que tocó o, si rechaza la entrada, su
+/// mensaje completo, legible (ver [`readable_error`]).
+pub fn done(root: &Path, task: &str, runner: &str, fields: &DoneFields) -> Result<String, String> {
+    check_task(task)?;
+    let file = write_fields(&crate::config::data_dir().join("cauce"), task, &fields_text(fields))?;
+    let entry = root.join("planning").join("done").join(format!("{task}.md"));
+    let existed = entry.exists();
+    let out = ops_command(root, "done", task, runner)
+        .and_then(|mut cmd| cmd.arg("--fields").arg(&file).stdin(Stdio::null()).output().map_err(|e| e.to_string()));
+    let _ = std::fs::remove_file(&file);
+    let out = out?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let touched: Vec<&str> = stdout.lines().map(str::trim).filter(|l| l.starts_with('✓')).collect();
+    // `ops done` corre `check` después de escribir: si eso falla por otra parte del planning, la tarea ya cerró.
+    if out.status.success() || (!existed && entry.exists()) {
+        return Ok(touched.join("\n"));
+    }
+    Err(readable_error(&stderr, &stdout, task))
+}
+
+/// El archivo de `--fields`: en la carpeta de datos de nictalope (no en `/tmp`, que comparten
+/// todos), con un nombre que no se repite, creado nuevo (sin seguir un enlace que ya estuviera) y
+/// solo legible por tu usuario (0600).
+fn write_fields(dir: &Path, task: &str, text: &str) -> Result<PathBuf, String> {
+    use std::io::Write;
+    check_task(task)?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("done-{}-{task}-{}.txt", std::process::id(), uuid::Uuid::new_v4().simple()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&file).map_err(|e| e.to_string())?;
+    if let Err(e) = f.write_all(text.as_bytes()) {
+        let _ = std::fs::remove_file(&file);
+        return Err(e.to_string());
+    }
+    Ok(file)
+}
+
+/// El rechazo de `ops`, sin el prefijo `done/<tarea>.md <tarea>:` que repite en cada renglón ni renglones vacíos.
+fn readable_error(stderr: &str, stdout: &str, task: &str) -> String {
+    let text = if stderr.trim().is_empty() { stdout } else { stderr };
+    let prefix = format!("done/{task}.md {task}: ");
+    let lines: Vec<String> =
+        text.lines().filter(|l| !l.trim().is_empty()).map(|l| l.replace(&prefix, "").trim_end().to_string()).collect();
+    if lines.is_empty() { "cauce falló".into() } else { lines.join("\n") }
 }
 
 fn run_with_timeout(cmd: &mut Command, limit: Duration) -> Result<String, String> {
@@ -322,6 +734,185 @@ mod tests {
         let again = act(&root, Op::Claim, &task, "otro");
         assert!(again.is_err(), "otro runner no debería poder tomarla: {again:?}");
         act(&root, Op::Release, &task, "prueba").unwrap();
+    }
+
+    fn good_fields() -> DoneFields {
+        DoneFields {
+            done: "formulario de cierre\nhecho, 120/120 tests".into(),
+            qa: "cerré una tarea de prueba desde la app".into(),
+            tests: "C1 → cauce::tests (6)\n\nC2 → captura del formulario".into(),
+            commit: "abc1234 feat(cauce): close tasks from the app".into(),
+            review: "n/a — sin revisor".into(),
+            critique: "no aplica".into(),
+            decisions: String::new(),
+        }
+    }
+
+    #[test]
+    fn writes_the_fields_file() {
+        let text = fields_text(&good_fields());
+        assert_eq!(
+            text,
+            "done: formulario de cierre hecho, 120/120 tests\nqa: cerré una tarea de prueba desde la app\n\
+             tests: C1 → cauce::tests (6); C2 → captura del formulario\ncommit: abc1234 feat(cauce): close tasks from the app\n\
+             review: n/a — sin revisor\ncritique: no aplica\n"
+        );
+        let mut f = good_fields();
+        f.decisions = "sin regex [supuesto: basta un tokenizador]".into();
+        assert!(fields_text(&f).contains("\ndecisions: sin regex [supuesto: basta un tokenizador]\ncommit:"));
+    }
+
+    #[test]
+    fn checks_fields_like_ops_done() {
+        let cited = vec!["C1".to_string(), "C2".into()];
+        assert_eq!(check_fields(&good_fields(), &cited), vec![]);
+
+        let empty = check_fields(&DoneFields::default(), &cited);
+        for key in ["done", "qa", "tests", "commit", "review", "critique"] {
+            assert!(empty.contains(&Problem::Missing(key)), "{key}: {empty:?}");
+        }
+        assert!(!empty.contains(&Problem::Missing("decisions")));
+
+        let mut f = good_fields();
+        f.tests = "C1 → prueba\nC2 → ".into();
+        f.commit = "xyz cambios".into();
+        f.done = "hecho".into();
+        f.qa = "lo miré".into();
+        let p = check_fields(&f, &cited);
+        assert!(p.contains(&Problem::BadTrace("C2 →".into())), "{p:?}");
+        assert!(p.contains(&Problem::Untraced("C2".into())));
+        assert!(p.contains(&Problem::Commit));
+        assert!(p.contains(&Problem::NoResult));
+
+        // Dos trazas en una línea separadas por `;`, y un `;` de prosa que no abre otra.
+        f = good_fields();
+        f.tests = "C1 → a, falla sin el arreglo; pasa con él; C2 → captura".into();
+        assert_eq!(check_fields(&f, &cited), vec![]);
+        // Como en cauce, una prueba de un solo carácter no cuenta como nombrada.
+        f.tests = "C1 → a; C2 → b".into();
+        assert!(check_fields(&f, &cited).contains(&Problem::BadTrace("C2 → b".into())));
+        // `n/a — razón` no rastrea nada a propósito.
+        f.tests = "n/a — solo documentación".into();
+        assert_eq!(check_fields(&f, &cited), vec![]);
+    }
+
+    #[test]
+    fn finds_a_pasted_result() {
+        for yes in ["120/120 tests", "exit 0", "clippy exit code: 0", "código de salida 0", "3 pruebas", "ℹ pass 41", "n/a — doc"]
+        {
+            assert!(has_result(yes), "{yes}");
+        }
+        for no in ["hecho", "verifiqué que las pruebas pasan", "exited fine", "C1 listo"] {
+            assert!(!has_result(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn reads_cited_criteria_from_queue_and_epic() {
+        let base = std::env::temp_dir().join(format!("nictalope-cauce-crit-{}", std::process::id()));
+        let planning = base.join("planning");
+        std::fs::create_dir_all(planning.join("backlog")).unwrap();
+        std::fs::create_dir_all(planning.join("roadmap")).unwrap();
+        std::fs::write(planning.join("BACKLOG.md"), "# Cola\n").unwrap();
+        std::fs::write(
+            planning.join("backlog").join("hito.md"),
+            "## Hito h\n\n- [ ] **cerrar** — Cerrar. _Aceptación: pasa._ (service: x) (→ C2) (epic: 004)\n- [ ] **otra** — x (→ C9)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            planning.join("roadmap").join("epic-004.md"),
+            "---\nepic: 004\n---\n\n## Criterios\n\n- **C1** — Lo primero.\n- **C2** — Cuando cierra, pasa a DONE.\n\n\
+             ## Historias\n\n- [ ] **cerrar** (→ C1, C2) — Cerrar.\n",
+        )
+        .unwrap();
+        let got = criteria_for(&base, "cerrar");
+        assert_eq!(got, vec![("C2".to_string(), "Cuando cierra, pasa a DONE.".to_string()), ("C1".into(), "Lo primero.".into())]);
+        assert_eq!(tests_template(&got), "C2 → \nC1 → ");
+        assert!(criteria_for(&base, "nada").is_empty());
+        assert_eq!(criteria_refs("x *(criterios 1, 3)* y"), vec!["C1".to_string(), "C3".into()]);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn reads_the_last_commit_of_the_task_branch() {
+        let repo = std::env::temp_dir().join(format!("nictalope-cauce-git-{}", std::process::id()));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(ok.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        assert_eq!(last_commit(&repo, "cerrar"), None);
+        git(&["switch", "-q", "-c", "task/cerrar"]);
+        std::fs::write(repo.join("a.txt"), "b").unwrap();
+        git(&["commit", "-q", "-am", "feat: close it"]);
+        let got = last_commit(&repo, "cerrar").unwrap();
+        assert!(got.ends_with(" feat: close it") && got.split(' ').next().unwrap().len() >= 7, "{got}");
+        std::fs::remove_dir_all(&repo).ok();
+    }
+
+    #[test]
+    fn cleans_the_ops_rejection() {
+        let err = "No se escribió nada:\n  ✗ done/t.md t: la historia cita C1 y tests: no lo rastrea\n\n";
+        assert_eq!(readable_error(err, "", "t"), "No se escribió nada:\n  ✗ la historia cita C1 y tests: no lo rastrea");
+        assert_eq!(readable_error("", "", "t"), "cauce falló");
+        assert!(act(Path::new("."), Op::Done, "t", "r").is_err());
+    }
+
+    #[test]
+    fn task_ids_cannot_leave_their_folder() {
+        for ok in ["007-login", "T1.2_b", "a"] {
+            assert!(valid_task(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "../x", "a/b", "a\\b", "-rf", "a b", "tarea\n", "ñ"] {
+            assert!(!valid_task(bad), "{bad:?}");
+            assert!(act(Path::new("."), Op::Claim, bad, "r").unwrap_err().contains("inválido"), "{bad:?}");
+            assert!(done(Path::new("."), bad, "r", &DoneFields::default()).unwrap_err().contains("inválido"));
+        }
+    }
+
+    #[test]
+    fn the_fields_file_is_private_and_new() {
+        let dir = std::env::temp_dir().join(format!("nictalope-fields-{}", uuid::Uuid::new_v4().simple()));
+        let a = write_fields(&dir, "007-login", "hecho").unwrap();
+        let b = write_fields(&dir, "007-login", "hecho").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.parent(), Some(dir.as_path()));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "hecho");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(write_fields(&dir, "../fuera", "x").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Contra una copia de una instancia real, con una tarea tomada por `prueba`:
+    /// `NICTALOPE_CAUCE_TEST=<carpeta> NICTALOPE_CAUCE_DONE=<tarea> cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn closes_on_a_real_instance() {
+        let (Some(root), Ok(task)) =
+            (std::env::var_os("NICTALOPE_CAUCE_TEST").map(PathBuf::from), std::env::var("NICTALOPE_CAUCE_DONE"))
+        else {
+            return;
+        };
+        let mut f = good_fields();
+        f.tests = "C9 → nada".into();
+        let err = done(&root, &task, "prueba", &f).unwrap_err();
+        assert!(err.contains("no lo rastrea"), "{err}");
+        f.tests = tests_template(&criteria_for(&root, &task)).replace("→ ", "→ prueba real");
+        done(&root, &task, "prueba", &f).unwrap();
+        assert!(root.join("planning").join("done").join(format!("{task}.md")).is_file());
     }
 
     #[test]

@@ -118,31 +118,25 @@ impl App {
             f.root.clone(),
         );
         let (mut open, mut close) = (false, false);
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(0.4)))
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("▦  {title}")).size(11.5).strong().color(self.ui.text));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("✕").size(11.0).color(self.ui.muted)).frame(false)).clicked()
-                        {
-                            close = true;
-                        }
-                    });
+        self.kit().side_card(self.ui.accent.gamma_multiply(0.4)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(ui_kit::bold(format!("▦  {title}"), 11.5).color(self.ui.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.kit().dismiss_button(ui, t("a11y.close")) {
+                        close = true;
+                    }
                 });
-                ui.label(RichText::new(body).size(10.5).color(self.ui.muted));
-                ui.add_space(4.0);
-                let btn = egui::Button::new(RichText::new(t("layout.open")).size(11.5).color(self.ui.bg))
-                    .fill(self.ui.accent)
-                    .min_size(vec2(ui.available_width(), 22.0));
-                if ui.add(btn).clicked() {
-                    open = true;
-                }
             });
+            ui.label(RichText::new(body).size(10.5).color(self.ui.muted));
+            ui.add_space(4.0);
+            let btn = egui::Button::new(RichText::new(t("layout.open")).size(11.5).color(self.ui.bg))
+                .fill(self.ui.accent)
+                .min_size(vec2(ui.available_width(), 22.0));
+            if ui.add(btn).clicked() {
+                open = true;
+            }
+        });
         ui.add_space(6.0);
         if close {
             self.orch.dismissed.push(root);
@@ -160,12 +154,12 @@ impl App {
         let frame = self.modal_frame(trust == Trust::Changed);
         let resp = egui::Modal::new(Id::unique("layout-trust")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
-            ui.label(RichText::new(tf("layout.trust_title", &[("name", &name)])).size(15.0).strong().color(self.ui.text));
+            ui.label(ui_kit::bold(tf("layout.trust_title", &[("name", &name)]), 15.0).color(self.ui.text));
             ui.label(RichText::new(short_path(&l.file)).size(11.0).monospace().color(self.ui.muted));
             ui.add_space(4.0);
             ui.label(RichText::new(t("layout.trust_body")).size(11.5).color(self.ui.muted));
             if trust == Trust::Changed {
-                ui.label(RichText::new(t("layout.changed")).size(11.5).color(Color32::from_rgb(255, 120, 120)));
+                ui.label(RichText::new(t("layout.changed")).size(11.5).color(self.kit().danger));
             }
             ui.add_space(8.0);
             egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(

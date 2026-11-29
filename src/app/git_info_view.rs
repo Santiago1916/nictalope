@@ -1,0 +1,169 @@
+//! La línea de git y red de cada tarjeta del sidebar: rama (⎇, con ⧉ si es un worktree), PR con su
+//! CI, puertos que escuchan (clic abre `http://localhost:PUERTO`) y costo de la rama.
+//! Los datos los junta `crate::git_info` en hilos aparte; acá solo se dibujan.
+
+use super::*;
+use crate::git_info::{Checks, GitConfig, PaneGit, Req, Watcher};
+
+/// El hilo que mira git, gh y los puertos, y el indexador de métricas (para el costo por rama).
+#[derive(Default)]
+pub(super) struct GitSide {
+    watcher: Option<Watcher>,
+    indexer: Option<Arc<crate::metrics::Indexer>>,
+}
+
+impl App {
+    fn git_cfg(&self) -> &GitConfig {
+        &self.cfg.sidebar.git
+    }
+
+    /// Le pasa al hilo los paneles abiertos (carpeta y procesos). Se llama al dibujar el sidebar:
+    /// es barato (copiar una lista corta); lo lento pasa en el hilo.
+    pub(super) fn git_sync(&mut self) {
+        let cfg = self.cfg.sidebar.git.clone();
+        if !cfg.any() {
+            self.git = GitSide::default();
+            return;
+        }
+        if cfg.cost {
+            let roots = crate::metrics::roots(&self.cfg);
+            if self.git.indexer.as_ref().is_none_or(|i| i.roots != roots) {
+                self.git.indexer = Some(crate::metrics::shared_indexer(&self.cfg, &self.ctx));
+            }
+        } else {
+            self.git.indexer = None;
+        }
+        let watcher = self.git.watcher.get_or_insert_with(|| Watcher::spawn(self.ctx.clone()));
+        let mut reqs = Vec::new();
+        for tab in &self.tabs {
+            for id in leaves(&tab.root) {
+                let proc = self.procs.get(&id);
+                reqs.push(Req {
+                    pane: id,
+                    cwd: proc.and_then(|p| p.cwd.clone()),
+                    pids: proc.map(|p| p.pids.clone()).unwrap_or_default(),
+                });
+            }
+        }
+        let shared = self.git.indexer.as_ref().map(|i| i.shared.clone());
+        watcher.request(reqs, &cfg, &self.cfg.metrics.prices, shared);
+    }
+
+    /// Lo que hay que mostrar de un panel, filtrado por lo que está prendido en la config.
+    pub(super) fn git_of(&self, id: PaneId) -> Option<PaneGit> {
+        let cfg = self.git_cfg();
+        let mut g = self.git.watcher.as_ref()?.get(id)?;
+        if !cfg.branch && !cfg.pr && !cfg.cost {
+            g.repo = None;
+        }
+        if !cfg.pr {
+            g.pr = None;
+        }
+        if !cfg.ports {
+            g.ports.clear();
+        }
+        if !cfg.cost {
+            g.cost = None;
+        }
+        (!g.is_empty()).then_some(g)
+    }
+
+    /// Dibuja la línea de chips al pie de la tarjeta (`y` relativo a la tarjeta). Los clics de PR y
+    /// puertos abren el navegador; el resto de la tarjeta sigue enfocando el panel.
+    pub(super) fn git_chips(&self, ui: &egui::Ui, rect: Rect, y: f32, id: PaneId, g: &PaneGit) {
+        let font = FontId::proportional(10.0);
+        let left = rect.left() + 24.0;
+        let right = rect.right() - 8.0;
+        let top = rect.top() + y;
+        let width = |text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
+
+        // Lo de la derecha primero (costo), para saber cuánto queda para la rama.
+        let mut right_x = right;
+        if let Some((cost, tokens)) = g.cost {
+            let text = crate::share::fmt_cost(cost);
+            let w = width(&text);
+            let r = Rect::from_min_size(egui::pos2(right_x - w, top), vec2(w, 13.0));
+            ui.painter().text(r.left_top(), Align2::LEFT_TOP, &text, font.clone(), self.ui.muted);
+            let resp = ui.interact(r, Id::unique(("git-cost", id)), Sense::hover());
+            resp.on_hover_text(tf("git.cost", &[("cost", &format!("${cost:.2}")), ("tokens", &fmt_tokens(tokens))]));
+            right_x -= w + 8.0;
+        }
+
+        let mut chips: Vec<(String, Color32, String, Option<String>)> = Vec::new();
+        if let Some(pr) = &g.pr {
+            let (mark, color) = match pr.checks {
+                Checks::Pass => (" ✓", self.ui.done),
+                Checks::Fail => (" ✗", ui_kit::FAIL_RED),
+                Checks::Pending => (" ●", self.ui.working),
+                Checks::None => ("", self.ui.accent),
+            };
+            let ci = match pr.checks {
+                Checks::Pass => tf("git.ci_pass", &[("ok", &pr.passed.to_string()), ("all", &pr.total.to_string())]),
+                Checks::Fail => tf("git.ci_fail", &[("ok", &pr.passed.to_string()), ("all", &pr.total.to_string())]),
+                Checks::Pending => tf("git.ci_pending", &[("ok", &pr.passed.to_string()), ("all", &pr.total.to_string())]),
+                Checks::None => t("git.ci_none").to_string(),
+            };
+            let draft = if pr.draft { format!(" · {}", t("git.draft")) } else { String::new() };
+            let hover = tf("git.pr", &[("n", &pr.number.to_string()), ("title", &pr.title), ("ci", &format!("{ci}{draft}"))]);
+            let url = (!pr.url.is_empty()).then(|| pr.url.clone());
+            chips.push((format!("#{}{mark}", pr.number), color, hover, url));
+        }
+        for port in &g.ports {
+            chips.push((
+                format!(":{port}"),
+                self.ui.accent,
+                tf("git.port", &[("p", &port.to_string())]),
+                Some(format!("http://localhost:{port}")),
+            ));
+        }
+        let chips_w: f32 = chips.iter().map(|c| width(&c.0) + 8.0).sum();
+
+        // La rama ocupa lo que sobra (al menos un poco); los chips que no entran se omiten.
+        let mut x = left;
+        if let Some(repo) = g.repo.as_ref().filter(|_| self.git_cfg().branch) {
+            let name = repo.branch.clone().unwrap_or_else(|| repo.head.clone());
+            let mark = if repo.worktree { " ⧉" } else { "" };
+            let room = (right_x - left - chips_w).max(60.0);
+            let mut label = format!("⎇ {name}{mark}");
+            let mut n = name.chars().count();
+            while width(&label) > room && n > 4 {
+                n -= 1;
+                label = format!("⎇ {}{mark}", truncate(&name, n));
+            }
+            let w = width(&label);
+            let r = Rect::from_min_size(egui::pos2(x, top), vec2(w, 13.0));
+            ui.painter().text(r.left_top(), Align2::LEFT_TOP, &label, font.clone(), self.ui.muted);
+            let repo_name = crate::metrics::short_name(&repo.main.to_string_lossy()).to_string();
+            let mut hover = match &repo.branch {
+                Some(b) => tf("git.branch", &[("b", b), ("repo", &repo_name)]),
+                None => tf("git.detached", &[("sha", &repo.head)]),
+            };
+            if repo.worktree {
+                hover = format!("{hover}\n{}", tf("git.worktree", &[("repo", &short_path(&repo.main))]));
+            }
+            ui.interact(r, Id::unique(("git-branch", id)), Sense::hover()).on_hover_text(hover);
+            x += w + 8.0;
+        }
+        for (i, (text, color, hover, url)) in chips.into_iter().enumerate() {
+            let w = width(&text);
+            if x + w > right_x {
+                break;
+            }
+            let r = Rect::from_min_size(egui::pos2(x, top), vec2(w, 13.0));
+            let sense = if url.is_some() { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(r, Id::unique(("git-chip", id, i)), sense);
+            let color = if resp.hovered() && url.is_some() { lift(color, 0.15) } else { color };
+            ui.painter().text(r.left_top(), Align2::LEFT_TOP, &text, font.clone(), color);
+            if resp.hovered() && url.is_some() {
+                ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, color.gamma_multiply(0.6)));
+            }
+            let resp = if url.is_some() { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+            if resp.on_hover_text(hover).clicked()
+                && let Some(u) = &url
+            {
+                platform::open(u);
+            }
+            x += w + 8.0;
+        }
+    }
+}

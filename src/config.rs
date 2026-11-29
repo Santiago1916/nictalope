@@ -26,6 +26,8 @@ pub struct Config {
     pub terminal: TerminalConfig,
     /// Grabación de paneles en asciicast (carpeta y si se graba lo tecleado).
     pub recording: crate::record::RecordingConfig,
+    /// Integración de shell (marcas de prompt OSC 133) y aviso de comandos largos.
+    pub shell: crate::shell_integration::ShellConfig,
     /// acción -> combinación(es), separadas por coma. Ej: `split_right = "cmd+d"`.
     pub keys: HashMap<String, String>,
     /// Comandos que aparecen en "Nueva sesión" del sidebar.
@@ -34,6 +36,22 @@ pub struct Config {
     pub profiles: Vec<Profile>,
     /// Panel de métricas: carpetas de Claude que se leen y precios. Ver metrics.rs.
     pub metrics: crate::metrics::MetricsConfig,
+    /// API para los agentes (`nictalope split|send|read-screen|notify|list`). Ver api.rs.
+    pub api: crate::api::ApiConfig,
+    /// Aviso de agente atascado (dando vueltas en el turno). Ver stuck.rs.
+    pub stuck: crate::stuck::StuckConfig,
+    /// Secretos a la vista: taparlos en pantalla y avisar antes de copiarlos o mandarlos. Ver secrets_guard.rs.
+    pub secrets: crate::secrets_guard::GuardConfig,
+    /// Terminal rápida con atajo global (`[quick_terminal]`). Ver quick.rs.
+    pub quick_terminal: crate::quick::QuickConfig,
+    /// Distribución con que nacen las pestañas nuevas (`[layout] default`). Ver distribution.rs.
+    pub layout: crate::distribution::LayoutConfig,
+    /// Modo despierto: que el equipo no se duerma con agentes en automático. Ver awake.rs.
+    pub awake: crate::awake::AwakeConfig,
+    /// Activadores programados (`[[schedule]]`): un mensaje a un agente a una hora. Ver schedule.rs.
+    pub schedule: Vec<crate::schedule::Entry>,
+    /// Jornada y márgenes de la vista Horario (`[schedule_view]`).
+    pub schedule_view: crate::schedule::ViewConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -77,11 +95,20 @@ pub struct UiConfig {
     pub tips: bool,
     /// Idioma de la interfaz: "auto" (el del sistema), "es", "en" o "pt".
     pub language: String,
+    /// Árbol para lectores de pantalla: "auto" (cuando uno lo pide), "on" (siempre) u "off" (nunca).
+    pub accessibility: String,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { animations: true, animation_time: 0.18, corner_radius: 6, tips: true, language: "auto".into() }
+        Self {
+            animations: true,
+            animation_time: 0.18,
+            corner_radius: 6,
+            tips: true,
+            language: "auto".into(),
+            accessibility: "auto".into(),
+        }
     }
 }
 
@@ -189,7 +216,7 @@ impl Default for SecurityConfig {
 #[serde(default)]
 pub struct PetConfig {
     pub enabled: bool,
-    /// buho, gato, zorro, fantasma, robot, o el nombre de una de `[[pet.custom]]`.
+    /// Una de `pet::BUILTIN` (buho, gato, perro, dragon…) o el nombre de una de `[[pet.custom]]`.
     pub kinds: Vec<String>,
     /// "sidebar" (no tapa el texto) o "terminal" (pasea por abajo del terminal).
     pub place: String,
@@ -251,13 +278,23 @@ pub struct WindowConfig {
     pub padding: f32,
     pub width: f32,
     pub height: f32,
+    /// Opacidad del fondo (0.3–1.0); el texto queda opaco. Ver translucency.rs.
+    pub opacity: f32,
+    /// Desenfocar lo que hay detrás de la ventana (macOS).
+    pub blur: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct SidebarConfig {
     pub visible: bool,
+    /// "left" o "right": de qué lado de la ventana va.
+    pub side: String,
     pub width: f32,
+    /// Porcentaje de la ventana de contexto desde el que la tarjeta avisa y ofrece `/compact` (0 = nunca).
+    pub context_warn: u8,
+    /// Rama, PR, puertos y costo de la rama en cada tarjeta. Ver git_info.rs.
+    pub git: crate::git_info::GitConfig,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -279,6 +316,8 @@ pub struct TerminalConfig {
     pub editor: Option<String>,
     /// Protocolo de teclado kitty para los programas que lo piden (⇧⏎, Esc y Ctrl+letra sin ambigüedad).
     pub kitty_keyboard: bool,
+    /// Miniatura de las imágenes pegadas junto a su marcador (`[Image #1]`). Ver pasted_images.rs.
+    pub image_previews: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -302,9 +341,18 @@ impl Default for Config {
             sidebar: SidebarConfig::default(),
             terminal: TerminalConfig::default(),
             recording: crate::record::RecordingConfig::default(),
+            shell: crate::shell_integration::ShellConfig::default(),
             keys: HashMap::new(),
             profiles: Vec::new(),
             metrics: crate::metrics::MetricsConfig::default(),
+            api: crate::api::ApiConfig::default(),
+            stuck: crate::stuck::StuckConfig::default(),
+            secrets: crate::secrets_guard::GuardConfig::default(),
+            quick_terminal: crate::quick::QuickConfig::default(),
+            layout: crate::distribution::LayoutConfig::default(),
+            awake: crate::awake::AwakeConfig::default(),
+            schedule: Vec::new(),
+            schedule_view: crate::schedule::ViewConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -365,13 +413,19 @@ impl Default for ColorConfig {
 
 impl Default for WindowConfig {
     fn default() -> Self {
-        Self { padding: 8.0, width: 1280.0, height: 800.0 }
+        Self { padding: 8.0, width: 1280.0, height: 800.0, opacity: 1.0, blur: false }
     }
 }
 
 impl Default for SidebarConfig {
     fn default() -> Self {
-        Self { visible: true, width: 250.0 }
+        Self {
+            visible: true,
+            side: "left".into(),
+            width: 250.0,
+            context_warn: crate::context::DEFAULT_THRESHOLD,
+            git: Default::default(),
+        }
     }
 }
 
@@ -386,11 +440,27 @@ impl Default for TerminalConfig {
             restore_sessions: true,
             editor: None,
             kitty_keyboard: true,
+            image_previews: true,
         }
     }
 }
 
 /// Atajos por defecto. El archivo de config los sobrescribe uno a uno.
+/// Atajos que cambian fuera de macOS, donde `cmd` es Ctrl+Shift y `cmd+shift`/`cmd+alt` son ambos
+/// Ctrl+Shift+Alt: ⌘⌥T (tema) chocaría con ⌘⇧T (nueva pestaña con Claude).
+pub const NON_MAC_KEYS: &[(&str, &str)] = &[("next_theme", "cmd+alt+y")];
+
+/// Los atajos de fábrica para macOS (`mac = true`) o para Linux y Windows.
+pub fn default_keys(mac: bool) -> Vec<(&'static str, &'static str)> {
+    DEFAULT_KEYS
+        .iter()
+        .map(|&(action, combos)| {
+            let other = (!mac).then(|| NON_MAC_KEYS.iter().find(|(a, _)| *a == action)).flatten();
+            (action, other.map_or(combos, |&(_, c)| c))
+        })
+        .collect()
+}
+
 pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("new_tab", "cmd+t"),
     ("new_claude", "cmd+shift+t"),
@@ -418,10 +488,20 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("send_to_claude", "cmd+alt+k"),
     // Grabar el panel en asciicast (.cast) y detener la grabación.
     ("record", "cmd+shift+o"),
+    // Marcas del shell (OSC 133): saltar entre prompts y copiar la salida del último comando.
+    ("prev_prompt", "cmd+up"),
+    ("next_prompt", "cmd+down"),
+    ("copy_last_output", "cmd+shift+g"),
     // Panel de métricas: tokens y costo de Claude Code por día, proyecto, modelo, agente y perfil.
     ("metrics", "cmd+shift+u"),
     // Mismo prompt a varios agentes, cada uno en su worktree, para comparar y quedarse con uno.
     ("attempts", "cmd+shift+n"),
+    // Mostrar unos segundos los secretos tapados en pantalla.
+    ("reveal_secrets", "cmd+alt+v"),
+    // Grabadora de vuelo: la línea de tiempo de lo que hizo el agente del panel.
+    ("flight", "cmd+shift+l"),
+    // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘, ya abre config.toml).
+    ("settings", "cmd+alt+,"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -524,11 +604,11 @@ pub fn hex(s: &str) -> Color32 {
     if s.len() >= 6 { Color32::from_rgb(p(0), p(2), p(4)) } else { Color32::from_rgb(255, 0, 255) }
 }
 
-const TEMPLATE: &str = r##"# nictalope — configuración
+pub(crate) const TEMPLATE: &str = r##"# nictalope — configuración
 # Se recarga sola al guardar. Borra este archivo para volver a los valores por defecto.
 
 # Tema: nictalope (negro hacker minimalista), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
-# También se cambia en vivo desde el sidebar o con ⌘⌥T.
+# También se cambia en vivo desde ⚙ Ajustes (pie del sidebar, ⌘⌥,) o con ⌘⌥T.
 theme = "nictalope"
 
 [font]
@@ -542,10 +622,11 @@ animation_time = 0.18
 corner_radius = 6
 tips = true                     # tarjetas de sugerencias en el sidebar
 language = "auto"               # idioma: auto (el del sistema), es, en o pt
+accessibility = "auto"          # lectores de pantalla: auto (cuando uno lo pide), on u off
 
 [pet]
 enabled = true
-kinds = ["buho"]                # buho, gato, zorro, fantasma, robot (puedes poner varias)
+kinds = ["buho"]                # buho, gato, zorro, fantasma, robot, perro, pinguino, rana, pulpo, capibara, ajolote, mapache, dragon (puedes poner varias)
 place = "sidebar"               # sidebar | terminal
 scale = 3.0
 fps = 12
@@ -572,6 +653,12 @@ check = true                    # avisa si hay versión nueva (GET a la API púb
 confirm_multiline_paste = true  # confirma antes de pegar varias líneas en el shell
 allow_clipboard_write = true    # programas pueden copiar al portapapeles (OSC 52); leerlo nunca
 
+# API keys, tokens y claves privadas que aparecen en el terminal (GitHub, OpenAI, Anthropic, AWS, Slack,
+# Google, Stripe, PEM, JWT y `*_KEY=valor`). Se detectan en local; nada sale de la máquina.
+[secrets]
+mask = true                     # se dibujan tapados (ghp_••••a1b2); ⌘⌥V los muestra unos segundos
+warn = true                     # confirma antes de copiarlos, pegarlos o mandarlos a un agente (con opción de mandarlos tapados)
+
 # cauce (https://github.com/ingeniomaps/cauce): si un repo tiene una instancia, el sidebar muestra
 # qué tarea tiene cada agente y lo que espera decisión humana. Solo lectura; necesita Node.js.
 [integrations.cauce]
@@ -587,7 +674,7 @@ background = true               # sesiones en segundo plano (claude agents)
 ide = true                      # nictalope como IDE de Claude: diff nativo de cada edición y contexto (⌘⌥K)
 
 # El mismo puente para Codex, agy y opencode abiertos desde nictalope (sin tocar su configuración):
-# trabajando / listo, archivos editados (choques y revisión) y último mensaje. Codex y opencode
+# trabajando / listo, archivos editados (choques y revisión) y último mensaje. Codex, opencode y agy
 # también mandan sus pedidos de permiso a la bandeja (se responden con `approvals` de arriba).
 [integrations.agents]
 codex = true
@@ -616,10 +703,22 @@ url = ""                        # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
 padding = 8.0
 width = 1280.0
 height = 800.0
+opacity = 1.0                   # fondo translúcido de 0.3 a 1.0 (el texto queda opaco); en Linux y Windows, bajarlo de 1.0 la primera vez pide reiniciar
+blur = false                    # desenfoca lo que hay detrás (macOS; se nota con opacity < 1)
 
 [sidebar]
 visible = true
+side = "left"                   # left | right (también desde ⚙ Ajustes → Distribución)
 width = 250.0
+context_warn = 80               # % de la ventana de contexto desde el que la tarjeta avisa y ofrece /compact (0 = nunca)
+# Cada tarjeta muestra la rama git, el PR abierto con su CI (gh), los puertos que escuchan y el costo de la rama.
+# [sidebar.git]
+# branch = true                 # rama del panel (⧉ = worktree)
+# pr = true                     # PR abierto de la rama (necesita `gh` con sesión; si no, no se muestra)
+# ports = true                  # puertos TCP que escuchan los procesos del panel (clic abre localhost)
+# cost = true                   # costo de las sesiones de Claude en la rama (lee los transcripts como ⌘⇧U)
+# interval_secs = 5             # cada cuánto se refrescan rama, puertos y costo
+# pr_cache_secs = 180           # cuánto dura en caché el PR de una rama
 
 [terminal]
 # shell = "/bin/zsh"            # vacío = $SHELL
@@ -629,6 +728,7 @@ idle_after_ms = 1500            # sin salida durante esto => la sesión pasa a "
 close_on_exit = true
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
 kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
+image_previews = true           # miniatura de las imágenes pegadas junto a su [Image #1]; pasar el ratón la agranda
 # editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
 
 # Grabar un panel (⌘⇧O): asciicast v2, se reproduce con `asciinema play archivo.cast`.
@@ -636,6 +736,79 @@ kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en lo
 # dir = "~/Movies/nictalope"    # vacío = ~/Movies/nictalope (macOS), ~/Videos/nictalope (Linux/Windows)
 input = false                   # true = graba también lo que tecleas (cuidado: contraseñas y tokens)
 # share_dir = "~/Pictures/nictalope"   # tarjetas PNG de «Compartir esta sesión»
+
+# API para los agentes: `nictalope split | send | read-screen | notify | list` desde un panel (docs/API.md).
+# Solo la usan los procesos de los paneles de nictalope (cada panel lleva su token en su entorno), por 127.0.0.1.
+# Ojo: todo lo que corre en un panel (también las herramientas de un agente) hereda ese token.
+[api]
+enabled = true
+read_other_panes = false        # true = `read-screen --pane ID` de un panel que no es el tuyo (ni abriste tú)
+send_other_panes = false        # true = `send --pane ID` a un panel que no es el tuyo (ni abriste tú)
+
+# Marcas de prompt (OSC 133) en zsh y bash, sin tocar tu ~/.zshrc: ⌘↑/⌘↓ saltan entre prompts,
+# ⌘⇧G copia la salida del último comando y clic derecho copia la del comando de abajo del ratón.
+[shell]
+integration = true              # false = el shell arranca tal cual (sin marcas, salvo las que mande él)
+notify_after_secs = 15          # avisar al terminar un comando que tardó más que esto (0 = nunca)
+
+# Agente atascado: la tarjeta del panel avisa cuando el agente da vueltas en el turno (lee su transcript).
+[stuck]
+enabled = true
+repeats = 4                     # la misma herramienta con la misma entrada N veces (seguidas o casi)
+errors = 4                      # el mismo error en los resultados de herramientas N veces
+tokens = 150000                 # tokens de salida sin ningún Edit/Write exitoso (0 = no mirar)
+minutes = 20                    # minutos trabajando sin editar ningún archivo (0 = no mirar)
+notify = true                   # aviso del sistema si la ventana no tiene el foco
+
+# Terminal rápida: un atajo global (funciona aunque nictalope no tenga el foco) baja una terminal
+# desde el borde superior, encima de todo; el mismo atajo la esconde y el foco vuelve a la app de antes.
+# Viene apagada: el atajo es de todo el sistema y le gana a las demás apps (⌃` abre la terminal de VS Code).
+# En macOS no pide permisos de accesibilidad; en Linux funciona con X11 (en Wayland no hay atajos globales).
+# También se abre desde la barra de búsqueda («Terminal rápida»), aunque esté apagada.
+[quick_terminal]
+enabled = false
+hotkey = "ctrl+grave"           # ctrl, alt (opt), shift, cmd + tecla; grave es la tecla `
+height = 40                     # alto en % de la pantalla (10 a 100)
+hide_on_escape = true           # Esc la esconde si el panel está en el prompt (sin programa corriendo)
+autohide = true                 # se esconde sola al pasar a otra ventana
+
+# Distribución con que nacen las pestañas nuevas (⌘T): destacado, columnas, mosaico o pila abren los
+# shells que hagan falta en la misma carpeta. Vacío = un panel. Se elige en ⚙ Ajustes → Distribución.
+[layout]
+default = ""
+
+# Modo despierto: que el equipo no entre en reposo mientras los agentes trabajan solos. El ☕ de la
+# barra de estado lo cambia rápido (apagado → siempre → auto) y la vista Horario lo muestra.
+# Ojo: con la tapa cerrada un portátil macOS duerme igual, salvo con corriente y monitor externo.
+# Despertar el equipo dormido a una hora se puede con `sudo pmset repeat wakeorpoweron MTWRF 03:55:00`
+# (macOS, pide sudo): nictalope no lo hace por ti.
+[awake]
+mode = "off"                    # off | on (siempre) | auto (mientras un agente trabaja o hay un activador cerca)
+display = false                 # true = también la pantalla encendida
+auto_hours = 8                  # en auto: un activador dentro de estas horas mantiene el equipo despierto
+
+# Activadores programados: a una hora, un mensaje corto a un agente. Sirve para alinear las
+# ventanas de uso de 5 h del modelo con tu jornada: un «hola» a las 4:00 abre la ventana 4–9 y
+# otro a las 9:00 la de 9–14, así llegas al trabajo con una ventana nueva que dura hasta las 14.
+# Si la app estaba cerrada o el equipo dormido y ya pasó la hora por más de grace_mins, no se
+# dispara tarde: queda «saltado». Registro: schedule-log.jsonl en la carpeta de datos.
+# Vista Horario en la barra de búsqueda; en la terminal: `nictalope schedule list | run <nombre>`.
+# [[schedule]]
+# name = "abrir ventana temprano"
+# at = "04:00"                  # hora local
+# days = "lun-vie"              # o "todos", "sáb,dom", "laborables", "mon-fri"…
+# agent = "claude"              # claude | codex | gemini | opencode
+# profile = ""                  # perfil de cuenta ([[profiles]]); vacío = el de la carpeta o el por defecto
+# message = "hola"              # lo más corto posible
+# mode = "oneshot"              # oneshot: proceso aparte sin panel (claude -p "hola" --model haiku, sin herramientas) | pane: a un panel de esa carpeta
+# cwd = "~"
+# model = ""                    # oneshot: vacío = el más barato (haiku en Claude)
+# command = ""                  # oneshot: comando propio en vez del del agente ({message} = el mensaje)
+[schedule_view]
+workday = "09:00-18:00"         # tu jornada: la vista dibuja encima las ventanas de 5 h
+window_hours = 5                # largo de la ventana de uso del modelo
+grace_mins = 10                 # pasada la hora por más que esto (app cerrada, equipo dormido) = saltado
+timeout_secs = 180              # corta un oneshot que tarde más que esto
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
@@ -666,7 +839,7 @@ input = false                   # true = graba también lo que tecleas (cuidado:
 # prev_pane = "cmd+[,cmd+alt+left"
 # next_tab = "cmd+shift+],ctrl+tab"
 # prev_tab = "cmd+shift+[,ctrl+shift+tab"
-# next_theme = "cmd+alt+t"
+# next_theme = "cmd+alt+t"       # fuera de macOS, "cmd+alt+y" (Ctrl+Shift+Alt+Y)
 # palette = "ctrl+space,cmd+p"
 # search = "cmd+f"               # buscar en el historial (Enter: anterior, ⇧Enter: siguiente)
 # quick_select = "cmd+e"         # etiquetas sobre links, rutas y hashes: la letra copia, en mayúscula pega
@@ -677,10 +850,19 @@ input = false                   # true = graba también lo que tecleas (cuidado:
 # project_layout = "cmd+alt+l"   # sin atajo de fábrica: abrir el layout del proyecto (.nictalope.toml)
 # send_to_claude = "cmd+alt+k"   # mandarle a Claude la selección o la línea de la revisión
 # record = "cmd+shift+o"         # grabar el panel en asciicast / detener la grabación
+# prev_prompt = "cmd+up"         # ir al prompt anterior (marcas OSC 133 del shell)
+# next_prompt = "cmd+down"       # ir al prompt siguiente
+# copy_last_output = "cmd+shift+g"   # copiar la salida del último comando
 # share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
 # metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
 # attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
+# reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
+# flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
+# quick_terminal = ""            # sin atajo de fábrica dentro de la app (el global va en [quick_terminal])
+# settings = "cmd+alt+,"         # panel de Ajustes: diseños, colores, mascota y transparencia
+# schedule = ""                  # sin atajo de fábrica: vista Horario (activadores y modo despierto)
+# awake = ""                     # sin atajo de fábrica: cambiar el modo despierto (apagado → siempre → auto)
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
@@ -735,6 +917,21 @@ command = "gemini"
 #[cfg(test)]
 mod tests {
     #[test]
+    fn default_shortcuts_never_collide() {
+        for mac in [true, false] {
+            let mut seen = std::collections::HashMap::new();
+            for (action, combos) in super::default_keys(mac) {
+                for c in crate::keys::parse_list(combos) {
+                    let k = format!("{:?}", c.physical(mac));
+                    if let Some(prev) = seen.insert(k.clone(), action) {
+                        assert_eq!(prev, action, "{prev} y {action} usan las mismas teclas ({k}, mac={mac})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn template_parses_and_matches_defaults() {
         let cfg: super::Config = toml::from_str(super::TEMPLATE).unwrap();
         let d = super::Config::default();
@@ -742,5 +939,15 @@ mod tests {
         assert_eq!(cfg.terminal.option_as_alt, d.terminal.option_as_alt);
         assert_eq!(cfg.launchers.len(), d.launchers.len());
         assert_eq!(cfg.recording.input, d.recording.input);
+        assert_eq!(cfg.sidebar.context_warn, d.sidebar.context_warn);
+        assert_eq!(cfg.shell.integration, d.shell.integration);
+        assert_eq!(cfg.shell.notify_after_secs, d.shell.notify_after_secs);
+        assert_eq!(cfg.window.opacity, d.window.opacity);
+        assert_eq!(cfg.window.blur, d.window.blur);
+        assert_eq!(cfg.quick_terminal, d.quick_terminal);
+        assert_eq!(cfg.layout, d.layout);
+        assert_eq!(cfg.sidebar.side, d.sidebar.side);
+        assert_eq!(cfg.awake, d.awake);
+        assert_eq!(cfg.schedule_view, d.schedule_view);
     }
 }

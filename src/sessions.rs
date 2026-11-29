@@ -22,6 +22,8 @@ pub struct PaneProc {
     pub claude: Option<ClaudeInfo>,
     /// Estado de cauce si la carpeta del panel tiene una instancia.
     pub cauce: Option<crate::cauce::CauceInfo>,
+    /// El shell y todos sus descendientes (para ver qué puertos escuchan).
+    pub pids: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -118,9 +120,11 @@ fn scan(sys: &mut System, targets: &[Target], usage: &mut UsageCache) -> Snapsho
         let mut stack = vec![shell];
         let mut agent: Option<(Pid, &'static str)> = None;
         let mut newest: Option<(u64, Pid)> = None;
+        let mut pids = vec![t.shell_pid];
         while let Some(pid) = stack.pop() {
             for &c in children.get(&pid).map(|v| v.as_slice()).unwrap_or(&[]) {
                 stack.push(c);
+                pids.push(c.as_u32());
                 let args = args_of(c);
                 if agent.is_none()
                     && let Some(k) = agent_kind(&args)
@@ -143,7 +147,7 @@ fn scan(sys: &mut System, targets: &[Target], usage: &mut UsageCache) -> Snapsho
         let foreground = fg_pid.map(&args_of).map(|a| program_name(&a)).filter(|n| !n.is_empty());
         let cwd_pid = agent.map(|(p, _)| p).unwrap_or(shell);
         cwd_pids.push(cwd_pid);
-        per_pane.push((t, cwd_pid, foreground, agent.map(|(_, k)| k)));
+        per_pane.push((t, cwd_pid, foreground, agent.map(|(_, k)| k), pids));
     }
 
     // La carpeta solo se pide para los procesos que importan.
@@ -152,11 +156,11 @@ fn scan(sys: &mut System, targets: &[Target], usage: &mut UsageCache) -> Snapsho
         false,
         ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
     );
-    for (t, cwd_pid, foreground, agent) in per_pane {
+    for (t, cwd_pid, foreground, agent, pids) in per_pane {
         let cwd = sys.process(cwd_pid).and_then(|p| p.cwd()).map(Path::to_path_buf);
         let claude =
             (agent == Some("claude")).then(|| usage.claude(t.claude_dir.as_deref(), cwd.as_deref(), t.session_id.as_deref()));
-        snap.panes.insert(t.pane, PaneProc { cwd, foreground, agent, claude, cauce: None });
+        snap.panes.insert(t.pane, PaneProc { cwd, foreground, agent, claude, cauce: None, pids });
     }
     snap
 }

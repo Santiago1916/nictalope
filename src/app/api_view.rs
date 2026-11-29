@@ -1,0 +1,167 @@
+//! La app atiende la API de los agentes (`nictalope split|send|read-screen|notify|list`): el
+//! pedido llega por el canal de los hooks (ver `api.rs`) y se contesta en el mismo cuadro.
+
+use super::*;
+use crate::api::{Access, Call, Request};
+use serde_json::{Value, json};
+
+impl App {
+    pub(super) fn handle_api(&mut self, ev: crate::bridge::BridgeEvent) {
+        // Con la app ocupada (o la ventana dormida) el CLI ya se rindió o está por hacerlo: un pedido
+        // vencido se descarta en vez de ejecutarse tarde (y quizás dos veces, si se reintentó).
+        if crate::api::expired(ev.at, crate::flight::now_ms()) {
+            if let Some(r) = ev.reply {
+                let _ = r.send(crate::api::err("el pedido venció antes de que nictalope lo atendiera"));
+            }
+            return;
+        }
+        let answer = match Call::from_payload(&ev.payload) {
+            Some(call) if self.cfg.api.enabled => match self.run_api(call) {
+                Ok(v) => crate::api::ok(v),
+                Err(e) => crate::api::err(&e),
+            },
+            Some(_) => crate::api::err("la API está apagada en el config ([api] enabled = false)"),
+            None => crate::api::err("pedido inválido"),
+        };
+        if let Some(r) = ev.reply {
+            let _ = r.send(answer);
+        }
+    }
+
+    fn run_api(&mut self, call: Call) -> Result<Value, String> {
+        let Call { caller, request } = call;
+        let cfg = self.cfg.api.clone();
+        let target = |t: Option<PaneId>, access: Access, app: &App| -> Result<PaneId, String> {
+            let id = t.unwrap_or(caller);
+            if !app.panes.contains_key(&id) {
+                return Err(format!("no hay un panel {id} (ver `nictalope list`)"));
+            }
+            crate::api::resolve_target(caller, t, access, &cfg, |id| app.opened_by(caller, id))
+        };
+        match request {
+            Request::Split { target: t, down, cwd, command, focus } => {
+                let at = target(t, Access::Other, self)?;
+                if let Some(c) = cwd.as_ref().filter(|c| !c.is_dir()) {
+                    return Err(format!("no existe la carpeta {}", c.display()));
+                }
+                let id = self.split_at(at, if down { Dir::Column } else { Dir::Row }, cwd, command.as_deref(), focus)?;
+                if let Some(p) = self.panes.get_mut(&id) {
+                    p.opened_by = Some(caller);
+                }
+                Ok(json!({"id": id}))
+            }
+            Request::Send { target: t, text, enter } => {
+                let id = target(t, Access::Send, self)?;
+                // Trae un secreto: se pega cuando la persona lo confirme (o tapado, si lo elige).
+                let held = if enter { self.hold_send(vec![id], &text, None) } else { self.hold_paste(id, &text) };
+                if held {
+                    return Ok(json!({"pending": "el texto parece traer un secreto: nictalope pidió confirmación"}));
+                }
+                if enter {
+                    // Por el Outbox: el pegado ahora y su Enter aparte (si va pegado, la TUI lo toma como salto de línea).
+                    let now = Instant::now();
+                    if text.is_empty() {
+                        self.orch.outbox.enter_at(id, now);
+                    } else {
+                        self.orch.outbox.paste_at(id, text, now);
+                    }
+                    self.tick_outbox();
+                } else if let Some(p) = self.panes.get_mut(&id) {
+                    p.paste(&text);
+                }
+                Ok(Value::Null)
+            }
+            Request::ReadScreen { target: t, lines } => {
+                let id = target(t, Access::Read, self)?;
+                let mut text = crate::api::screen_text(&self.panes[&id].term.lock(), lines);
+                // Lo que lee un agente viaja a su modelo: los secretos van tapados, como en pantalla.
+                if self.cfg.secrets.mask {
+                    text = crate::secrets_guard::redact(&text);
+                }
+                Ok(json!({"text": text}))
+            }
+            Request::Notify { title, body } => {
+                let (t, b) = if body.is_empty() { ("nictalope", title.as_str()) } else { (title.as_str(), body.as_str()) };
+                platform::notify(t, b);
+                self.toast(if body.is_empty() { title } else { format!("{title} — {body}") });
+                Ok(Value::Null)
+            }
+            Request::List => Ok(json!({"panes": self.api_list(caller)})),
+        }
+    }
+
+    /// Divide `at` (no necesariamente el enfocado). Con `focus`, el panel nuevo queda enfocado; si
+    /// no, el foco no se mueve (el agente que lo pidió sigue en lo suyo).
+    fn split_at(
+        &mut self,
+        at: PaneId,
+        dir: Dir,
+        cwd: Option<PathBuf>,
+        command: Option<&str>,
+        focus: bool,
+    ) -> Result<PaneId, String> {
+        let ti = self.tabs.iter().position(|t| leaves(&t.root).contains(&at)).ok_or("el panel no está en ninguna pestaña")?;
+        let cwd = cwd.or_else(|| self.procs.get(&at).and_then(|p| p.cwd.clone()));
+        let a = self.last_area;
+        let half = match dir {
+            Dir::Row => Rect::from_min_size(a.min, vec2(a.width() / 2.0, a.height())),
+            Dir::Column => Rect::from_min_size(a.min, vec2(a.width(), a.height() / 2.0)),
+        };
+        let size = self.grid_size(half);
+        let profile = self.panes.get(&at).and_then(|p| p.profile.clone());
+        let id = self.spawn_pane(cwd, command, size, profile).ok_or("no se pudo abrir el panel")?;
+        let tab = &mut self.tabs[ti];
+        tab.root.split(at, id, dir);
+        if focus {
+            tab.focused = id;
+            self.active = ti;
+        }
+        Ok(id)
+    }
+
+    /// ¿`id` lo abrió `caller` por la API (o uno de los que abrió él, y así)? El panel que lo abrió
+    /// puede ya no estar: entonces la cadena se corta ahí.
+    fn opened_by(&self, caller: PaneId, id: PaneId) -> bool {
+        let mut at = id;
+        for _ in 0..64 {
+            match self.panes.get(&at).and_then(|p| p.opened_by) {
+                Some(parent) if parent == caller => return true,
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Los paneles, en el orden de las pestañas.
+    fn api_list(&self, caller: PaneId) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (ti, tab) in self.tabs.iter().enumerate() {
+            for id in leaves(&tab.root) {
+                let Some(p) = self.panes.get(&id) else { continue };
+                let proc = self.procs.get(&id);
+                let status = if p.hook.as_ref().is_some_and(|h| h.needs_permission) {
+                    "permission"
+                } else {
+                    match p.status {
+                        Status::Idle => "idle",
+                        Status::Working => "working",
+                        Status::Done => "done",
+                        Status::Waiting => "waiting",
+                    }
+                };
+                out.push(json!({
+                    "id": id,
+                    "tab": ti + 1,
+                    "title": self.display_name(id),
+                    "cwd": proc.and_then(|x| x.cwd.as_ref()).map(|c| c.to_string_lossy().into_owned()),
+                    "agent": proc.and_then(|x| x.agent),
+                    "status": status,
+                    "focused": ti == self.active && tab.focused == id,
+                    "caller": id == caller,
+                }));
+            }
+        }
+        out
+    }
+}

@@ -51,6 +51,10 @@ impl App {
         }
         let text = review::prompt(&r.comments, t("review.intro"), t("review.removed"));
         let name = self.display_name(r.pane);
+        // Trae un secreto: se manda al confirmar; los comentarios siguen aquí por si se cancela.
+        if self.hold_send(vec![r.pane], &text, None) {
+            return;
+        }
         if let Some(p) = self.panes.get_mut(&r.pane) {
             p.paste(&text);
             self.orch.outbox.enter_at(r.pane, Instant::now() + crate::orchestrate::ENTER_DELAY);
@@ -65,7 +69,7 @@ impl App {
             return;
         }
         let name = self.display_name(r.pane);
-        let (mut close, mut send, mut copy, mut reload) = (false, false, false, false);
+        let (mut send, mut copy, mut reload) = (false, false, false);
         let mut open_line: Option<(String, Option<u32>)> = None;
         // Línea que se le pone a Claude como @archivo#L (si está conectado a nictalope).
         let mut mention: Option<(String, Option<u32>)> = None;
@@ -74,58 +78,55 @@ impl App {
         let (text, muted, accent, surface, bg) = (c.text, c.muted, c.accent, c.surface, c.bg);
         let radius = CornerRadius::same(self.cfg.ui.corner_radius);
 
-        egui::Panel::top("review-head")
-            .exact_size(40.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(tf("review.title", &[("agent", &name)])).size(14.0).strong().color(text));
-                    ui.label(RichText::new(tf("review.since", &[("base", r.short_base())])).size(11.5).monospace().color(muted))
-                        .on_hover_text(format!("{}\n{}", t("review.since_hint"), short_path(&r.root)));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(RichText::new("✕").size(13.0)).on_hover_text(t("review.close")).clicked() {
-                            close = true;
-                        }
-                        if ui.button(RichText::new("↻").size(13.0)).on_hover_text(t("review.reload")).clicked() {
-                            reload = true;
-                        }
-                        if r.files.iter().any(|f| f.by_agent) && r.files.iter().any(|f| !f.by_agent) {
-                            let before = r.only_agent;
-                            ui.checkbox(&mut r.only_agent, RichText::new(t("review.only_agent")).size(11.5).color(muted));
-                            if before != r.only_agent {
-                                r.selected = r.visible().first().copied().unwrap_or(0);
-                                r.scroll_to_top = true;
-                            }
-                        }
-                    });
-                });
-            });
+        let kit = self.kit();
+        let since = tf("review.since", &[("base", r.short_base())]);
+        let since_hint = format!("{}\n{}", t("review.since_hint"), short_path(&r.root));
+        let head = kit.header(
+            ui,
+            "review-head",
+            &tf("review.title", &[("agent", &name)]),
+            t("review.close"),
+            |ui| {
+                ui.label(RichText::new(since).size(11.5).monospace().color(muted)).on_hover_text(since_hint);
+            },
+            |ui| {
+                if kit.icon_button(ui, "↻", t("review.reload")).clicked() {
+                    reload = true;
+                }
+                if r.files.iter().any(|f| f.by_agent) && r.files.iter().any(|f| !f.by_agent) {
+                    let before = r.only_agent;
+                    kit.toggle(ui, &mut r.only_agent, t("review.only_agent"), None);
+                    if before != r.only_agent {
+                        r.selected = r.visible().first().copied().unwrap_or(0);
+                        r.scroll_to_top = true;
+                    }
+                }
+            },
+        );
+        let mut close = head.close;
 
-        egui::Panel::bottom("review-foot")
-            .exact_size(40.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 7)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(t("review.hint")).size(11.0).color(muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let n = r.comments.len();
-                        let send_btn =
-                            egui::Button::new(RichText::new(t("review.send")).size(12.5).color(if n > 0 { bg } else { muted }))
-                                .fill(if n > 0 { accent } else { surface });
-                        if ui.add_enabled(n > 0, send_btn).clicked() {
-                            send = true;
-                        }
-                        if ui.add_enabled(n > 0, egui::Button::new(RichText::new(t("review.copy")).size(12.0))).clicked() {
-                            copy = true;
-                        }
-                        if n > 0 {
-                            ui.label(RichText::new(tf("review.count", &[("n", &n.to_string())])).size(11.5).color(text));
-                        }
-                    });
-                });
-            });
+        kit.footer(
+            ui,
+            "review-foot",
+            |ui| {
+                kit.hint(ui, t("review.hint"));
+            },
+            |ui| {
+                let n = r.comments.len();
+                let send_btn =
+                    egui::Button::new(RichText::new(t("review.send")).size(12.5).color(if n > 0 { bg } else { muted }))
+                        .fill(if n > 0 { accent } else { surface });
+                if ui.add_enabled(n > 0, send_btn).clicked() {
+                    send = true;
+                }
+                if ui.add_enabled(n > 0, egui::Button::new(RichText::new(t("review.copy")).size(ui_kit::TEXT_BODY))).clicked() {
+                    copy = true;
+                }
+                if n > 0 {
+                    ui.label(RichText::new(tf("review.count", &[("n", &n.to_string())])).size(11.5).color(text));
+                }
+            },
+        );
 
         // Lista de archivos.
         let visible = r.visible();
@@ -223,10 +224,9 @@ impl App {
                                 }
                                 let submit = edit.has_focus()
                                     && ui.input(|i| i.key_pressed(Key::Enter) && (i.modifiers.command || i.modifiers.ctrl));
-                                ui.add_space(4.0);
+                                ui.add_space(ui_kit::SPACE_S);
                                 ui.horizontal(|ui| {
-                                    let ok = ui
-                                        .add(egui::Button::new(RichText::new(t("review.add")).size(12.0).color(bg)).fill(accent));
+                                    let ok = ui.add(kit.primary_button(t("review.add")));
                                     if ok.clicked() || submit {
                                         done = Some(true);
                                     }
@@ -264,10 +264,10 @@ impl App {
                     }
                 }
                 if f.truncated {
-                    ui.add_space(8.0);
+                    ui.add_space(ui_kit::SPACE_M);
                     ui.label(RichText::new(t("review.truncated")).size(11.0).color(muted));
                 }
-                ui.add_space(24.0);
+                ui.add_space(ui_kit::SPACE_XL);
             });
         });
 
@@ -282,8 +282,10 @@ impl App {
             self.toast(tf("review.error", &[("e", &e)]));
         }
         if copy {
-            self.ctx.copy_text(review::prompt(&r.comments, t("review.intro"), t("review.removed")));
-            self.toast(t("review.copied"));
+            // Con un secreto adentro (líneas quitadas del diff, por ejemplo), la guardia pregunta antes.
+            if self.copy_guarded(review::prompt(&r.comments, t("review.intro"), t("review.removed"))) {
+                self.toast(t("review.copied"));
+            }
         }
         if send {
             self.send_review(&mut r);
@@ -428,7 +430,7 @@ impl App {
                         ui.label(RichText::new("✎").color(self.ui.accent));
                         ui.label(RichText::new(&c.text).size(12.5).color(self.ui.text));
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            if ui.small_button("✕").clicked() {
+                            if self.kit().dismiss_button(ui, t("a11y.close")) {
                                 drop = Some(ci);
                             }
                         });

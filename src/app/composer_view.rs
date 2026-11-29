@@ -52,6 +52,12 @@ impl App {
             return;
         }
         let name = self.display_name(c.pane);
+        // Trae un secreto: el borrador queda guardado mientras se confirma.
+        if self.hold_send(vec![c.pane], &text, Some(c.pane)) {
+            self.drafts.insert(c.pane, text);
+            self.focus_pane(c.pane);
+            return;
+        }
         if let Some(p) = self.panes.get_mut(&c.pane) {
             p.paste(&text);
             self.orch.outbox.enter_at(c.pane, Instant::now() + crate::orchestrate::ENTER_DELAY);
@@ -135,6 +141,7 @@ impl App {
         let mut save_now = false;
         let mut open_dir = false;
         let history: Vec<String> = self.prompt_history.items.iter().take(20).cloned().collect();
+        let kit = self.kit();
         egui::Area::new(Id::unique("composer")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(pos).show(
             ctx,
             |ui| {
@@ -148,9 +155,9 @@ impl App {
                         ui.set_width(w - 24.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("✎").color(accent));
-                            ui.label(RichText::new(tf("compose.title", &[("agent", &name)])).size(12.5).strong().color(text_c));
+                            ui.label(kit.lead(tf("compose.title", &[("agent", &name)])).color(text_c));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("✕").on_hover_text(t("compose.close")).clicked() {
+                                if kit.dismiss_button(ui, t("compose.close")) {
                                     close = true;
                                 }
                                 ui.menu_button(RichText::new(t("compose.history")).size(11.5).color(muted), |ui| {
@@ -218,7 +225,7 @@ impl App {
 
                         // Lista de @archivos, debajo del texto.
                         if !matches.is_empty() {
-                            ui.add_space(4.0);
+                            ui.add_space(ui_kit::SPACE_S);
                             egui::Frame::new().fill(surface).corner_radius(radius).inner_margin(Margin::same(4)).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 for (i, m) in matches.iter().enumerate() {
@@ -233,7 +240,7 @@ impl App {
                             ui.label(RichText::new(t("compose.no_files")).size(11.0).color(muted));
                         }
 
-                        ui.add_space(8.0);
+                        ui.add_space(ui_kit::SPACE_M);
                         ui.horizontal(|ui| {
                             match &mut c.saving {
                                 Some(n) => {

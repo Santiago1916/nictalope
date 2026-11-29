@@ -92,6 +92,25 @@ Los tres corren en CI y deben pasar, igual que la verificación de commits.
   - `NICTALOPE_TYPE='texto\n'` (con `NICTALOPE_TYPE_DELAY_MS`) teclea en el panel.
   - `NICTALOPE_DEMO_ARRANGE=1` arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
   - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` aíslan la configuración y el estado.
+  - `NICTALOPE_DEMO_ACTION` abre una vista (`reader`, `flight`, `metrics`, `review:archivo:línea:texto`…); `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_READER` les pasan un transcript.
+
+## Prueba de humo de la interfaz
+
+`scripts/ui-smoke.sh` abre la app real una vez por escenario (arranque con texto, paleta ⌘P, Ajustes en Diseño y en Distribución, lector, métricas, grabadora de vuelo con un transcript sintético, revisión de un diff y vista dividida) y guarda una captura de cada uno. Falla si la app se cae o entra en pánico, si la captura no se generó, si sale de un solo color o si es igual a la del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia; no lee `~/.claude` ni tu `.zshrc`.
+
+```bash
+cargo build && scripts/ui-smoke.sh
+```
+
+- Las capturas (PNG), los logs y `summary.md` quedan en `target/ui-smoke/`. Míralas antes de abrir un PR que toque la interfaz.
+- `--only paleta,revision` corre solo esos escenarios (`--list` los muestra), `--bin` prueba otro binario y `--out` cambia la carpeta.
+- `UI_SMOKE_DELAY_MS` (6000) dice cuándo se toma la captura y `UI_SMOKE_TIMEOUT` (60 s) cuándo se da la app por colgada.
+- Solo necesita `bash`, `git` y `python3` (biblioteca estándar: la conversión a PNG la hace `scripts/ui-shot.py`). En Linux sin pantalla: `xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh`. En Windows, desde Git Bash.
+- Para un escenario nuevo, agrega una línea a `SCENARIOS` en el script con las variables `NICTALOPE_DEMO_*` que lo arman (si falta un gancho, súmalo en la vista, mínimo y comentado).
+
+En la CI, el job `ui` corre el script en Linux (Xvfb + Mesa llvmpipe), macOS y Windows con el binario que ya compiló `build`, sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run.
+
+No se comparan contra capturas de referencia: las fuentes y el render cambian entre máquinas. Si más adelante hace falta, la forma razonable es guardar referencias por sistema en `docs/img/ui-ref/<sistema>/` y comparar con tolerancia (por ejemplo, fracción de píxeles que difieren más de un umbral de color, o un hash perceptual), como aviso en el resumen y no como falla.
 
 ## Versiones y releases (automático)
 

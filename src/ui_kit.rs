@@ -1,0 +1,569 @@
+//! Kit de interfaz: los tokens (espaciado, tamaños de letra, radios), los colores con nombre y los
+//! componentes chicos que comparten las vistas (encabezado con cerrar, tarjeta, chip, interruptor,
+//! botones, modal con Confirmar/Cancelar). No depende de `App`: los colores llegan en un [`Kit`]
+//! armado con el tema (`App::kit()` en `app/ui_kit_view.rs`), que es `Copy` y se pasa sin pedir
+//! prestado a `App`.
+//!
+//! Cada componente le pone nombre accesible a lo que dibuja (AccessKit está activado), sobre todo a
+//! los botones de solo ícono.
+//!
+//! La negrita es de verdad: egui solo trae Ubuntu Light, así que se embebe Geist SemiBold (licencia
+//! SIL OFL 1.1, `assets/fonts/OFL-Geist.txt`, unos 125 KB) como la familia [`BOLD`].
+
+use eframe::egui;
+use egui::{
+    Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Layout, Margin, Response, RichText, Role, Sense,
+    Stroke, Ui, WidgetInfo, vec2,
+};
+use std::sync::Arc;
+
+use crate::i18n::t;
+
+// ── Espaciado ─────────────────────────────────────────────────────────────────────────────────
+/// Entre elementos pegados (un título y su detalle).
+pub const SPACE_XS: f32 = 2.0;
+/// Entre filas de un mismo bloque.
+pub const SPACE_S: f32 = 4.0;
+/// Entre bloques de una tarjeta o de un formulario.
+pub const SPACE_M: f32 = 8.0;
+/// Entre secciones de una vista.
+pub const SPACE_L: f32 = 14.0;
+/// Antes de un bloque aparte (o al pie de una vista larga).
+pub const SPACE_XL: f32 = 24.0;
+
+// ── Tamaños de letra ──────────────────────────────────────────────────────────────────────────
+/// Categorías, notas al pie y subtítulos de tarjeta.
+pub const TEXT_TINY: f32 = 10.5;
+/// Texto secundario: ayudas, barra de estado, etiquetas de campo.
+pub const TEXT_SMALL: f32 = 11.0;
+/// Texto de controles: botones, interruptores, filas de menú.
+pub const TEXT_BODY: f32 = 12.0;
+/// Títulos de tarjeta y de sección.
+pub const TEXT_LEAD: f32 = 12.5;
+/// Encabezado de una vista.
+pub const TEXT_TITLE: f32 = 14.0;
+/// Título de un modal.
+pub const TEXT_HEADING: f32 = 15.0;
+/// El número grande de una tarjeta de métricas.
+pub const TEXT_STAT: f32 = 20.0;
+
+// ── Medidas ───────────────────────────────────────────────────────────────────────────────────
+/// Alto del encabezado (y del pie) de una vista de pantalla completa.
+pub const BAR_H: f32 = 40.0;
+/// Margen interno del encabezado y del pie de una vista.
+pub const BAR_MARGIN: Margin = Margin::symmetric(14, 8);
+/// Radio de los modales.
+pub const MODAL_RADIUS: u8 = 12;
+/// Radio de las ventanas flotantes (paleta, ajustes).
+pub const POPUP_RADIUS: u8 = 14;
+/// Radio mínimo de una tarjeta (con `corner_radius` chico se ven cuadradas).
+pub const CARD_MIN_RADIUS: u8 = 8;
+
+// ── Colores intencionales (no salen del tema) ─────────────────────────────────────────────────
+/// El punto de grabación: rojo en cualquier tema, como en toda grabadora.
+pub const REC_RED: Color32 = Color32::from_rgb(235, 72, 72);
+/// Un CI que falló (en los chips de git): el mismo rojo en todos los temas.
+pub const FAIL_RED: Color32 = Color32::from_rgb(235, 72, 72);
+/// Agente atascado: ámbar fijo, que no se confunda con «trabajando» de ningún tema.
+pub const STUCK_AMBER: Color32 = Color32::from_rgb(245, 170, 60);
+/// Avisos (cuota o contexto casi llenos). En temas claros se oscurece para que se lea.
+pub const WARN_ORANGE: Color32 = Color32::from_rgb(255, 170, 90);
+
+/// Nombre de la familia de letra negrita (`FontFamily::Name`).
+pub const BOLD: &str = "bold";
+const BOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
+
+/// La familia negrita, para `RichText::family` o `FontId::new`.
+pub fn bold_family() -> FontFamily {
+    FontFamily::Name(BOLD.into())
+}
+
+/// Letra negrita del tamaño `size`, para lo que se dibuja con el painter.
+pub fn bold_font(size: f32) -> FontId {
+    FontId::new(size, bold_family())
+}
+
+/// Texto en negrita (sin color: lo pone quien lo usa o el estilo).
+pub fn bold(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text.into()).size(size).family(bold_family())
+}
+
+/// Agrega la familia [`BOLD`] a `defs`. Lo que Geist no trae (⌘, ✓, ▸…) cae en las letras de la
+/// familia proporcional, en el mismo orden. Llamarla después de cargar las letras de respaldo.
+pub fn install_bold(defs: &mut FontDefinitions) {
+    defs.font_data.insert(BOLD.into(), Arc::new(FontData::from_static(BOLD_TTF)));
+    let mut list = vec![BOLD.to_string()];
+    list.extend(defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+    defs.families.insert(bold_family(), list);
+}
+
+/// Aclara (o oscurece, si `k` < 0) un color de forma uniforme.
+pub fn lift(c: Color32, k: f32) -> Color32 {
+    let f = |v: u8| (v as f32 + 255.0 * k).clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
+}
+
+/// Luminancia relativa (WCAG) de un color.
+fn rel_luminance(c: Color32) -> f32 {
+    let ch = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+}
+
+/// Contraste WCAG entre dos colores (de 1 a 21).
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (rel_luminance(a), rel_luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// De las opciones, la que mejor se lee sobre `bg`.
+fn best_on(bg: Color32, options: &[Color32]) -> Color32 {
+    options.iter().copied().max_by(|a, b| contrast(*a, bg).total_cmp(&contrast(*b, bg))).unwrap_or(Color32::RED)
+}
+
+/// Recorta `text` (con «…») para que entre en `max_w` puntos con la letra `font`. Mide de verdad,
+/// así sirve para la negrita, que es más ancha que la letra normal.
+pub fn fit(ctx: &egui::Context, text: &str, font: &FontId, max_w: f32) -> String {
+    let width = |s: String| ctx.fonts_mut(|f| f.layout_no_wrap(s, font.clone(), Color32::WHITE).size().x);
+    if width(text.to_string()) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    // Búsqueda binaria del largo más grande que entra.
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let s: String = chars[..mid].iter().collect::<String>() + "…";
+        if width(s) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars[..lo].iter().collect::<String>() + "…"
+}
+
+/// Lo que devuelve [`Kit::header`].
+pub struct Header {
+    /// Se tocó el botón de cerrar.
+    pub close: bool,
+    /// El título, por si se le quiere poner una ayuda (`on_hover_text`).
+    pub title: Response,
+}
+
+/// Los colores y el radio del tema, listos para los componentes. Se arma con `App::kit()`.
+#[derive(Clone, Copy, Debug)]
+pub struct Kit {
+    pub bg: Color32,
+    pub surface: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub accent: Color32,
+    /// Rojo del tema (el de la paleta ANSI que mejor se lee sobre el fondo de la interfaz).
+    pub danger: Color32,
+    /// Naranja de aviso, legible sobre el fondo.
+    pub warn: Color32,
+    /// `[ui] corner_radius`.
+    pub radius: u8,
+    /// El fondo de la interfaz es claro.
+    pub light: bool,
+}
+
+/// Los colores de la interfaz de los que sale un [`Kit`].
+pub struct Palette<'a> {
+    pub bg: Color32,
+    pub surface: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub accent: Color32,
+    /// Los 16 colores del terminal (de ahí sale el rojo de peligro).
+    pub ansi: &'a [Color32; 16],
+    pub radius: u8,
+}
+
+impl Kit {
+    pub fn new(p: Palette) -> Self {
+        let light = rel_luminance(p.bg) > 0.4;
+        let danger = best_on(p.bg, &[p.ansi[1], p.ansi[9]]);
+        let warn = if light { lift(WARN_ORANGE, -0.3) } else { WARN_ORANGE };
+        Self {
+            bg: p.bg,
+            surface: p.surface,
+            text: p.text,
+            muted: p.muted,
+            accent: p.accent,
+            danger,
+            warn,
+            radius: p.radius,
+            light,
+        }
+    }
+
+    /// Radio de los controles.
+    pub fn corner(&self) -> CornerRadius {
+        CornerRadius::same(self.radius)
+    }
+
+    /// Radio de las tarjetas (nunca menos de [`CARD_MIN_RADIUS`]).
+    pub fn card_corner(&self) -> CornerRadius {
+        CornerRadius::same(self.radius.max(CARD_MIN_RADIUS))
+    }
+
+    /// Un fondo apenas distinto de la superficie (botones sobre una tarjeta).
+    pub fn raised(&self) -> Color32 {
+        lift(self.surface, if self.light { -0.04 } else { 0.05 })
+    }
+
+    // ── Texto ─────────────────────────────────────────────────────────────────────────────────
+
+    /// Título de una vista: negrita, [`TEXT_TITLE`].
+    pub fn title(&self, text: impl Into<String>) -> RichText {
+        bold(text, TEXT_TITLE).color(self.text)
+    }
+
+    /// Título de un modal: negrita, [`TEXT_HEADING`].
+    pub fn heading(&self, text: impl Into<String>) -> RichText {
+        bold(text, TEXT_HEADING).color(self.text)
+    }
+
+    /// Título de tarjeta o de sección: negrita, [`TEXT_LEAD`].
+    pub fn lead(&self, text: impl Into<String>) -> RichText {
+        bold(text, TEXT_LEAD).color(self.text)
+    }
+
+    /// Texto apagado de tamaño `size`.
+    pub fn muted(&self, text: impl Into<String>, size: f32) -> RichText {
+        RichText::new(text.into()).size(size).color(self.muted)
+    }
+
+    /// Título de sección con su espacio debajo.
+    pub fn section_title(&self, ui: &mut Ui, text: &str) -> Response {
+        let r = ui.label(self.lead(text));
+        ui.add_space(SPACE_S);
+        r
+    }
+
+    /// Texto secundario (ayuda, explicación): apagado, [`TEXT_SMALL`].
+    pub fn hint(&self, ui: &mut Ui, text: impl Into<String>) -> Response {
+        ui.label(self.muted(text, TEXT_SMALL))
+    }
+
+    /// Un error en una línea, con el rojo del tema.
+    pub fn error(&self, ui: &mut Ui, text: impl Into<String>) -> Response {
+        ui.label(RichText::new(text.into()).size(TEXT_SMALL).color(self.danger))
+    }
+
+    // ── Botones ───────────────────────────────────────────────────────────────────────────────
+
+    /// Botón de solo ícono con borde: `name` es la ayuda al pasar y su nombre accesible.
+    pub fn icon_button(&self, ui: &mut Ui, icon: &str, name: &str) -> Response {
+        ui.button(RichText::new(icon).size(13.0)).on_hover_text(name).accessible_name(name)
+    }
+
+    /// El ✕ de un encabezado. `name` es la ayuda y el nombre accesible («Cerrar», «Ocultar»…).
+    pub fn close_button(&self, ui: &mut Ui, name: &str) -> bool {
+        self.icon_button(ui, "✕", name).clicked()
+    }
+
+    /// El ✕ sin borde de una tarjeta o un aviso (descartarlo).
+    pub fn dismiss_button(&self, ui: &mut Ui, name: &str) -> bool {
+        ui.add(egui::Button::new(RichText::new("✕").size(TEXT_SMALL).color(self.muted)).frame(false))
+            .on_hover_text(name)
+            .accessible_name(name)
+            .clicked()
+    }
+
+    /// La acción principal: fondo de acento.
+    pub fn primary_button(&self, text: impl Into<String>) -> egui::Button<'static> {
+        egui::Button::new(RichText::new(text.into()).size(TEXT_BODY).color(self.bg)).fill(self.accent)
+    }
+
+    /// Una acción normal con fondo suave (Guardar, Aceptar en un modal).
+    pub fn button(&self, text: impl Into<String>) -> egui::Button<'static> {
+        egui::Button::new(RichText::new(text.into()).size(TEXT_BODY)).fill(self.raised())
+    }
+
+    /// Como [`Kit::button`], en chico (tarjetas del sidebar).
+    pub fn small_button(&self, text: impl Into<String>) -> egui::Button<'static> {
+        egui::Button::new(RichText::new(text.into()).size(TEXT_SMALL)).fill(self.raised())
+    }
+
+    /// Una acción destructiva (Borrar, Descartar): texto y borde en el rojo del tema.
+    pub fn danger_button(&self, text: impl Into<String>) -> egui::Button<'static> {
+        egui::Button::new(RichText::new(text.into()).size(TEXT_BODY).color(self.danger))
+            .fill(self.danger.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0, self.danger.gamma_multiply(0.5)))
+    }
+
+    /// Un enlace sin borde y apagado («Siguiente», «Omitir»).
+    pub fn link_button(&self, text: impl Into<String>) -> egui::Button<'static> {
+        egui::Button::new(RichText::new(text.into()).size(TEXT_SMALL).color(self.muted)).frame(false)
+    }
+
+    // ── Piezas ────────────────────────────────────────────────────────────────────────────────
+
+    /// Una etiqueta chica con fondo del color `color` (estado, cantidad, perfil).
+    pub fn chip(&self, ui: &mut Ui, text: &str, color: Color32) -> Response {
+        let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(TEXT_TINY), color);
+        let pad = vec2(7.0, 2.0);
+        let (rect, resp) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::hover());
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), color.gamma_multiply(0.16));
+            p.galley(rect.min + pad, galley, color);
+        }
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+        resp
+    }
+
+    /// Interruptor con su etiqueta (y una ayuda al pasar, si hay). Toda la fila responde al clic,
+    /// como una casilla, y AccessKit lo ve como casilla marcada o no.
+    pub fn toggle(&self, ui: &mut Ui, on: &mut bool, label: &str, help: Option<&str>) -> Response {
+        let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(TEXT_BODY), self.text);
+        let track = vec2(26.0, 15.0);
+        let gap = 7.0;
+        let h = track.y.max(galley.size().y);
+        let (rect, mut resp) = ui.allocate_exact_size(vec2(track.x + gap + galley.size().x, h), Sense::click());
+        if resp.clicked() {
+            *on = !*on;
+            resp.mark_changed();
+        }
+        let (state, enabled) = (*on, ui.is_enabled());
+        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, state, label));
+        if ui.is_rect_visible(rect) {
+            let k = ui.ctx().animate_bool(resp.id, state);
+            let t_rect = egui::Rect::from_min_size(rect.left_center() - vec2(0.0, track.y / 2.0), track);
+            let round = CornerRadius::same((track.y / 2.0) as u8);
+            let off = lift(self.surface, if self.light { -0.12 } else { 0.12 });
+            let p = ui.painter();
+            p.rect_filled(t_rect, round, lerp_color(off, self.accent, k));
+            if resp.hovered() {
+                p.rect_stroke(t_rect, round, Stroke::new(1.0, self.accent.gamma_multiply(0.6)), egui::StrokeKind::Outside);
+            }
+            let r = track.y / 2.0 - 2.0;
+            let x = egui::lerp(t_rect.left() + r + 2.0..=t_rect.right() - r - 2.0, k);
+            let knob = if state { self.bg } else { self.text.gamma_multiply(0.85) };
+            p.circle_filled(egui::pos2(x, t_rect.center().y), r, knob);
+            let color = if enabled { self.text } else { self.muted };
+            p.galley(egui::pos2(t_rect.right() + gap, rect.center().y - galley.size().y / 2.0), galley, color);
+        }
+        match help {
+            Some(h) => resp.on_hover_text(h),
+            None => resp,
+        }
+    }
+
+    /// El marco de una tarjeta; con `selected`, borde de acento.
+    pub fn card_frame(&self, selected: bool) -> egui::Frame {
+        let stroke = if selected { Stroke::new(1.0, self.accent.gamma_multiply(0.7)) } else { Stroke::NONE };
+        egui::Frame::new().fill(self.surface).stroke(stroke).corner_radius(self.card_corner()).inner_margin(Margin::same(12))
+    }
+
+    /// El marco de una tarjeta del sidebar (sugerencia, actualización, aprobaciones, intentos…):
+    /// superficie con un borde del color `stroke`, que dice de qué se trata.
+    pub fn side_card(&self, stroke: Color32) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.surface)
+            .stroke(Stroke::new(1.0, stroke))
+            .corner_radius(CornerRadius::same(self.radius.saturating_add(2)))
+            .inner_margin(Margin::same(10))
+    }
+
+    /// Una tarjeta con su contenido.
+    pub fn card<R>(&self, ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+        self.card_frame(selected).show(ui, add)
+    }
+
+    /// Tarjeta de un número (métricas, grabadora de vuelo): título apagado con un punto de color
+    /// opcional, el número grande en negrita y un detalle debajo.
+    pub fn stat_card(&self, ui: &mut Ui, width: f32, dot: Option<Color32>, title: &str, big: &str, sub: &str) {
+        self.card(ui, false, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.horizontal(|ui| {
+                    if let Some(color) = dot {
+                        let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, color);
+                    }
+                    ui.label(self.muted(title, TEXT_SMALL));
+                });
+                ui.label(bold(big, TEXT_STAT).color(self.text));
+                ui.label(self.muted(sub, TEXT_TINY));
+            });
+        });
+    }
+
+    // ── Vistas ────────────────────────────────────────────────────────────────────────────────
+
+    fn bar_frame(&self) -> egui::Frame {
+        egui::Frame::new().fill(self.bg).inner_margin(BAR_MARGIN)
+    }
+
+    /// Encabezado de una vista de pantalla completa: título en negrita, lo que agregue `left`
+    /// junto al título, y a la derecha el ✕ (con `close_name` como ayuda y nombre accesible) y lo
+    /// que agregue `right` (de derecha a izquierda).
+    pub fn header(
+        &self,
+        ui: &mut Ui,
+        id: &'static str,
+        title: &str,
+        close_name: &str,
+        left: impl FnOnce(&mut Ui),
+        right: impl FnOnce(&mut Ui),
+    ) -> Header {
+        egui::Panel::top(id)
+            .exact_size(BAR_H)
+            .show_separator_line(false)
+            .frame(self.bar_frame())
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let title = ui.label(self.title(title));
+                    left(ui);
+                    let close = ui
+                        .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let close = self.close_button(ui, close_name);
+                            right(ui);
+                            close
+                        })
+                        .inner;
+                    Header { close, title }
+                })
+                .inner
+            })
+            .inner
+    }
+
+    /// Pie de una vista: `left` de izquierda a derecha y `right` desde el borde derecho.
+    pub fn footer(&self, ui: &mut Ui, id: &'static str, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+        egui::Panel::bottom(id).exact_size(BAR_H).show_separator_line(false).frame(self.bar_frame()).show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                left(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), right);
+            });
+        });
+    }
+
+    // ── Modales ───────────────────────────────────────────────────────────────────────────────
+
+    /// El marco de un modal; con `danger`, borde rojo (la acción no se puede deshacer).
+    pub fn modal_frame(&self, danger: bool) -> egui::Frame {
+        let stroke = if danger { self.danger } else { self.accent.gamma_multiply(0.5) };
+        egui::Frame::new()
+            .fill(self.bg)
+            .stroke(Stroke::new(1.0, stroke))
+            .corner_radius(CornerRadius::same(MODAL_RADIUS))
+            .inner_margin(Margin::same(18))
+    }
+
+    /// Un modal de ancho `width` con título y texto (si `body` no está vacío). AccessKit lo ve como
+    /// diálogo con el título de nombre. `add` dibuja el resto (campos y [`Kit::modal_actions`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn modal<R>(
+        &self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        danger: bool,
+        width: f32,
+        title: &str,
+        body: &str,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::ModalResponse<R> {
+        egui::Modal::new(id).frame(self.modal_frame(danger)).show(ctx, |ui| {
+            ui.set_width(width);
+            let name = title.to_string();
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                n.set_role(Role::Dialog);
+                n.set_label(name);
+            });
+            ui.label(self.heading(title));
+            if !body.is_empty() {
+                ui.label(self.muted(body, 11.5));
+            }
+            add(ui)
+        })
+    }
+
+    /// La fila de Confirmar/Cancelar de un modal: `Some(true)` si se confirmó, `Some(false)` si se
+    /// canceló. Con `danger`, el botón de confirmar es rojo.
+    pub fn modal_actions(&self, ui: &mut Ui, ok: &str, danger: bool) -> Option<bool> {
+        let mut choice = None;
+        ui.horizontal(|ui| {
+            let ok_btn = if danger { self.danger_button(ok) } else { self.button(ok) };
+            if ui.add(ok_btn).clicked() {
+                choice = Some(true);
+            }
+            if ui.button(RichText::new(t("common.cancel")).size(TEXT_BODY)).clicked() {
+                choice = Some(false);
+            }
+        });
+        choice
+    }
+}
+
+fn lerp_color(a: Color32, b: Color32, k: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::hex;
+
+    fn kit(bg: &str) -> Kit {
+        let mut ansi = [Color32::BLACK; 16];
+        ansi[1] = hex("#cf222e");
+        ansi[9] = hex("#ff7b86");
+        let g = hex("#888888");
+        Kit::new(Palette { bg: hex(bg), surface: hex(bg), text: g, muted: g, accent: hex("#0969da"), ansi: &ansi, radius: 6 })
+    }
+
+    #[test]
+    fn el_rojo_de_peligro_se_lee_sobre_el_fondo() {
+        // Sobre blanco gana el rojo oscuro; sobre casi negro, el claro.
+        assert_eq!(kit("#ffffff").danger, hex("#cf222e"));
+        assert_eq!(kit("#0d0d10").danger, hex("#ff7b86"));
+        assert!(kit("#ffffff").light && !kit("#0d0d10").light);
+    }
+
+    #[test]
+    fn el_aviso_se_oscurece_en_temas_claros() {
+        let (claro, oscuro) = (kit("#ffffff"), kit("#141418"));
+        assert_eq!(oscuro.warn, WARN_ORANGE);
+        assert!(contrast(claro.warn, claro.bg) > contrast(WARN_ORANGE, claro.bg));
+    }
+
+    #[test]
+    fn contraste_de_los_extremos() {
+        assert!((contrast(Color32::WHITE, Color32::BLACK) - 21.0).abs() < 0.1);
+        assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn la_negrita_cae_en_la_proporcional() {
+        let mut defs = FontDefinitions::default();
+        install_bold(&mut defs);
+        let list = &defs.families[&bold_family()];
+        assert_eq!(list[0], BOLD);
+        assert_eq!(&list[1..], &defs.families[&FontFamily::Proportional][..]);
+        assert!(defs.font_data.contains_key(BOLD));
+    }
+
+    #[test]
+    fn fit_recorta_con_puntos_suspensivos() {
+        let ctx = egui::Context::default();
+        let mut defs = FontDefinitions::default();
+        install_bold(&mut defs);
+        ctx.set_fonts(defs);
+        // Las letras se cargan al empezar un cuadro: se mide adentro de uno.
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let font = bold_font(12.5);
+            assert_eq!(fit(ui.ctx(), "corto", &font, 500.0), "corto");
+            let cut = fit(ui.ctx(), "un nombre bastante largo para la tarjeta", &font, 80.0);
+            assert!(cut.ends_with('…') && cut.chars().count() < 20, "{cut}");
+        });
+        out.textures_delta.clear();
+    }
+}

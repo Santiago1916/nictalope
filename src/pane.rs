@@ -94,6 +94,8 @@ pub struct Mark {
 pub struct Theme {
     pub fg: Color32,
     pub bg: Color32,
+    /// Fondo pintado detrás de la grilla: `bg` con la opacidad de `[window] opacity` (igual a `bg` si es 1.0).
+    pub fill: Color32,
     pub cursor: Color32,
     pub selection: Color32,
     pub ansi: [Color32; 16],
@@ -107,7 +109,9 @@ impl Theme {
             ansi[i] = hex(&c.normal[i]);
             ansi[i + 8] = hex(&c.bright[i]);
         }
-        Self { fg: hex(&c.foreground), bg: hex(&c.background), cursor: hex(&c.cursor), selection: hex(&c.selection), ansi }
+        let bg = hex(&c.background);
+        let fill = crate::translucency::terminal_fill(bg, &cfg.window);
+        Self { fg: hex(&c.foreground), bg, fill, cursor: hex(&c.cursor), selection: hex(&c.selection), ansi }
     }
 
     fn indexed(&self, i: u8) -> Color32 {
@@ -191,6 +195,8 @@ fn dim(c: Color32) -> Color32 {
 pub struct View<'a> {
     pub focused: bool,
     pub marks: &'a [Mark],
+    /// Celdas que se dibujan tapadas (secretos, ver secrets_guard.rs).
+    pub hidden: &'a [crate::secrets_guard::Hidden],
 }
 
 pub struct Pane {
@@ -228,6 +234,13 @@ pub struct Pane {
     pub shell: String,
     /// Grabación asciicast del panel (ver record.rs).
     pub rec: crate::record::Tap,
+    /// Comandos del shell según sus marcas OSC 133 (ver shell_marks.rs).
+    pub marks: crate::shell_marks::Marks,
+    /// Sube con cada salida del programa: el texto para los lectores de pantalla se rehace solo si cambió.
+    pub changes: u64,
+    /// El panel que lo abrió por la API (`nictalope split`): ese puede leerlo y escribirle aunque
+    /// `[api] read_other_panes` y `send_other_panes` estén apagados.
+    pub opened_by: Option<PaneId>,
 }
 
 impl Pane {
@@ -244,7 +257,7 @@ impl Pane {
         ctx: egui::Context,
     ) -> anyhow::Result<Self> {
         let (cols, rows) = (size.0.max(2), size.1.max(1));
-        let listener = Listener { id, tx, ctx };
+        let listener = Listener { id, tx, ctx: ctx.clone() };
         let term_cfg = term::Config {
             scrolling_history: cfg.terminal.scrollback,
             kitty_keyboard: cfg.terminal.kitty_keyboard,
@@ -259,6 +272,11 @@ impl Pane {
         env.insert("NICTALOPE_PANE_ID".into(), id.to_string());
         if let Some(p) = profile {
             env.extend(crate::profiles::env(p));
+        }
+        // agy avisa por OSC 7501 cuándo pide permiso (para la bandeja); nictalope no contesta su
+        // consulta, así que se le dice que lo emita igual. Si ya la tenías puesta, gana la tuya.
+        if cfg.integrations.agents.agy && std::env::var_os(crate::agy_osc::ENV_VAR).is_none() {
+            env.insert(crate::agy_osc::ENV_VAR.into(), "on".into());
         }
         // Secretos de los servidores MCP de este panel (solo en su entorno).
         env.extend(extra_env);
@@ -276,7 +294,8 @@ impl Pane {
             }
             None => (None, None),
         };
-        let args = shell_args(&shell, command.as_deref());
+        let mut args = shell_args(&shell, command.as_deref());
+        crate::shell_integration::apply(&cfg.shell, &shell, &mut env, &mut args);
         let shell_name = shell.clone();
         // En Windows Options tiene además `escape_args`.
         #[allow(clippy::needless_update)]
@@ -300,7 +319,10 @@ impl Pane {
         let pgrp_fd: Option<std::fs::File> = None;
         // El PTY va envuelto: así la salida se puede grabar sin tocar el parser de alacritty.
         let rec = crate::record::Tap::default();
-        let pty = crate::record::RecPty::new(pty, rec.clone());
+        let marks = crate::shell_marks::Marks::default();
+        let pty = crate::record::RecPty::new(pty, rec.clone())
+            .with_watch(crate::agy_osc::Watch::new(id, ctx.clone()))
+            .with_marks(marks.clone());
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
@@ -328,8 +350,11 @@ impl Pane {
             selecting: false,
             mouse_held: None,
             mouse_last: None,
+            changes: 0,
+            opened_by: None,
             shell: shell_name,
             rec,
+            marks,
         })
     }
 
@@ -383,6 +408,7 @@ impl Pane {
     /// es el shell arrancando o un agente redibujando una conversación retomada, no trabajo nuevo
     /// (si contaran, cada reapertura terminaría en un "Done" y una notificación falsa).
     pub fn on_output(&mut self) {
+        self.changes = self.changes.wrapping_add(1);
         if self.created.elapsed().as_secs() >= 5 && self.last_input.elapsed().as_millis() > 250 {
             self.last_activity = Some(Instant::now());
         }
@@ -514,8 +540,11 @@ impl Pane {
 
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, view: View) {
-        let View { focused, marks } = view;
-        painter.rect_filled(rect, 0.0, theme.bg);
+        let View { focused, marks, hidden } = view;
+        // Translúcido: el fondo ya lo pintó el panel central una sola vez (si se apilara, sería más opaco).
+        if theme.fill.is_opaque() {
+            painter.rect_filled(rect, 0.0, theme.bg);
+        }
         let term = self.term.lock();
         let content = term.renderable_content();
         let offset = content.display_offset as i32;
@@ -561,7 +590,8 @@ impl Pane {
             if content.selection.is_some_and(|s| s.contains(indexed.point)) {
                 bg = theme.selection;
             }
-            let mut underline = flags.intersects(Flags::ALL_UNDERLINES);
+            let mut underline = crate::underline::Style::of(flags);
+            let mut underline_color = cell_ref.underline_color().map(|c| theme.resolve(c, content.colors, false));
             for m in marks.iter().filter(|m| m.range.contains(&indexed.point)) {
                 if let Some(c) = m.bg {
                     bg = c;
@@ -569,18 +599,23 @@ impl Pane {
                 if let Some(c) = m.fg {
                     fg = c;
                 }
-                underline |= m.underline;
+                if m.underline {
+                    // Los links bajo el ratón y las etiquetas: línea simple del color del texto.
+                    underline = Some(crate::underline::Style::Single);
+                    underline_color = None;
+                }
             }
             let width = if flags.contains(Flags::WIDE_CHAR) { 2.0 } else { 1.0 };
             let p = cell_pos(line, col);
             if bg != theme.bg {
                 painter.rect_filled(Rect::from_min_size(p, vec2(cell.x * width, cell.y)), 0.0, bg);
             }
+            let masked = hidden.iter().any(|h| h.line == line && h.cols.contains(&col));
+            let c = if masked { crate::secrets_guard::DOT } else { glyph_fallback(cell_ref.c) };
             if line == cursor_line && col == cursor_col {
-                cursor_char = (cell_ref.c, bg);
+                cursor_char = (if masked { c } else { cell_ref.c }, bg);
             }
 
-            let c = glyph_fallback(cell_ref.c);
             let visible = c != ' ' && c != '\t' && !flags.contains(Flags::HIDDEN);
             if visible {
                 if c.is_ascii() && fg == run_color && run_start.0 == line && run_next_col == col {
@@ -606,9 +641,9 @@ impl Pane {
                 run_next_col = col + 1;
             }
 
-            if underline {
-                let y = p.y + cell.y - 2.0;
-                painter.hline(p.x..=p.x + cell.x * width, y, Stroke::new(1.0, fg));
+            if let Some(style) = underline {
+                let color = underline_color.unwrap_or(fg);
+                crate::underline::paint(painter, style, p.x, p.x + cell.x * width, p.y + cell.y, cell.x, rect.left(), color);
             }
             if flags.contains(Flags::STRIKEOUT) {
                 let y = p.y + cell.y / 2.0;

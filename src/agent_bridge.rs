@@ -436,9 +436,9 @@ impl AgentBridge for Agy {
         }
     }
     fn reply(&self, event: &str, _answer: Option<&str>) -> Option<String> {
-        // Por si alguien engancha `PreToolUse`: exige una decisión (sin ella agy bloquea la
-        // herramienta) y «allow» deja que decida su política de siempre. agy no avisa cuándo va a
-        // pedir permiso, así que la bandeja no puede aprobar por él.
+        // Por si alguien engancha `PreToolUse`: exige una decisión (sin ella, o vacía, agy bloquea
+        // la herramienta). Los pedidos de permiso de agy no pasan por aquí: el hook no sabe cuándo
+        // agy va a preguntar, así que llegan a la bandeja por OSC 7501 (ver `agy_osc.rs`).
         Some(if event == "PreToolUse" { json!({"decision": "allow"}).to_string() } else { "{}".to_string() })
     }
 }

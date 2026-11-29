@@ -14,14 +14,19 @@ alacritty_terminal = "0.26.0"
 anyhow = "1.0.105"
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 dirs = "7.0.0"
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+# accesskit: los lectores de pantalla (VoiceOver, Narrador, Orca) leen la interfaz y el texto de los paneles.
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"] }
 egui_commonmark = { version = "0.26.0", default-features = false, features = ["pulldown_cmark"] }
 # Emoji monocromos para la interfaz (el botón de copiar del lector, títulos con emoji).
 epaint = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 keyring = "4.2.0"
 notify = "9.0.0"
+# Terminal rápida: atajo global del sistema (Carbon en macOS, sin permisos de accesibilidad; Win32; X11).
+global-hotkey = "0.10.0"
 # PNG comprimido para la tarjeta de compartir (ya venía con eframe/arboard).
 png = "0.18.1"
+# Handle nativo de la ventana para el desenfoque de fondo (la misma versión que trae eframe).
+raw-window-handle = "0.6.2"
 # Para envolver el PTY de alacritty al grabar (la misma versión que usa alacritty_terminal).
 polling = "3.11.0"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -31,6 +36,8 @@ sha2 = "0.11.2"
 sys-locale = "0.3.2"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 toml = "1.2.3"
+# Guardar lo que se elige en Ajustes sin borrar los comentarios ni el orden de config.toml (ya venía en el árbol).
+toml_edit = "0.25.21"
 # Servidor WebSocket local para que Claude Code use nictalope como su IDE (sin tokio).
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 uuid = { version = "1.29.3", features = ["v4"] }
@@ -38,9 +45,15 @@ uuid = { version = "1.29.3", features = ["v4"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+# macOS: desenfoque detrás de la ventana translúcida (NSVisualEffectView) y la terminal rápida (foco de la
+# app de antes y pantalla del ratón), con las versiones que ya trae eframe.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAppearance", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSVisualEffectView", "NSWorkspace", "libc", "objc2-core-foundation"] }
+
 # Linux: ventana nativa en X11 y Wayland.
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "x11", "wayland"] }
 
 [profile.release]
 lto = "fat"

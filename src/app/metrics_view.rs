@@ -53,16 +53,16 @@ impl App {
             (s.progress, s.files, s.done_once)
         };
         let c = &self.ui;
-        let (text, muted, bg) = (c.text, c.muted, c.bg);
-        let mut close = false;
+        let muted = c.muted;
 
-        egui::Panel::top("metrics-head")
-            .exact_size(40.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(t("metrics.title")).size(14.0).strong().color(text));
+        let kit = self.kit();
+        let close = kit
+            .header(
+                ui,
+                "metrics-head",
+                t("metrics.title"),
+                t("metrics.close"),
+                |ui| {
                     ui.add_space(10.0);
                     for (days, key) in [
                         (Some(7), "metrics.range_7"),
@@ -81,24 +81,22 @@ impl App {
                             panel.dim = d;
                         }
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(RichText::new("✕").size(13.0)).on_hover_text(t("metrics.close")).clicked() {
-                            close = true;
+                },
+                |ui| {
+                    let status = match progress {
+                        Some((done, total)) if total > 0 => {
+                            tf("metrics.indexing", &[("done", &done.to_string()), ("total", &total.to_string())])
                         }
-                        let status = match progress {
-                            Some((done, total)) if total > 0 => {
-                                tf("metrics.indexing", &[("done", &done.to_string()), ("total", &total.to_string())])
-                            }
-                            Some(_) => t("metrics.loading").to_string(),
-                            None => tf("metrics.updated", &[("n", &files.to_string())]),
-                        };
-                        ui.label(RichText::new(status).size(11.0).color(muted));
-                        if progress.is_some() {
-                            ui.add(egui::Spinner::new().size(12.0).color(muted));
-                        }
-                    });
-                });
-            });
+                        Some(_) => t("metrics.loading").to_string(),
+                        None => tf("metrics.updated", &[("n", &files.to_string())]),
+                    };
+                    ui.label(RichText::new(status).size(ui_kit::TEXT_SMALL).color(muted));
+                    if progress.is_some() {
+                        ui.add(egui::Spinner::new().size(12.0).color(muted));
+                    }
+                },
+            )
+            .close;
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg).inner_margin(Margin::same(16))).show(
             ui,
@@ -112,7 +110,7 @@ impl App {
                         return;
                     }
                     self.metrics_cards(ui, &report);
-                    ui.add_space(14.0);
+                    ui.add_space(ui_kit::SPACE_L);
                     // Gráfico: barras por día o las primeras filas de la dimensión.
                     ui.horizontal(|ui| {
                         let title = if panel.dim == Dim::Day {
@@ -120,7 +118,7 @@ impl App {
                         } else {
                             tf("metrics.chart_by", &[("dim", &Self::dim_name(panel.dim).to_lowercase())])
                         };
-                        ui.label(RichText::new(title).size(12.5).strong().color(text));
+                        ui.label(kit.lead(title));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.selectable_label(!panel.by_cost, RichText::new(t("metrics.tokens")).size(11.0)).clicked() {
                                 panel.by_cost = false;
@@ -158,21 +156,11 @@ impl App {
 
     fn metrics_cards(&self, ui: &mut egui::Ui, r: &Report) {
         let c = &self.ui;
+        let kit = self.kit();
         let card = |ui: &mut egui::Ui, title: &str, w: &Window, sub: String| {
-            egui::Frame::new()
-                .fill(c.surface)
-                .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius.max(8)))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(200.0);
-                        ui.label(RichText::new(title).size(11.0).color(c.muted));
-                        ui.label(RichText::new(money(w.cost)).size(22.0).strong().color(c.text));
-                        let n = tokens(w.tokens.total());
-                        ui.label(RichText::new(tf("metrics.tok", &[("n", &n)])).size(11.5).color(c.text));
-                        ui.label(RichText::new(sub).size(10.5).color(c.muted));
-                    });
-                });
+            let n = tokens(w.tokens.total());
+            let tok = tf("metrics.tok", &[("n", &n)]);
+            kit.stat_card(ui, 200.0, None, title, &money(w.cost), &format!("{tok}\n{sub}"));
         };
         let now = metrics::now();
         let ends = |w: &Window| match w.ends {
@@ -187,7 +175,7 @@ impl App {
         });
         // Con varias cuentas, cada una tiene sus propios límites.
         if r.per_root.len() > 1 {
-            ui.add_space(8.0);
+            ui.add_space(ui_kit::SPACE_M);
             egui::Grid::new("metrics-roots").num_columns(5).spacing([18.0, 4.0]).show(ui, |ui| {
                 for h in ["metrics.dim.profile", "metrics.block", "", "metrics.week", ""] {
                     ui.label(RichText::new(if h.is_empty() { "" } else { t(h) }).size(10.5).color(c.muted));
@@ -260,7 +248,7 @@ impl App {
         }
         if let Some((day, t, cost)) = tip {
             resp.on_hover_ui_at_pointer(|ui| {
-                ui.label(RichText::new(metrics::day_label(day)).strong());
+                ui.label(ui_kit::bold(metrics::day_label(day), ui_kit::TEXT_LEAD));
                 ui.label(format!("{} · {}", money(cost), tf("metrics.tok", &[("n", &tokens(t.total()))])));
                 ui.label(tf("metrics.messages", &[("n", &t.messages.to_string())]));
             });

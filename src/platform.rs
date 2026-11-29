@@ -114,23 +114,52 @@ pub fn open_text(path: &Path) {
     };
 }
 
+/// Texto que sale de la app (aviso del sistema, push): sin caracteres de control y con los secretos
+/// tapados. Lo que llega acá puede venir de un panel (título por OSC 2, comando por OSC 133, el
+/// pedido de un agente), así que nunca se mete en un script: va como dato aparte.
+pub fn outgoing(s: &str) -> String {
+    crate::secrets_guard::redact(&s.chars().filter(|c| !c.is_control()).collect::<String>())
+}
+
+/// El script de AppleScript es fijo: el título y el cuerpo llegan como argumentos (`argv`).
+const MAC_NOTIFY: [&str; 3] = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
+
+/// El script de PowerShell es fijo: el título y el cuerpo llegan por variables de entorno.
+const WINDOWS_NOTIFY: &str = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+     $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+     $x = $t.GetElementsByTagName('text'); $x[0].AppendChild($t.CreateTextNode($env:NT_TITLE)) > $null; $x[1].AppendChild($t.CreateTextNode($env:NT_BODY)) > $null; \
+     [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))";
+
+/// El comando del aviso en cada sistema: programa, argumentos y variables de entorno.
+fn notify_command(os: &str, title: &str, body: &str) -> (&'static str, Vec<String>, Vec<(&'static str, String)>) {
+    let (title, body) = (outgoing(title), outgoing(body));
+    match os {
+        "macos" => {
+            let mut args: Vec<String> = MAC_NOTIFY.iter().flat_map(|l| ["-e".to_string(), l.to_string()]).collect();
+            // `--`: un título que empieza con `-e` es un argumento, no otra línea del script.
+            args.extend(["--".to_string(), title, body]);
+            ("osascript", args, Vec::new())
+        }
+        "windows" => {
+            let args = ["-NoProfile", "-WindowStyle", "Hidden", "-Command", WINDOWS_NOTIFY].map(String::from).to_vec();
+            ("powershell", args, vec![("NT_TITLE", title), ("NT_BODY", body)])
+        }
+        // `--`: un título que empieza con guion no es una opción.
+        _ => ("notify-send", vec!["--app-name=nictalope".into(), "--".into(), title, body], Vec::new()),
+    }
+}
+
 /// Notificación de escritorio.
 pub fn notify(title: &str, body: &str) {
-    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>().replace(['"', '\''], "’");
-    let (title, body) = (clean(title), clean(body));
-    let _ = if cfg!(target_os = "macos") {
-        Command::new("osascript").arg("-e").arg(format!("display notification \"{body}\" with title \"{title}\"")).spawn()
+    let os = if cfg!(target_os = "macos") {
+        "macos"
     } else if cfg!(windows) {
-        let script = format!(
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
-             $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
-             $x = $t.GetElementsByTagName('text'); $x[0].AppendChild($t.CreateTextNode('{title}')) > $null; $x[1].AppendChild($t.CreateTextNode('{body}')) > $null; \
-             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))"
-        );
-        Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).spawn()
+        "windows"
     } else {
-        Command::new("notify-send").args(["--app-name=nictalope", &title, &body]).spawn()
+        "linux"
     };
+    let (program, args, envs) = notify_command(os, title, body);
+    let _ = Command::new(program).args(args).envs(envs).spawn();
 }
 
 /// Lee texto del portapapeles (para Ctrl+Shift+V en Linux y Windows; en macOS llega como evento).
@@ -233,19 +262,113 @@ pub fn which(name: &str) -> Option<std::path::PathBuf> {
     found.into_iter().next()
 }
 
+/// Los argumentos de `curl` para el push. El cuerpo no va acá: sale por la entrada estándar
+/// (`--data-binary @-`), así un texto que empieza con `@` no hace que curl suba un archivo.
+fn push_args(url: &str, title: &str) -> Vec<String> {
+    let title = outgoing(title);
+    ["-fsS", "-m", "8", "-H", &format!("Title: {title}"), "--data-binary", "@-", "--", url].map(String::from).to_vec()
+}
+
 /// Aviso al celular por HTTP (ntfy u otro servicio que acepte un POST con texto). Opt-in.
 pub fn push(url: &str, title: &str, body: &str) {
     if url.is_empty() || !url.starts_with("https://") {
         return;
     }
-    let (url, title, body) = (url.to_string(), title.to_string(), body.to_string());
+    let (args, body) = (push_args(url, title), outgoing(body));
     std::thread::spawn(move || {
-        let _ = Command::new(curl())
-            .args(["-fsS", "-m", "8", "-H"])
-            .arg(format!("Title: {title}"))
-            .arg("-d")
-            .arg(body)
-            .arg(url)
-            .output();
+        use std::io::Write;
+        use std::process::Stdio;
+        let Ok(mut child) =
+            Command::new(curl()).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        else {
+            return;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(body.as_bytes());
+        }
+        let _ = child.wait();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Textos que intentan salirse de las comillas de cada lenguaje.
+    const EVIL: &[&str] = &[
+        "x\" & (do shell script \"touch /tmp/pwn\") & \"",
+        "x\\\" & (do shell script \"touch /tmp/pwn\") & \\\"",
+        "x’); Start-Process calc; (‘",
+        "x‘) ; iex 'calc' ; (’",
+        "$(calc) `calc` ${env:PATH}",
+        "-e do shell script \"id\"",
+    ];
+
+    #[test]
+    fn mac_notification_passes_text_as_arguments() {
+        for evil in EVIL {
+            let (program, args, envs) = notify_command("macos", evil, evil);
+            assert_eq!(program, "osascript");
+            assert!(envs.is_empty());
+            // El script es siempre el mismo; el texto queda en los dos últimos argumentos, tal cual.
+            let script: Vec<&str> = args.iter().skip(1).step_by(2).take(3).map(String::as_str).collect();
+            assert_eq!(script, MAC_NOTIFY);
+            assert_eq!(&args[6..], ["--".to_string(), evil.to_string(), evil.to_string()]);
+            assert_eq!(args.len(), 9);
+        }
+    }
+
+    #[test]
+    fn windows_notification_passes_text_by_environment() {
+        for evil in EVIL {
+            let (program, args, envs) = notify_command("windows", evil, "cuerpo");
+            assert_eq!(program, "powershell");
+            assert_eq!(args.last().map(String::as_str), Some(WINDOWS_NOTIFY));
+            assert!(!args.iter().any(|a| a.contains("calc") || a.contains("pwn")), "{args:?}");
+            assert_eq!(envs, vec![("NT_TITLE", evil.to_string()), ("NT_BODY", "cuerpo".to_string())]);
+        }
+        // El script lee las variables, no tiene texto propio entre comillas que se pueda cerrar.
+        assert!(
+            WINDOWS_NOTIFY.contains("CreateTextNode($env:NT_TITLE)") && WINDOWS_NOTIFY.contains("CreateTextNode($env:NT_BODY)")
+        );
+    }
+
+    #[test]
+    fn linux_notification_ends_the_options() {
+        let (program, args, _) = notify_command("linux", "-u critical", "cuerpo");
+        assert_eq!(program, "notify-send");
+        assert_eq!(args, ["--app-name=nictalope", "--", "-u critical", "cuerpo"]);
+    }
+
+    #[test]
+    fn outgoing_text_hides_secrets_and_control_chars() {
+        let key = format!("sk-ant-api03-{}", "a".repeat(90));
+        let (_, args, _) = notify_command("linux", "t\x1b]0;x\x07", &format!("export KEY={key}"));
+        assert!(!args[3].contains(&key), "{}", args[3]);
+        assert!(!args[2].chars().any(char::is_control));
+        assert!(!push_args("https://ntfy.sh/x", &key).iter().any(|a| a.contains(&key)));
+    }
+
+    #[test]
+    fn push_body_goes_by_stdin() {
+        let args = push_args("https://ntfy.sh/tema", "nictalope\r\nX-Evil: 1");
+        assert_eq!(args[4], "Title: nictalopeX-Evil: 1");
+        // Un cuerpo `@/etc/passwd` nunca es un argumento: curl lee el cuerpo de la entrada estándar.
+        assert_eq!(&args[5..], ["--data-binary", "@-", "--", "https://ntfy.sh/tema"]);
+        assert!(!args.iter().any(|a| a == "-d"));
+    }
+
+    /// El mecanismo de verdad: `osascript` devuelve el argumento tal cual, sin interpretarlo.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn osascript_keeps_arguments_as_data() {
+        for evil in EVIL {
+            let out = Command::new("osascript")
+                .args(["-e", "on run argv", "-e", "return item 1 of argv", "-e", "end run", "--", evil])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'), *evil);
+        }
+    }
 }
