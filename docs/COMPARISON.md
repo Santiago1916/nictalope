@@ -7,9 +7,9 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 | Función | nictalope | Warp | Ghostty | iTerm2 | WezTerm | Kitty | Alacritty | Wave | Tabby | cmux | herdr |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Render por GPU | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ~ | ✓ | — |
-| Ligaduras | ✗ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ? | ✓ | ✓ | — |
-| Emoji a color | ~ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| Imágenes (kitty / sixel) | ✗ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ? | ? | ✓ | ? |
+| Ligaduras | ✓ (opt-in) | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ? | ✓ | ✓ | — |
+| Emoji a color | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| Imágenes (kitty / sixel) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ? | ? | ✓ | ? |
 | Protocolo de teclado kitty | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ? | ? | ✓ | ? |
 | Mouse reporting (SGR) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ? |
 | IME y teclas muertas | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
@@ -62,10 +62,8 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 ## Lo que nos falta, por valor
 
 1. **Detach/attach (daemon dueño de los PTY):** un daemon (p. ej. con `launchd` en macOS) para cerrar la ventana y volver sin perder procesos. Hoy al cerrar se restauran el layout, la carpeta y la conversación con `claude --resume`, pero los procesos mueren. Modelos: herdr y WezTerm. *(alta)*
-2. **Imágenes en la grilla (kitty / sixel):** protocolo gráfico de kitty y sixel para ver en la grilla capturas y gráficos que imprimen los programas y los agentes (hoy solo hay miniatura al pegar o soltar una imagen sobre `[Image #1]`). *(alta)*
-3. **Ligaduras y emoji a color:** el texto de la grilla sale de las fuentes de egui, sin shaping (las ligaduras no se arman) y con emoji monocromos. *(alta)*
-4. **Tokens por sesión fuera de Claude:** Codex, `agy` y opencode tienen estado exacto, archivos tocados y permisos, pero no su consumo de tokens. *(media)*
-5. **Quick terminal en Wayland:** Wayland no permite atajos globales directos a las apps; habría que pasar por el portal `GlobalShortcuts`. *(media)*
+2. **Tokens por sesión fuera de Claude:** Codex, `agy` y opencode tienen estado exacto, archivos tocados y permisos, pero no su consumo de tokens. *(media)*
+3. **Quick terminal en Wayland:** Wayland no permite atajos globales directos a las apps; habría que pasar por el portal `GlobalShortcuts`. *(media)*
 
 Está priorizado en [ROADMAP.md](../ROADMAP.md).
 

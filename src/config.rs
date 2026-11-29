@@ -60,6 +60,8 @@ pub struct Config {
     pub budget: crate::budget::BudgetConfig,
     /// Verificar al terminar el turno (`[verify] enabled`): el comando lo declara cada repo. Ver verify.rs.
     pub verify: crate::verify::VerifyConfig,
+    /// Imágenes en la terminal (protocolo gráfico de kitty y sixel). Ver graphics.rs.
+    pub images: crate::graphics::ImagesConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -89,6 +91,11 @@ pub struct FontConfig {
     pub path: Option<String>,
     pub size: f32,
     pub line_height: f32,
+    /// Ligaduras de la fuente (`->`, `=>`, `!=` en Fira Code o JetBrains Mono). Apagadas, una celda
+    /// por carácter, como en una terminal clásica (ver glyphs.rs).
+    pub ligatures: bool,
+    /// Emoji a color con la fuente de emoji del sistema; sin ella (o apagado), monocromos.
+    pub color_emoji: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -365,6 +372,7 @@ impl Default for Config {
             notify: crate::osc_notify::NotifyConfig::default(),
             budget: crate::budget::BudgetConfig::default(),
             verify: crate::verify::VerifyConfig::default(),
+            images: crate::graphics::ImagesConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -378,7 +386,7 @@ impl Default for Config {
 
 impl Default for FontConfig {
     fn default() -> Self {
-        Self { path: None, size: 13.0, line_height: 1.25 }
+        Self { path: None, size: 13.0, line_height: 1.25, ligatures: false, color_emoji: true }
     }
 }
 
@@ -627,6 +635,8 @@ theme = "nictalope"
 # path = "/Library/Fonts/JetBrainsMono-Regular.ttf"   # vacío = SF Mono del sistema
 size = 13.0
 line_height = 1.25
+ligatures = false               # -> => != unidos, si la fuente los trae (Fira Code, JetBrains Mono)
+color_emoji = true              # emoji a color con la fuente del sistema (👍 🚀 ✅)
 
 [ui]
 animations = true               # pulso de estado, transiciones, sidebar deslizable
@@ -986,6 +996,8 @@ mod tests {
         let cfg: super::Config = toml::from_str(super::TEMPLATE).unwrap();
         let d = super::Config::default();
         assert_eq!(cfg.font.size, d.font.size);
+        assert_eq!(cfg.font.ligatures, d.font.ligatures);
+        assert_eq!(cfg.font.color_emoji, d.font.color_emoji);
         assert_eq!(cfg.terminal.option_as_alt, d.terminal.option_as_alt);
         assert_eq!(cfg.launchers.len(), d.launchers.len());
         assert_eq!(cfg.recording.input, d.recording.input);

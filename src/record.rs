@@ -345,6 +345,13 @@ impl<P> RecPty<P> {
         self.marks = Some(crate::shell_marks::Tracker::new(marks));
         self
     }
+
+    /// Con imágenes (graphics.rs): el filtro va en el mismo lector que las marcas (llamar después
+    /// de `with_marks`).
+    pub fn with_images(mut self, filter: crate::graphics::Filter) -> Self {
+        self.marks.get_or_insert_with(Default::default).graphics = Some(filter);
+        self
+    }
 }
 
 impl<P: EventedReadWrite> io::Read for RecPty<P> {
@@ -361,7 +368,10 @@ impl<P: EventedReadWrite> io::Read for RecPty<P> {
             }
         };
         if let Some(m) = marks {
-            return m.read(inner.reader(), buf, &mut raw_out);
+            let read = m.read(inner.reader(), buf, &mut raw_out);
+            // Las respuestas a las imágenes van directo al PTY, antes que las de alacritty.
+            m.flush_replies(inner.writer());
+            return read;
         }
         let n = inner.reader().read(buf)?;
         if n > 0 {
@@ -391,7 +401,12 @@ impl<P: EventedReadWrite> EventedReadWrite for RecPty<P> {
 
     unsafe fn register(&mut self, poller: &Arc<Poller>, event: Event, mode: PollMode) -> io::Result<()> {
         // SAFETY: mismo contrato que el PTY envuelto, que vive mientras viva este.
-        unsafe { self.inner.register(poller, event, mode) }
+        unsafe { self.inner.register(poller, event, mode)? };
+        if let Some(m) = &mut self.marks {
+            // SAFETY: se borra en `deregister`, como el PTY.
+            unsafe { m.wake.register(poller, event, mode) };
+        }
+        Ok(())
     }
 
     fn reregister(&mut self, poller: &Arc<Poller>, event: Event, mode: PollMode) -> io::Result<()> {
@@ -399,6 +414,9 @@ impl<P: EventedReadWrite> EventedReadWrite for RecPty<P> {
     }
 
     fn deregister(&mut self, poller: &Arc<Poller>) -> io::Result<()> {
+        if let Some(m) = &mut self.marks {
+            m.wake.deregister(poller);
+        }
         self.inner.deregister(poller)
     }
 
