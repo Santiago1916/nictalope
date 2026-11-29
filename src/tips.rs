@@ -49,6 +49,12 @@ pub const TIPS: &[Tip] = &[
         button: "",
     },
     Tip {
+        title: "¿Usas cauce?",
+        body: "Si un repo tiene una instancia de cauce, el sidebar muestra la tarea de cada agente y lo que espera tu decisión.",
+        action: TipAction::None,
+        button: "",
+    },
+    Tip {
         title: "Dibuja tu propia mascota",
         body: "En [[pet.custom]] cada letra es un pixel. Guarda y aparece al instante.",
         action: TipAction::OpenConfig,

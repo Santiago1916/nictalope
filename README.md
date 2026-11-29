@@ -180,6 +180,15 @@ paths = ["~/Documents/Working"]
 
 «Nueva sesión» pregunta con qué perfil abrir, y los paneles en esas carpetas lo eligen solos. El sidebar y la barra de estado muestran el perfil y la cuenta de GitHub de cada panel.
 
+## Integración con cauce
+
+Si un repo tiene una instancia de [cauce](https://github.com/ingeniomaps/cauce) (planificación verificable para agentes), nictalope la detecta sola:
+- **Sidebar:** agrupa por repo y muestra **◆ cauce** con lo que espera decisión humana, las ideas del inbox y el trabajo recurrente vencido.
+- **Cada sesión de agente:** muestra la tarea que tiene tomada su runner (por ejemplo `claude · Working · 012-login-con-google`). La barra de estado también la muestra.
+- **Menú «◆ cauce»:** abre `/onboard`, `/flow` o `/autobuild` con Claude en la raíz del repo.
+
+Es de solo lectura: usa los comandos `--json` de su CLI cada 30 s, en un hilo aparte y con timeout, y nunca escribe en la instancia. Necesita Node.js. Se apaga con `[integrations.cauce] enabled = false`.
+
 ## Privacidad
 
 Sin telemetría. La única llamada de red es el aviso de versiones (opcional). Toda la información de procesos y tokens se lee en local (`ps`, `lsof` y los transcripts de los agentes en tu disco).

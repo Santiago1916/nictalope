@@ -113,3 +113,34 @@ pub fn gh_candidates() -> &'static [&'static str] {
         &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh", "gh"]
     }
 }
+
+/// `node` para integraciones como cauce. Desde el Dock o el menú de apps no siempre está el PATH
+/// del shell, así que también se buscan nvm, Volta, fnm y Homebrew.
+pub fn node() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let exe = if cfg!(windows) { "node.exe" } else { "node" };
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join(exe);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let home = dirs::home_dir()?;
+    let mut found: Vec<PathBuf> =
+        ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node", "C:\\Program Files\\nodejs\\node.exe"]
+            .iter()
+            .map(PathBuf::from)
+            .chain([home.join(".volta/bin").join(exe)])
+            .filter(|p| p.is_file())
+            .collect();
+    // nvm: la versión más nueva instalada.
+    if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+        let mut versions: Vec<PathBuf> =
+            rd.filter_map(|e| e.ok()).map(|e| e.path().join("bin").join(exe)).filter(|p| p.is_file()).collect();
+        versions.sort();
+        found.extend(versions.pop());
+    }
+    found.into_iter().next()
+}
