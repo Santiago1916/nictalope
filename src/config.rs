@@ -381,6 +381,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     // Buscar en el historial y selección rápida (copiar links, rutas y hashes con una etiqueta).
     ("search", "cmd+f"),
     ("quick_select", "cmd+e"),
+    // Revisar lo que cambió el agente del panel y comentarle por línea.
+    ("review", "cmd+shift+r"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -602,6 +604,7 @@ kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en lo
 # palette = "ctrl+space,cmd+p"
 # search = "cmd+f"               # buscar en el historial (Enter: anterior, ⇧Enter: siguiente)
 # quick_select = "cmd+e"         # etiquetas sobre links, rutas y hashes: la letra copia, en mayúscula pega
+# review = "cmd+shift+r"         # revisar los cambios del agente y comentarle por línea
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"

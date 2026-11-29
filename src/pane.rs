@@ -64,6 +64,8 @@ pub struct HookState {
     pub subagents: Vec<String>,
     /// Archivos que editó en esta sesión.
     pub files: Vec<String>,
+    /// Repo y commit al arrancar la sesión: la base de la revisión de cambios.
+    pub base: Option<(std::path::PathBuf, String)>,
     pub last_message: Option<String>,
     pub compacting: bool,
     pub quota: Quota,
