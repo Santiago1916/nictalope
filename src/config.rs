@@ -423,6 +423,21 @@ impl Default for TerminalConfig {
 }
 
 /// Atajos por defecto. El archivo de config los sobrescribe uno a uno.
+/// Atajos que cambian fuera de macOS, donde `cmd` es Ctrl+Shift y `cmd+shift`/`cmd+alt` son ambos
+/// Ctrl+Shift+Alt: ⌘⌥T (tema) chocaría con ⌘⇧T (nueva pestaña con Claude).
+pub const NON_MAC_KEYS: &[(&str, &str)] = &[("next_theme", "cmd+alt+y")];
+
+/// Los atajos de fábrica para macOS (`mac = true`) o para Linux y Windows.
+pub fn default_keys(mac: bool) -> Vec<(&'static str, &'static str)> {
+    DEFAULT_KEYS
+        .iter()
+        .map(|&(action, combos)| {
+            let other = (!mac).then(|| NON_MAC_KEYS.iter().find(|(a, _)| *a == action)).flatten();
+            (action, other.map_or(combos, |&(_, c)| c))
+        })
+        .collect()
+}
+
 pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("new_tab", "cmd+t"),
     ("new_claude", "cmd+shift+t"),
@@ -758,7 +773,7 @@ autohide = true                 # se esconde sola al pasar a otra ventana
 # prev_pane = "cmd+[,cmd+alt+left"
 # next_tab = "cmd+shift+],ctrl+tab"
 # prev_tab = "cmd+shift+[,ctrl+shift+tab"
-# next_theme = "cmd+alt+t"
+# next_theme = "cmd+alt+t"       # fuera de macOS, "cmd+alt+y" (Ctrl+Shift+Alt+Y)
 # palette = "ctrl+space,cmd+p"
 # search = "cmd+f"               # buscar en el historial (Enter: anterior, ⇧Enter: siguiente)
 # quick_select = "cmd+e"         # etiquetas sobre links, rutas y hashes: la letra copia, en mayúscula pega
@@ -832,6 +847,21 @@ command = "gemini"
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_shortcuts_never_collide() {
+        for mac in [true, false] {
+            let mut seen = std::collections::HashMap::new();
+            for (action, combos) in super::default_keys(mac) {
+                for c in crate::keys::parse_list(combos) {
+                    let k = format!("{:?}", c.physical(mac));
+                    if let Some(prev) = seen.insert(k.clone(), action) {
+                        assert_eq!(prev, action, "{prev} y {action} usan las mismas teclas ({k}, mac={mac})");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn template_parses_and_matches_defaults() {
         let cfg: super::Config = toml::from_str(super::TEMPLATE).unwrap();

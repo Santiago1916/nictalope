@@ -15,7 +15,7 @@ use egui::{
     Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
 };
 
-use crate::config::{self, Config, DEFAULT_KEYS, hex};
+use crate::config::{self, Config, hex};
 use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
 use crate::keys::{Action, Combo, key_to_bytes, parse_list};
@@ -4150,7 +4150,8 @@ fn leaves(node: &Node) -> Vec<PaneId> {
 }
 
 fn build_keymap(cfg: &Config) -> Vec<(Action, Combo)> {
-    let mut merged: HashMap<String, String> = DEFAULT_KEYS.iter().map(|(a, k)| (a.to_string(), k.to_string())).collect();
+    let mut merged: HashMap<String, String> =
+        config::default_keys(platform::IS_MAC).into_iter().map(|(a, k)| (a.to_string(), k.to_string())).collect();
     for (a, k) in &cfg.keys {
         merged.insert(a.clone(), k.clone());
     }

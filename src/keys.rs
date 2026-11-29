@@ -125,13 +125,19 @@ impl Combo {
     /// En macOS `cmd` es ⌘. En Linux y Windows no hay ⌘ y Ctrl+letra tiene que llegar al shell,
     /// así que `cmd` se vuelve Ctrl+Shift (como Windows Terminal), y `cmd+shift` agrega Alt.
     pub fn matches(&self, key: Key, m: &Modifiers) -> bool {
-        if crate::platform::IS_MAC {
-            return self.key == key && self.cmd == m.mac_cmd && self.ctrl == m.ctrl && self.alt == m.alt && self.shift == m.shift;
+        let (cmd, ctrl, alt, shift, k) = self.physical(crate::platform::IS_MAC);
+        k == key && ctrl == m.ctrl && alt == m.alt && shift == m.shift && (!crate::platform::IS_MAC || cmd == m.mac_cmd)
+    }
+
+    /// Las teclas que de verdad se aprietan: (⌘, Ctrl, Alt, Shift, tecla). Fuera de macOS no hay ⌘.
+    pub fn physical(&self, mac: bool) -> (bool, bool, bool, bool, Key) {
+        if mac {
+            return (self.cmd, self.ctrl, self.alt, self.shift, self.key);
         }
         let ctrl = self.ctrl || self.cmd;
         let shift = self.shift || self.cmd;
         let alt = self.alt || (self.cmd && self.shift);
-        self.key == key && ctrl == m.ctrl && shift == m.shift && alt == m.alt
+        (false, ctrl, alt, shift, self.key)
     }
 }
 
