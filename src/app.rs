@@ -31,6 +31,7 @@ use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
 mod composer_view;
+mod plugins_view;
 mod reader_view;
 mod review_view;
 
@@ -192,6 +193,8 @@ pub struct App {
     quota_warned: Vec<(&'static str, i64)>,
     /// Sesiones en segundo plano de Claude (`claude agents --json`).
     bg_sessions: Arc<std::sync::Mutex<Vec<BgSession>>>,
+    /// Plugins de ~/.config/nictalope/plugins (solo los aprobados aportan algo).
+    plugins: crate::plugins::Runtime,
 }
 
 struct Approval {
@@ -337,6 +340,7 @@ impl App {
             approvals: Vec::new(),
             quota_warned: Vec::new(),
             bg_sessions: Arc::default(),
+            plugins: crate::plugins::Runtime::new(ctx.clone()),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -832,6 +836,7 @@ impl App {
             let agents = if s.agents.is_empty() { "claude, codex, agy".to_string() } else { s.agents.join(", ") };
             items.push(Item { choice: Choice::OpenMcp, title: s.name.clone(), detail: agents, cat: "cat.mcp" });
         }
+        items.extend(self.plugin_items());
         for s in crate::secrets::list() {
             items.push(Item {
                 choice: Choice::Secret(s.name.clone()),
@@ -901,6 +906,7 @@ impl App {
                 platform::open_text(&crate::mcp::path());
             }
             Choice::AgySync => self.confirm = Some(Confirm::AgySync),
+            Choice::Plugin(pick) => self.plugin_pick(pick),
             Choice::Cauce(cmd) => {
                 let repo =
                     self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).map(|c| c.repo.clone());
@@ -1482,6 +1488,7 @@ impl App {
             Ok(list) => self.mcp = list,
             Err(e) => self.error = Some(e),
         }
+        self.reload_plugins();
     }
 
     fn reload_config(&mut self) {
@@ -1556,6 +1563,7 @@ impl App {
     }
 
     fn handle_bridge(&mut self, ev: crate::bridge::BridgeEvent, window_focused: bool) {
+        self.plugins.on_event(&ev.event, &ev.payload);
         let pay = &ev.payload;
         let name = if self.panes.contains_key(&ev.pane) { self.display_name(ev.pane) } else { String::new() };
         let Some(p) = self.panes.get_mut(&ev.pane) else {
@@ -2670,6 +2678,7 @@ impl App {
             if let Some(fg) = proc.and_then(|x| x.foreground.clone()) {
                 ui.label(small(format!("· {fg}")));
             }
+            self.plugin_segments(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(small(format!("{}×{}", p.cols, p.rows)));
                 if let Some(q) = p.hook.as_ref().map(|h| &h.quota) {
@@ -3693,6 +3702,7 @@ impl eframe::App for App {
         self.paste_confirm(ui);
         self.secret_modal(ui);
         self.confirm_modal(ui);
+        self.plugins_frame(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.paint_toast(ui);

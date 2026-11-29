@@ -32,6 +32,8 @@ pub enum Choice {
     Secret(String),
     OpenMcp,
     AgySync,
+    /// Acción de un plugin, revisarlo o abrir su carpeta.
+    Plugin(crate::plugins::Pick),
 }
 
 pub struct Item {

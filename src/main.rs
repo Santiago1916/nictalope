@@ -21,6 +21,7 @@ mod palette;
 mod pane;
 mod pet;
 mod platform;
+mod plugins;
 mod profiles;
 mod reader;
 mod review;
@@ -57,6 +58,10 @@ fn main() -> eframe::Result {
     // `nictalope secret set <nombre>` (lee el valor de la entrada estándar), `secret list`, `secret rm <nombre>`.
     if args.get(1).map(String::as_str) == Some("secret") {
         std::process::exit(secret_cli(&args[2..]));
+    }
+    // `nictalope plugin list | add <ruta|url> [--yes] | approve <nombre> | revoke <nombre> | remove <nombre>`.
+    if args.get(1).map(String::as_str) == Some("plugin") {
+        std::process::exit(plugins::cli(&args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("--version") {
         println!("nictalope {}", env!("CARGO_PKG_VERSION"));

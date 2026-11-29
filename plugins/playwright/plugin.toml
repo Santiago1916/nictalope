@@ -1,0 +1,28 @@
+# Plugin de ejemplo: Playwright desde nictalope, sin que pese en el binario.
+# Instálalo con `nictalope plugin add plugins/playwright` (desde el repo).
+# Formato completo: docs/PLUGINS.md
+name = "playwright"
+version = "0.1.0"
+description = "Tests de Playwright desde ⌘P, su servidor MCP para los agentes y un prompt para validar en el navegador"
+
+# Acciones de la barra de búsqueda (⌘P). Corren en la carpeta del panel enfocado.
+[[actions]]
+title = "Playwright: tests con UI"
+command = "npx playwright test --ui"
+
+[[actions]]
+title = "Playwright: grabar un test"
+command = "npx playwright codegen"
+open = "right"
+
+[[actions]]
+title = "Playwright: ver el último reporte"
+command = "npx playwright show-report"
+
+# El MCP de Playwright para Claude Code y Codex (agy: ⌘P › «Sincronizar MCP con agy»).
+[[mcp]]
+name = "playwright"
+command = "npx"
+args = ["@playwright/mcp@latest"]
+
+# Los prompts de `prompts/` aparecen en la biblioteca del compositor (⌘⇧E).
