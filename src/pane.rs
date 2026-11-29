@@ -1,0 +1,551 @@
+//! Un panel = un PTY con su shell + el estado del emulador (alacritty_terminal) + su pintado.
+
+use eframe::egui;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::test::TermSize;
+use alacritty_terminal::term::{self, Term, TermMode};
+use alacritty_terminal::tty::{self, Shell};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+
+use crate::config::{Config, hex};
+use crate::layout::PaneId;
+
+#[derive(Clone)]
+pub struct Listener {
+    id: PaneId,
+    tx: Sender<(PaneId, Event)>,
+    ctx: egui::Context,
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        let _ = self.tx.send((self.id, event));
+        self.ctx.request_repaint();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Shell esperando comandos.
+    Idle,
+    /// Hay salida reciente (Claude pensando, un build corriendo...).
+    Working,
+    /// Claude terminó y no has mirado el panel.
+    Done,
+    /// Claude esperando tu input (ya visto).
+    Waiting,
+}
+
+pub struct Theme {
+    pub fg: Color32,
+    pub bg: Color32,
+    pub cursor: Color32,
+    pub selection: Color32,
+    pub ansi: [Color32; 16],
+}
+
+impl Theme {
+    pub fn from_config(cfg: &Config) -> Self {
+        let c = &cfg.colors;
+        let mut ansi = [Color32::BLACK; 16];
+        for i in 0..8 {
+            ansi[i] = hex(&c.normal[i]);
+            ansi[i + 8] = hex(&c.bright[i]);
+        }
+        Self { fg: hex(&c.foreground), bg: hex(&c.background), cursor: hex(&c.cursor), selection: hex(&c.selection), ansi }
+    }
+
+    fn indexed(&self, i: u8) -> Color32 {
+        match i {
+            0..=15 => self.ansi[i as usize],
+            16..=231 => {
+                let i = i - 16;
+                let lvl = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+                Color32::from_rgb(lvl(i / 36), lvl((i / 6) % 6), lvl(i % 6))
+            }
+            _ => {
+                let v = 8 + (i - 232) * 10;
+                Color32::from_rgb(v, v, v)
+            }
+        }
+    }
+
+    fn named(&self, n: NamedColor) -> Color32 {
+        let idx = n as usize;
+        match n {
+            NamedColor::Foreground | NamedColor::BrightForeground => self.fg,
+            NamedColor::Background => self.bg,
+            NamedColor::Cursor => self.cursor,
+            NamedColor::DimForeground => dim(self.fg),
+            _ if idx < 16 => self.ansi[idx],
+            // Dim*: DimBlack = 259 ... DimWhite = 266
+            _ => dim(self.ansi[(idx.saturating_sub(NamedColor::DimBlack as usize)) % 8]),
+        }
+    }
+
+    /// Color para respuestas OSC 4/10/11/12 (índice 0-255, 256 fg, 257 bg, 258 cursor).
+    pub fn color_for_index(&self, i: usize, colors: &Colors) -> Rgb {
+        if let Some(c) = colors[i.min(colors_len() - 1)] {
+            return c;
+        }
+        let c = match i {
+            256 => self.fg,
+            257 => self.bg,
+            258 => self.cursor,
+            i if i < 256 => self.indexed(i as u8),
+            _ => self.fg,
+        };
+        Rgb { r: c.r(), g: c.g(), b: c.b() }
+    }
+
+    fn resolve(&self, color: Color, colors: &Colors, bold: bool) -> Color32 {
+        let rgb = |c: Rgb| Color32::from_rgb(c.r, c.g, c.b);
+        match color {
+            Color::Spec(c) => rgb(c),
+            Color::Indexed(i) => {
+                let i = if bold && i < 8 { i + 8 } else { i };
+                colors[i as usize].map(rgb).unwrap_or_else(|| self.indexed(i))
+            }
+            Color::Named(n) => {
+                let n = if bold && (n as usize) < 8 { n.to_bright() } else { n };
+                colors[n].map(rgb).unwrap_or_else(|| self.named(n))
+            }
+        }
+    }
+}
+
+/// Glifos que ninguna fuente del sistema trae y que los agentes usan mucho.
+fn glyph_fallback(c: char) -> char {
+    match c {
+        '⏺' => '●',
+        '⏵' => '▶',
+        '⏴' => '◀',
+        _ => c,
+    }
+}
+
+fn colors_len() -> usize {
+    alacritty_terminal::term::color::COUNT
+}
+
+fn dim(c: Color32) -> Color32 {
+    Color32::from_rgb((c.r() as f32 * 0.66) as u8, (c.g() as f32 * 0.66) as u8, (c.b() as f32 * 0.66) as u8)
+}
+
+pub struct Pane {
+    pub id: PaneId,
+    pub term: Arc<FairMutex<Term<Listener>>>,
+    notifier: Notifier,
+    pub shell_pid: u32,
+    pgrp_fd: Option<std::fs::File>,
+    /// Comando con el que se abrió (para restaurar la sesión).
+    pub command: Option<String>,
+    /// Id de la conversación del agente (lo fijamos al lanzar `claude`).
+    pub session_id: Option<String>,
+    pub title: String,
+    pub created: Instant,
+    pub last_activity: Option<Instant>,
+    pub last_input: Instant,
+    pub status: Status,
+    pub bell: bool,
+    pub cols: usize,
+    pub rows: usize,
+    selecting: bool,
+}
+
+impl Pane {
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn(
+        id: PaneId,
+        cfg: &Config,
+        cwd: Option<PathBuf>,
+        command: Option<&str>,
+        size: (usize, usize),
+        tx: Sender<(PaneId, Event)>,
+        ctx: egui::Context,
+    ) -> anyhow::Result<Self> {
+        let (cols, rows) = (size.0.max(2), size.1.max(1));
+        let listener = Listener { id, tx, ctx };
+        let term_cfg = term::Config { scrolling_history: cfg.terminal.scrollback, ..Default::default() };
+        let term = Arc::new(FairMutex::new(Term::new(term_cfg, &TermSize::new(cols, rows), listener.clone())));
+
+        let shell = cfg
+            .terminal
+            .shell
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| std::env::var("SHELL").ok())
+            .unwrap_or_else(|| "/bin/zsh".into());
+        let mut env = HashMap::new();
+        env.insert("TERM_PROGRAM".into(), "nictalope".into());
+        env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
+        env.insert("NICTALOPE_PANE_ID".into(), id.to_string());
+        if std::env::var("LANG").map(|l| l.is_empty()).unwrap_or(true) {
+            // Lanzada desde Finder no hay LANG: sin esto zsh pinta mal las tildes y la ñ.
+            env.insert("LANG".into(), "es_ES.UTF-8".into());
+        }
+
+        // El comando se ejecuta con `-c` (no tecleado), y al terminar queda un shell normal.
+        let command = command.map(str::trim).filter(|c| !c.is_empty());
+        let (command, session_id) = match command {
+            Some(c) => {
+                let (c, sid) = prepare_command(c);
+                (Some(c), sid)
+            }
+            None => (None, None),
+        };
+        let args = match &command {
+            Some(c) => vec!["-l".into(), "-i".into(), "-c".into(), format!("{c}; exec {shell} -l")],
+            None => vec!["-l".into()],
+        };
+        let opts = tty::Options {
+            shell: Some(Shell::new(shell, args)),
+            working_directory: cwd.or_else(dirs::home_dir),
+            drain_on_exit: false,
+            env,
+        };
+        let ws = WindowSize { num_lines: rows as u16, num_cols: cols as u16, cell_width: 8, cell_height: 16 };
+        let pty = tty::new(&opts, ws, id)?;
+        let shell_pid = pty.child().id();
+        // Copia del fd maestro para preguntar qué proceso está en primer plano (tcgetpgrp).
+        let pgrp_fd = pty.file().try_clone().ok();
+        let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
+        let notifier = Notifier(event_loop.channel());
+        event_loop.spawn();
+
+        Ok(Self {
+            id,
+            term,
+            notifier,
+            shell_pid,
+            pgrp_fd,
+            command: command.map(|c| strip_session_flag(&c)),
+            session_id,
+            title: String::new(),
+            created: Instant::now(),
+            last_activity: None,
+            last_input: Instant::now(),
+            status: Status::Idle,
+            bell: false,
+            cols,
+            rows,
+            selecting: false,
+        })
+    }
+
+    /// Grupo de procesos en primer plano del PTY.
+    pub fn foreground_pgid(&self) -> Option<u32> {
+        use std::os::fd::AsRawFd;
+        let fd = self.pgrp_fd.as_ref()?.as_raw_fd();
+        let pgid = unsafe { libc::tcgetpgrp(fd) };
+        (pgid > 0).then_some(pgid as u32)
+    }
+
+    pub fn write(&mut self, bytes: impl Into<Cow<'static, [u8]>>) {
+        self.last_input = Instant::now();
+        let mut term = self.term.lock();
+        term.selection = None;
+        if term.grid().display_offset() != 0 {
+            term.scroll_display(Scroll::Bottom);
+        }
+        drop(term);
+        self.notifier.notify(bytes);
+    }
+
+    /// Respuesta del propio terminal (no cuenta como tecleo del usuario).
+    pub fn write_raw(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+        self.notifier.notify(bytes);
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        if bracketed {
+            let clean = text.replace('\x1b', "");
+            self.write(format!("\x1b[200~{clean}\x1b[201~").into_bytes());
+        } else {
+            self.write(text.into_bytes());
+        }
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.lock().mode()
+    }
+
+    /// Salida que no es eco de lo que acabamos de teclear.
+    pub fn on_output(&mut self) {
+        if self.last_input.elapsed().as_millis() > 250 {
+            self.last_activity = Some(Instant::now());
+        }
+    }
+
+    pub fn resize(&mut self, cols: usize, rows: usize, cell: Vec2) {
+        let (cols, rows) = (cols.max(2), rows.max(1));
+        if cols == self.cols && rows == self.rows {
+            return;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.term.lock().resize(TermSize::new(cols, rows));
+        self.notifier.on_resize(WindowSize {
+            num_lines: rows as u16,
+            num_cols: cols as u16,
+            cell_width: cell.x.round() as u16,
+            cell_height: cell.y.round() as u16,
+        });
+    }
+
+    pub fn window_size(&self, cell: Vec2) -> WindowSize {
+        WindowSize {
+            num_lines: self.rows as u16,
+            num_cols: self.cols as u16,
+            cell_width: cell.x.round() as u16,
+            cell_height: cell.y.round() as u16,
+        }
+    }
+
+    pub fn scroll(&mut self, lines: i32) {
+        let mut term = self.term.lock();
+        let mode = *term.mode();
+        if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+            drop(term);
+            let seq: &[u8] = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
+            let mut out = Vec::new();
+            for _ in 0..lines.unsigned_abs() {
+                out.extend_from_slice(seq);
+            }
+            self.notifier.notify(out);
+        } else {
+            term.scroll_display(Scroll::Delta(lines));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        let mut term = self.term.lock();
+        term.grid_mut().clear_history();
+        drop(term);
+        self.write(vec![0x0c]); // Ctrl-L: el shell redibuja el prompt arriba
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    fn point_at(&self, rect: Rect, cell: Vec2, pos: Pos2) -> (Point, Side) {
+        let term = self.term.lock();
+        let offset = term.grid().display_offset() as i32;
+        let x = ((pos.x - rect.left()) / cell.x).max(0.0);
+        let y = ((pos.y - rect.top()) / cell.y).max(0.0);
+        let col = (x as usize).min(term.columns().saturating_sub(1));
+        let row = (y as usize).min(term.screen_lines().saturating_sub(1)) as i32;
+        let side = if x.fract() < 0.5 { Side::Left } else { Side::Right };
+        (Point::new(Line(row - offset), Column(col)), side)
+    }
+
+    pub fn mouse_down(&mut self, rect: Rect, cell: Vec2, pos: Pos2, clicks: u32) {
+        let (point, side) = self.point_at(rect, cell, pos);
+        let ty = match clicks {
+            2 => SelectionType::Semantic,
+            3 => SelectionType::Lines,
+            _ => SelectionType::Simple,
+        };
+        self.term.lock().selection = Some(Selection::new(ty, point, side));
+        self.selecting = true;
+    }
+
+    pub fn mouse_drag(&mut self, rect: Rect, cell: Vec2, pos: Pos2) {
+        if !self.selecting {
+            return;
+        }
+        let (point, side) = self.point_at(rect, cell, pos);
+        if let Some(sel) = self.term.lock().selection.as_mut() {
+            sel.update(point, side);
+        }
+    }
+
+    pub fn mouse_up(&mut self) {
+        self.selecting = false;
+        let mut term = self.term.lock();
+        if term.selection.as_ref().is_some_and(|s| s.is_empty()) {
+            term.selection = None;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, focused: bool) {
+        painter.rect_filled(rect, 0.0, theme.bg);
+        let term = self.term.lock();
+        let content = term.renderable_content();
+        let offset = content.display_offset as i32;
+        let text_dy = ((cell.y - glyph_h) / 2.0).max(0.0);
+        let cell_pos = |line: i32, col: usize| pos2(rect.left() + col as f32 * cell.x, rect.top() + line as f32 * cell.y);
+
+        // Texto ASCII contiguo con el mismo color se pinta como un solo bloque.
+        let mut run = String::new();
+        let mut run_start = (0i32, 0usize);
+        let mut run_color = Color32::TRANSPARENT;
+        let mut run_next_col = usize::MAX;
+        let flush = |run: &mut String, start: (i32, usize), color: Color32| {
+            if !run.is_empty() {
+                let p = cell_pos(start.0, start.1);
+                painter.text(pos2(p.x, p.y + text_dy), Align2::LEFT_TOP, run.as_str(), font.clone(), color);
+                run.clear();
+            }
+        };
+
+        let cursor = content.cursor;
+        let cursor_line = cursor.point.line.0 + offset;
+        let cursor_col = cursor.point.column.0;
+        let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR) && cursor.shape != CursorShape::Hidden;
+        let mut cursor_char = (' ', theme.bg);
+
+        for indexed in content.display_iter {
+            let cell_ref = indexed.cell;
+            let line = indexed.point.line.0 + offset;
+            let col = indexed.point.column.0;
+            let flags = cell_ref.flags;
+            if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let bold = flags.contains(Flags::BOLD);
+            let mut fg = theme.resolve(cell_ref.fg, content.colors, bold);
+            let mut bg = theme.resolve(cell_ref.bg, content.colors, false);
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if flags.contains(Flags::DIM) {
+                fg = dim(fg);
+            }
+            if content.selection.is_some_and(|s| s.contains(indexed.point)) {
+                bg = theme.selection;
+            }
+            let width = if flags.contains(Flags::WIDE_CHAR) { 2.0 } else { 1.0 };
+            let p = cell_pos(line, col);
+            if bg != theme.bg {
+                painter.rect_filled(Rect::from_min_size(p, vec2(cell.x * width, cell.y)), 0.0, bg);
+            }
+            if line == cursor_line && col == cursor_col {
+                cursor_char = (cell_ref.c, bg);
+            }
+
+            let c = glyph_fallback(cell_ref.c);
+            let visible = c != ' ' && c != '\t' && !flags.contains(Flags::HIDDEN);
+            if visible {
+                if c.is_ascii() && fg == run_color && run_start.0 == line && run_next_col == col {
+                    run.push(c);
+                    run_next_col = col + 1;
+                } else {
+                    flush(&mut run, run_start, run_color);
+                    if c.is_ascii() {
+                        run.push(c);
+                        run_start = (line, col);
+                        run_color = fg;
+                        run_next_col = col + 1;
+                    } else {
+                        run_next_col = usize::MAX;
+                        let mut buf = [0u8; 4];
+                        let s = c.encode_utf8(&mut buf);
+                        painter.text(pos2(p.x, p.y + text_dy), Align2::LEFT_TOP, &*s, font.clone(), fg);
+                    }
+                }
+            } else if fg == run_color && run_start.0 == line && run_next_col == col && !run.is_empty() {
+                // Espacios dentro de un bloque del mismo color: se mantienen en el bloque.
+                run.push(' ');
+                run_next_col = col + 1;
+            }
+
+            if flags.intersects(Flags::ALL_UNDERLINES) {
+                let y = p.y + cell.y - 2.0;
+                painter.hline(p.x..=p.x + cell.x * width, y, Stroke::new(1.0, fg));
+            }
+            if flags.contains(Flags::STRIKEOUT) {
+                let y = p.y + cell.y / 2.0;
+                painter.hline(p.x..=p.x + cell.x * width, y, Stroke::new(1.0, fg));
+            }
+        }
+        flush(&mut run, run_start, run_color);
+
+        if show_cursor && cursor_line >= 0 && (cursor_line as usize) < term.screen_lines() {
+            let p = cell_pos(cursor_line, cursor_col);
+            let r = Rect::from_min_size(p, cell);
+            match (focused, cursor.shape) {
+                (true, CursorShape::Block) => {
+                    painter.rect_filled(r, 1.0, theme.cursor);
+                    if cursor_char.0 != ' ' {
+                        let mut buf = [0u8; 4];
+                        let s = cursor_char.0.encode_utf8(&mut buf);
+                        painter.text(pos2(p.x, p.y + text_dy), Align2::LEFT_TOP, &*s, font.clone(), theme.bg);
+                    }
+                }
+                (true, CursorShape::Beam) => {
+                    painter.rect_filled(Rect::from_min_size(p, vec2(2.0, cell.y)), 0.0, theme.cursor);
+                }
+                (true, CursorShape::Underline) => {
+                    painter.rect_filled(Rect::from_min_size(pos2(p.x, p.y + cell.y - 2.0), vec2(cell.x, 2.0)), 0.0, theme.cursor);
+                }
+                _ => {
+                    painter.rect_stroke(r.shrink(0.5), 1.0, Stroke::new(1.0, theme.cursor), egui::StrokeKind::Inside);
+                }
+            }
+        }
+    }
+}
+
+/// A `claude` le asignamos un `--session-id` propio para saber qué transcript es de este panel
+/// y poder retomarlo con `--resume` al reabrir nictalope.
+pub fn prepare_command(cmd: &str) -> (String, Option<String>) {
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    if words.first() != Some(&"claude") {
+        return (cmd.to_string(), None);
+    }
+    let flag_value = |flags: &[&str]| words.windows(2).find(|w| flags.contains(&w[0])).map(|w| w[1].to_string());
+    if let Some(id) = flag_value(&["--session-id", "--resume", "-r"]) {
+        return (cmd.to_string(), Some(id));
+    }
+    let takes_over = words.iter().any(|w| matches!(*w, "-c" | "--continue" | "-p" | "--print" | "--resume" | "-r"));
+    if takes_over {
+        return (cmd.to_string(), None);
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    (format!("{cmd} --session-id {id}"), Some(id))
+}
+
+/// Guardamos el comando sin el `--session-id` generado (el id va aparte).
+fn strip_session_flag(cmd: &str) -> String {
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let mut out = Vec::new();
+    let mut skip = false;
+    for w in words {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if w == "--session-id" {
+            skip = true;
+            continue;
+        }
+        out.push(w);
+    }
+    out.join(" ")
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        let _ = self.notifier.0.send(Msg::Shutdown);
+    }
+}

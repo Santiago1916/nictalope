@@ -1,0 +1,101 @@
+//! Estado entre ejecuciones (~/Library/Application Support/nictalope/state.json):
+//! pestañas, splits, carpeta de cada panel y la conversación del agente para retomarla.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::layout::Dir;
+
+pub const VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+pub struct State {
+    pub version: u32,
+    pub theme: Option<String>,
+    pub sidebar_visible: Option<bool>,
+    pub font_size: Option<f32>,
+    pub active: usize,
+    pub tabs: Vec<SavedNode>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SavedNode {
+    Leaf { cwd: Option<PathBuf>, command: Option<String>, agent: Option<String>, session_id: Option<String>, focused: bool },
+    Split { row: bool, ratio: f32, a: Box<SavedNode>, b: Box<SavedNode> },
+}
+
+impl SavedNode {
+    pub fn dir(row: bool) -> Dir {
+        if row { Dir::Row } else { Dir::Column }
+    }
+}
+
+/// Comando para retomar la conversación de un agente al reabrir nictalope.
+pub fn resume_command(agent: Option<&str>, session_id: Option<&str>, command: Option<&str>) -> Option<String> {
+    match (agent, session_id) {
+        (Some("claude"), Some(id)) => Some(format!("claude --resume {id}")),
+        (Some("claude"), None) => Some("claude --continue".into()),
+        (Some("codex"), _) => Some("codex resume --last".into()),
+        (Some("agy"), _) => Some("agy -c".into()),
+        (Some(_), _) => command.map(str::to_string),
+        (None, _) => None,
+    }
+}
+
+pub fn path() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("nictalope/state.json")
+}
+
+pub fn load() -> Option<State> {
+    let text = std::fs::read_to_string(path()).ok()?;
+    let s: State = serde_json::from_str(&text).ok()?;
+    (s.version == VERSION).then_some(s)
+}
+
+/// Escritura atómica: si nictalope se cae a mitad, el archivo anterior queda intacto.
+pub fn save(state: &State) {
+    let p = path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let Ok(json) = serde_json::to_string_pretty(state) else { return };
+    let tmp = p.with_extension("json.tmp");
+    if std::fs::write(&tmp, json).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_uses_exact_claude_session() {
+        assert_eq!(resume_command(Some("claude"), Some("abc"), None).as_deref(), Some("claude --resume abc"));
+        assert_eq!(resume_command(None, None, Some("npm run dev")), None);
+    }
+
+    #[test]
+    fn roundtrip() {
+        let s = State {
+            version: VERSION,
+            tabs: vec![SavedNode::Split {
+                row: true,
+                ratio: 0.4,
+                a: Box::new(SavedNode::Leaf { cwd: None, command: None, agent: None, session_id: None, focused: true }),
+                b: Box::new(SavedNode::Leaf {
+                    cwd: Some("/tmp".into()),
+                    command: Some("claude".into()),
+                    agent: Some("claude".into()),
+                    session_id: Some("x".into()),
+                    focused: false,
+                }),
+            }],
+            ..Default::default()
+        };
+        let back: State = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(back == s);
+    }
+}
