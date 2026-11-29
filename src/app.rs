@@ -30,6 +30,7 @@ use crate::themes;
 use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
+mod api_view;
 mod attempts_view;
 mod composer_view;
 mod ide_view;
@@ -1300,6 +1301,10 @@ impl App {
         if let Some(b) = &self.bridge {
             extra_env.insert("NICTALOPE_HOOK_ADDR".into(), b.addr.clone());
             extra_env.insert("NICTALOPE_HOOK_TOKEN".into(), b.token.clone());
+            // Para la API (`"$NICTALOPE_BIN" split`) aunque `nictalope` no esté en el PATH.
+            if let Ok(exe) = std::env::current_exe() {
+                extra_env.insert("NICTALOPE_BIN".into(), exe.to_string_lossy().into_owned());
+            }
         }
         // Claude abierto desde nictalope se conecta a nictalope como a su IDE (diffs nativos, contexto).
         if self.cfg.integrations.claude.ide && command.is_some_and(|c| crate::mcp::agent_of(c) == Some("claude")) {
@@ -1605,6 +1610,11 @@ impl App {
         let Some(rx) = &self.bridge_rx else { return };
         let events: Vec<_> = rx.try_iter().collect();
         for ev in events {
+            // Pedidos de `nictalope split|send|read-screen|notify|list` (ver api_view.rs).
+            if ev.event == crate::api::EVENT {
+                self.handle_api(ev);
+                continue;
+            }
             self.handle_bridge(ev, window_focused);
         }
         // Los pedidos que Claude ya dejó de esperar se quitan (Claude muestra su propio prompt).
