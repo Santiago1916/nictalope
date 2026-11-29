@@ -14,7 +14,7 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 | Mouse reporting (SGR) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ? |
 | IME y teclas muertas | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | Pestañas y splits | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ | ✓ | ✓ |
-| Detach/attach (procesos vivos sin UI) | ✗ | ✗ | ✗ | ~ | ✓ | ✗ | ✗ | ~ | ✗ | ~ | ✓ |
+| Detach/attach (procesos vivos sin UI) | ✓ (opt-in, macOS y Linux) | ✗ | ✗ | ~ | ✓ | ✗ | ✗ | ~ | ✗ | ~ | ✓ |
 | Restaurar layout y cwd | ✓ | ✓ | ✓ | ✓ | ~ | ~ | ✗ | ✓ | ✓ | ✓ | ✓ |
 | Retomar la conversación del agente | ✓ | ? | ✗ | ? | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✓ |
 | Búsqueda en el historial | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ | ✓ | ✓ | ? |
@@ -61,9 +61,10 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 
 ## Lo que nos falta, por valor
 
-1. **Detach/attach (daemon dueño de los PTY):** un daemon (p. ej. con `launchd` en macOS) para cerrar la ventana y volver sin perder procesos. Hoy al cerrar se restauran el layout, la carpeta y la conversación con `claude --resume`, pero los procesos mueren. Modelos: herdr y WezTerm. *(alta)*
-2. **Tokens por sesión fuera de Claude:** Codex, `agy` y opencode tienen estado exacto, archivos tocados y permisos, pero no su consumo de tokens. *(media)*
-3. **Quick terminal en Wayland:** Wayland no permite atajos globales directos a las apps; habría que pasar por el portal `GlobalShortcuts`. *(media)*
+El daemon de la épica 007 viene apagado y no aísla los paneles de otros procesos del mismo usuario mientras la ventana está cerrada (ver [SECURITY.md](../SECURITY.md)); firmarlo con hardened runtime y guardar sus claves en el llavero es el paso siguiente.
+
+1. **Tokens por sesión fuera de Claude:** Codex, `agy` y opencode tienen estado exacto, archivos tocados y permisos, pero no su consumo de tokens. *(media)*
+2. **Quick terminal en Wayland:** Wayland no permite atajos globales directos a las apps; habría que pasar por el portal `GlobalShortcuts`. *(media)*
 
 Está priorizado en [ROADMAP.md](../ROADMAP.md).
 
