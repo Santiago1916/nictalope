@@ -52,6 +52,12 @@ impl App {
             return;
         }
         let name = self.display_name(c.pane);
+        // Trae un secreto: el borrador queda guardado mientras se confirma.
+        if self.hold_send(vec![c.pane], &text, Some(c.pane)) {
+            self.drafts.insert(c.pane, text);
+            self.focus_pane(c.pane);
+            return;
+        }
         if let Some(p) = self.panes.get_mut(&c.pane) {
             p.paste(&text);
             self.orch.outbox.enter_at(c.pane, Instant::now() + crate::orchestrate::ENTER_DELAY);
@@ -150,7 +156,12 @@ impl App {
                             ui.label(RichText::new("✎").color(accent));
                             ui.label(RichText::new(tf("compose.title", &[("agent", &name)])).size(12.5).strong().color(text_c));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("✕").on_hover_text(t("compose.close")).clicked() {
+                                if ui
+                                    .small_button("✕")
+                                    .on_hover_text(t("compose.close"))
+                                    .accessible_name(t("a11y.close"))
+                                    .clicked()
+                                {
                                     close = true;
                                 }
                                 ui.menu_button(RichText::new(t("compose.history")).size(11.5).color(muted), |ui| {

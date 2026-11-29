@@ -422,8 +422,20 @@ impl App {
     }
 
     /// Le muestra a Claude un texto del terminal como selección («⧉ N líneas de … en nictalope»).
-    /// Va en un archivo temporal porque Claude la toma de un archivo; se borra al terminar el turno.
+    /// Si trae un secreto, antes pregunta (la guardia de secretos, como al mandarle un prompt).
     pub(super) fn ide_send_text(&mut self, source: PaneId, text: &str) {
+        if self.ide_target(source).is_none() {
+            self.toast(t("ide.no_claude"));
+            return;
+        }
+        if !self.hold_ide(source, text) {
+            self.ide_select(source, text);
+        }
+    }
+
+    /// Manda la selección sin preguntar (ya pasó por la guardia). Va en un archivo temporal porque
+    /// Claude la toma de un archivo; se borra al terminar el turno.
+    pub(super) fn ide_select(&mut self, source: PaneId, text: &str) {
         let Some(target) = self.ide_target(source) else {
             self.toast(t("ide.no_claude"));
             return;

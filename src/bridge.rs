@@ -28,6 +28,9 @@ pub struct BridgeEvent {
     pub payload: Value,
     /// Solo en `PermissionRequest`: por aquí va la respuesta (JSON para la salida del hook).
     pub reply: Option<Sender<String>>,
+    /// Cuándo llegó (ms Unix). La app lo atiende recién en su próximo cuadro, que con la ventana
+    /// tapada o minimizada puede ser mucho después: la grabadora de vuelo usa esta hora.
+    pub at: crate::flight::Ms,
 }
 
 pub struct Bridge {
@@ -66,6 +69,7 @@ fn handle(stream: TcpStream, expected: &str, tx: &Sender<BridgeEvent>, ctx: &efr
     if reader.read_line(&mut line).is_err() {
         return;
     }
+    let at = crate::flight::now_ms();
     let Ok(msg) = serde_json::from_str::<Value>(&line) else { return };
     // Solo los paneles de esta ejecución conocen el token.
     if msg["token"].as_str() != Some(expected) {
@@ -84,7 +88,7 @@ fn handle(stream: TcpStream, expected: &str, tx: &Sender<BridgeEvent>, ctx: &efr
     let payload = msg["payload"].clone();
     let wants_reply = event == "PermissionRequest";
     let (reply_tx, reply_rx) = mpsc::channel();
-    let _ = tx.send(BridgeEvent { pane, event, payload, reply: wants_reply.then_some(reply_tx) });
+    let _ = tx.send(BridgeEvent { pane, event, payload, reply: wants_reply.then_some(reply_tx), at });
     ctx.request_repaint();
     if wants_reply {
         let answer = reply_rx.recv_timeout(PERMISSION_WAIT).unwrap_or_default();
@@ -296,5 +300,20 @@ mod tests {
         assert!(s["statusLine"]["command"].as_str().unwrap().ends_with("statusline"));
         let p = json!({"model": {"display_name": "Opus"}, "context_window": {"used_percentage": 8}, "rate_limits": {"five_hour": {"used_percentage": 23.5}}});
         assert_eq!(compact_status(&p), "Opus · ctx 8% · 5h 24%");
+    }
+
+    #[test]
+    fn events_carry_the_time_they_arrived() {
+        let (bridge, rx) = start(eframe::egui::Context::default()).expect("canal local");
+        let sent = crate::flight::now_ms();
+        let mut s = TcpStream::connect(&bridge.addr).unwrap();
+        let msg = json!({"token": bridge.token, "pane": "7", "event": "Stop", "payload": {}});
+        s.write_all(format!("{msg}\n").as_bytes()).unwrap();
+        // La app recién lo atiende un rato después (la ventana estaba tapada): vale la hora de llegada.
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("llegó el evento");
+        std::thread::sleep(Duration::from_millis(400));
+        let handled = crate::flight::now_ms();
+        assert_eq!((ev.pane, ev.event.as_str()), (7, "Stop"));
+        assert!(ev.at >= sent && ev.at <= handled - 400, "llegó a {} (enviado {sent}, atendido {handled})", ev.at);
     }
 }

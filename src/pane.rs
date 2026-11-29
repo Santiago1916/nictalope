@@ -94,6 +94,8 @@ pub struct Mark {
 pub struct Theme {
     pub fg: Color32,
     pub bg: Color32,
+    /// Fondo pintado detrás de la grilla: `bg` con la opacidad de `[window] opacity` (igual a `bg` si es 1.0).
+    pub fill: Color32,
     pub cursor: Color32,
     pub selection: Color32,
     pub ansi: [Color32; 16],
@@ -107,7 +109,9 @@ impl Theme {
             ansi[i] = hex(&c.normal[i]);
             ansi[i + 8] = hex(&c.bright[i]);
         }
-        Self { fg: hex(&c.foreground), bg: hex(&c.background), cursor: hex(&c.cursor), selection: hex(&c.selection), ansi }
+        let bg = hex(&c.background);
+        let fill = crate::translucency::terminal_fill(bg, &cfg.window);
+        Self { fg: hex(&c.foreground), bg, fill, cursor: hex(&c.cursor), selection: hex(&c.selection), ansi }
     }
 
     fn indexed(&self, i: u8) -> Color32 {
@@ -191,6 +195,8 @@ fn dim(c: Color32) -> Color32 {
 pub struct View<'a> {
     pub focused: bool,
     pub marks: &'a [Mark],
+    /// Celdas que se dibujan tapadas (secretos, ver secrets_guard.rs).
+    pub hidden: &'a [crate::secrets_guard::Hidden],
 }
 
 pub struct Pane {
@@ -230,6 +236,8 @@ pub struct Pane {
     pub rec: crate::record::Tap,
     /// Comandos del shell según sus marcas OSC 133 (ver shell_marks.rs).
     pub marks: crate::shell_marks::Marks,
+    /// Sube con cada salida del programa: el texto para los lectores de pantalla se rehace solo si cambió.
+    pub changes: u64,
 }
 
 impl Pane {
@@ -339,6 +347,7 @@ impl Pane {
             selecting: false,
             mouse_held: None,
             mouse_last: None,
+            changes: 0,
             shell: shell_name,
             rec,
             marks,
@@ -395,6 +404,7 @@ impl Pane {
     /// es el shell arrancando o un agente redibujando una conversación retomada, no trabajo nuevo
     /// (si contaran, cada reapertura terminaría en un "Done" y una notificación falsa).
     pub fn on_output(&mut self) {
+        self.changes = self.changes.wrapping_add(1);
         if self.created.elapsed().as_secs() >= 5 && self.last_input.elapsed().as_millis() > 250 {
             self.last_activity = Some(Instant::now());
         }
@@ -526,8 +536,11 @@ impl Pane {
 
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, view: View) {
-        let View { focused, marks } = view;
-        painter.rect_filled(rect, 0.0, theme.bg);
+        let View { focused, marks, hidden } = view;
+        // Translúcido: el fondo ya lo pintó el panel central una sola vez (si se apilara, sería más opaco).
+        if theme.fill.is_opaque() {
+            painter.rect_filled(rect, 0.0, theme.bg);
+        }
         let term = self.term.lock();
         let content = term.renderable_content();
         let offset = content.display_offset as i32;
@@ -593,11 +606,12 @@ impl Pane {
             if bg != theme.bg {
                 painter.rect_filled(Rect::from_min_size(p, vec2(cell.x * width, cell.y)), 0.0, bg);
             }
+            let masked = hidden.iter().any(|h| h.line == line && h.cols.contains(&col));
+            let c = if masked { crate::secrets_guard::DOT } else { glyph_fallback(cell_ref.c) };
             if line == cursor_line && col == cursor_col {
-                cursor_char = (cell_ref.c, bg);
+                cursor_char = (if masked { c } else { cell_ref.c }, bg);
             }
 
-            let c = glyph_fallback(cell_ref.c);
             let visible = c != ' ' && c != '\t' && !flags.contains(Flags::HIDDEN);
             if visible {
                 if c.is_ascii() && fg == run_color && run_start.0 == line && run_next_col == col {

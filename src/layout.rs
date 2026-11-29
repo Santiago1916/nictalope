@@ -13,7 +13,7 @@ pub enum Dir {
     Column,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Node {
     Leaf(PaneId),
     Split { dir: Dir, ratio: f32, a: Box<Node>, b: Box<Node> },

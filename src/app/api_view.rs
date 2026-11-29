@@ -38,6 +38,11 @@ impl App {
             }
             Request::Send { target: t, text, enter } => {
                 let id = target(t, Access::Send, self)?;
+                // Trae un secreto: se pega cuando la persona lo confirme (o tapado, si lo elige).
+                let held = if enter { self.hold_send(vec![id], &text, None) } else { self.hold_paste(id, &text) };
+                if held {
+                    return Ok(json!({"pending": "el texto parece traer un secreto: nictalope pidió confirmación"}));
+                }
                 if enter {
                     // Por el Outbox: el pegado ahora y su Enter aparte (si va pegado, la TUI lo toma como salto de línea).
                     let now = Instant::now();
@@ -54,7 +59,11 @@ impl App {
             }
             Request::ReadScreen { target: t, lines } => {
                 let id = target(t, Access::Read, self)?;
-                let text = crate::api::screen_text(&self.panes[&id].term.lock(), lines);
+                let mut text = crate::api::screen_text(&self.panes[&id].term.lock(), lines);
+                // Lo que lee un agente viaja a su modelo: los secretos van tapados, como en pantalla.
+                if self.cfg.secrets.mask {
+                    text = crate::secrets_guard::redact(&text);
+                }
                 Ok(json!({"text": text}))
             }
             Request::Notify { title, body } => {

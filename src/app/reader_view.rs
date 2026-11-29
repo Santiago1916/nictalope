@@ -61,12 +61,22 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(tf("reader.title", &[("agent", &name)])).size(14.0).strong().color(text));
-                    if ui.add_enabled(r.index > 0, egui::Button::new("‹")).on_hover_text(t("reader.prev")).clicked() {
+                    if ui
+                        .add_enabled(r.index > 0, egui::Button::new("‹"))
+                        .on_hover_text(t("reader.prev"))
+                        .accessible_name(t("reader.prev"))
+                        .clicked()
+                    {
                         r.index -= 1;
                         r.scroll_to_top = true;
                     }
                     ui.label(RichText::new(format!("{}/{n}", r.index + 1)).size(11.5).monospace().color(muted));
-                    if ui.add_enabled(r.index + 1 < n, egui::Button::new("›")).on_hover_text(t("reader.next")).clicked() {
+                    if ui
+                        .add_enabled(r.index + 1 < n, egui::Button::new("›"))
+                        .on_hover_text(t("reader.next"))
+                        .accessible_name(t("reader.next"))
+                        .clicked()
+                    {
                         r.index += 1;
                         r.scroll_to_top = true;
                     }
@@ -134,8 +144,7 @@ impl App {
             });
         });
 
-        if copy {
-            self.ctx.copy_text(turn.answer.clone());
+        if copy && self.copy_guarded(turn.answer.clone()) {
             self.toast(t("reader.copied"));
         }
         if close {

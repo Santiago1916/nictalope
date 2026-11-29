@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::term::TermMode;
+use egui::accesskit::Role;
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent,
     Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
 };
 
-use crate::config::{self, Config, DEFAULT_KEYS, hex};
+use crate::config::{self, Config, hex};
 use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
 use crate::keys::{Action, Combo, key_to_bytes, parse_list};
@@ -30,22 +31,30 @@ use crate::themes;
 use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
+mod a11y_view;
 mod agy_view;
 mod api_view;
 mod attempts_view;
 mod cauce_view;
 mod composer_view;
+mod distribution_view;
+mod flight_view;
 mod git_info_view;
 mod ide_view;
 mod metrics_view;
 mod orchestrate_view;
 mod plugins_view;
 mod project_view;
+mod quick_view;
 mod reader_view;
 mod review_view;
+mod secrets_view;
+mod settings_view;
 mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
+mod stuck_view;
+mod translucency_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -88,6 +97,8 @@ enum Filter {
 /// Colores de la interfaz (no del terminal).
 struct Ui {
     bg: Color32,
+    /// Fondo del sidebar, las pestañas y la barra de estado (translúcido con `[window] opacity`).
+    chrome: Color32,
     surface: Color32,
     text: Color32,
     muted: Color32,
@@ -102,6 +113,7 @@ impl Ui {
         let c = &cfg.colors;
         Self {
             bg: hex(&c.ui_background),
+            chrome: crate::translucency::chrome_fill(hex(&c.ui_background), &cfg.window),
             surface: hex(&c.ui_surface),
             text: hex(&c.ui_text),
             muted: hex(&c.ui_muted),
@@ -139,6 +151,8 @@ pub struct App {
     cell: Vec2,
     glyph_h: f32,
     sidebar_visible: bool,
+    /// Lado y ancho del sidebar (`[sidebar] side` y `width`, o la distribución elegida).
+    sidebar_place: crate::distribution::Placement,
     search: String,
     filter: Filter,
     scroll_acc: HashMap<PaneId, f32>,
@@ -155,10 +169,15 @@ pub struct App {
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
     composer: Option<crate::composer::Composer>,
+    /// Panel de Ajustes (⚙): diseños, colores, mascota y ventana. Ver settings_view.rs.
+    settings: Option<settings_view::SettingsPanel>,
     /// Lector en markdown de las respuestas del agente.
     reader: Option<crate::reader::Reader>,
     /// Panel de métricas de uso (ocupa el área del terminal).
     metrics: Option<crate::metrics::Panel>,
+    /// Línea de tiempo de la sesión del agente (grabadora de vuelo) y el registro de estados en vivo.
+    flight: Option<crate::flight::Flight>,
+    flight_rec: crate::flight::Recorder,
     /// Flujos guardados: su lista para la barra y los diálogos de parámetros y de guardar.
     workflows: crate::workflows::State,
     drafts: HashMap<PaneId, String>,
@@ -196,8 +215,8 @@ pub struct App {
     welcomed: bool,
     update_rx: Option<Receiver<Release>>,
     update: Option<Release>,
-    /// Texto de varias líneas esperando confirmación antes de pegarse en un shell.
-    pending_paste: Option<(PaneId, String)>,
+    /// Seguridad de pegado y secretos: lo retenido hasta confirmar y lo que se tapa en pantalla.
+    guard: secrets_view::Guard,
     palette: Palette,
     /// Idioma elegido en la app (se guarda en state.json).
     lang_override: Option<String>,
@@ -222,8 +241,16 @@ pub struct App {
     share: Option<crate::share::Job>,
     /// Formulario para cerrar una tarea de cauce con su evidencia.
     cauce_done: Option<cauce_view::DoneForm>,
+    /// Último cuadro pedido con la ventana escondida (ver `logic`).
+    hidden_tick: Instant,
     /// Rama, PR, puertos y costo de la rama de cada panel (hilos de `git_info`).
     git: git_info_view::GitSide,
+    /// Agente atascado: el hilo que lee los transcripts y lo que se detectó por panel.
+    stuck: stuck_view::StuckWatch,
+    /// Lo que ven los lectores de pantalla de cada panel (ver a11y.rs).
+    a11y: crate::a11y::Cache,
+    /// Terminal rápida: atajo global, su panel y su ventana.
+    quick: quick_view::Quick,
 }
 
 struct Approval {
@@ -279,6 +306,10 @@ struct DevHooks {
     shot: Option<PathBuf>,
     /// Eventos de `hover:`/`at:` para la entrada cruda del cuadro siguiente (así los ven los widgets).
     raw: Vec<egui::Event>,
+    /// NICTALOPE_DEMO_SETTINGS (ver settings_view.rs).
+    settings_opened: bool,
+    settings_saved: bool,
+    settings_hover: Option<crate::settings::Look>,
 }
 
 const TERM_ID: &str = "nictalope-term";
@@ -306,6 +337,7 @@ impl App {
             keymap: build_keymap(&cfg),
             font_size: saved.as_ref().and_then(|s| s.font_size).unwrap_or(cfg.font.size),
             sidebar_visible: saved.as_ref().and_then(|s| s.sidebar_visible).unwrap_or(cfg.sidebar.visible),
+            sidebar_place: crate::distribution::Placement::from_config(&cfg),
             cfg,
             error,
             ctx: ctx.clone(),
@@ -333,8 +365,11 @@ impl App {
             orch: Default::default(),
             review_kept: None,
             composer: None,
+            settings: None,
             reader: None,
             metrics: None,
+            flight: None,
+            flight_rec: crate::flight::Recorder::new(Some(crate::flight::dir())),
             workflows: Default::default(),
             drafts: HashMap::new(),
             prompt_history: crate::composer::History::load(),
@@ -365,7 +400,7 @@ impl App {
             },
             update_rx: None,
             update: None,
-            pending_paste: None,
+            guard: Default::default(),
             palette: Palette::default(),
             lang_override: saved.as_ref().and_then(|s| s.language.clone()),
             mcp: Vec::new(),
@@ -383,7 +418,11 @@ impl App {
             }),
             share: None,
             cauce_done: None,
+            hidden_tick: Instant::now(),
             git: Default::default(),
+            stuck: Default::default(),
+            a11y: Default::default(),
+            quick: quick_view::Quick::new(&ctx),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -401,6 +440,7 @@ impl App {
             app.error = config::insecure_permissions();
         }
         app.rebuild_pets();
+        app.quick_apply_config();
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
         install_fonts(&ctx, &app.cfg);
         app.apply_visuals();
@@ -501,6 +541,9 @@ impl App {
     // ---------------------------------------------------------------- mascotas
 
     fn pet_names(&self) -> Vec<String> {
+        if let Some(pets) = self.settings_pets() {
+            return pets;
+        }
         if !self.cfg.pet.enabled {
             return Vec::new();
         }
@@ -607,6 +650,7 @@ impl App {
             TipAction::Review => self.run_action(Action::Review),
             TipAction::Compose => self.run_action(Action::Compose),
             TipAction::Reader => self.run_action(Action::Reader),
+            TipAction::Settings => self.run_action(Action::Settings),
             TipAction::None => {}
         }
     }
@@ -643,6 +687,7 @@ impl App {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
+                                .accessible_name(t("a11y.close_tip"))
                                 .clicked()
                             {
                                 close = true;
@@ -677,67 +722,6 @@ impl App {
         }
         if let Some(a) = run {
             self.run_tip(a);
-        }
-    }
-
-    /// Pegar varias líneas en un shell las ejecuta todas: se pide confirmación mostrando qué se va a correr.
-    fn paste_confirm(&mut self, ui: &mut egui::Ui) {
-        let Some((id, text)) = self.pending_paste.clone() else { return };
-        let lines: Vec<&str> = text.lines().collect();
-        let risky = ["sudo ", "rm -rf", "| sh", "| bash", "|sh", "|bash", "curl ", "chmod 777", "mkfs", "dd if="]
-            .iter()
-            .any(|k| text.contains(k));
-        let danger = Color32::from_rgb(255, 110, 110);
-        let mut choice = None;
-        let frame = egui::Frame::new()
-            .fill(self.ui.bg)
-            .stroke(Stroke::new(1.0, if risky { danger } else { self.ui.accent.gamma_multiply(0.5) }))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(18));
-        let resp = egui::Modal::new(Id::unique("paste-confirm")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(460.0);
-            ui.label(
-                RichText::new(tf("paste.title", &[("n", &lines.len().to_string())])).size(15.0).strong().color(self.ui.text),
-            );
-            ui.label(RichText::new(t("paste.body")).size(11.5).color(self.ui.muted));
-            if risky {
-                ui.label(RichText::new(t("paste.risky")).size(11.5).color(danger));
-            }
-            ui.add_space(8.0);
-            egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(
-                ui,
-                |ui| {
-                    for l in lines.iter().take(8) {
-                        ui.label(RichText::new(*l).monospace().size(11.5).color(self.theme.fg));
-                    }
-                    if lines.len() > 8 {
-                        ui.label(
-                            RichText::new(tf("paste.more", &[("n", &(lines.len() - 8).to_string())]))
-                                .size(11.0)
-                                .color(self.ui.muted),
-                        );
-                    }
-                },
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(t("paste.ok")).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked()
-                {
-                    choice = Some(true);
-                }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
-                    choice = Some(false);
-                }
-            });
-        });
-        if resp.should_close() && choice.is_none() {
-            choice = Some(false);
-        }
-        if let Some(ok) = choice {
-            self.pending_paste = None;
-            if ok && let Some(p) = self.panes.get_mut(&id) {
-                p.paste(&text);
-            }
         }
     }
 
@@ -801,7 +785,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 24] = [
+        let actions: [(Action, &'static str); 25] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -826,6 +810,7 @@ impl App {
             (Action::PrevPrompt, "act.prev_prompt"),
             (Action::NextPrompt, "act.next_prompt"),
             (Action::CopyLastOutput, "act.copy_last_output"),
+            (Action::Flight, "act.flight"),
         ];
         for (a, key) in actions {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
@@ -836,6 +821,17 @@ impl App {
         for (a, key) in [(Action::Attempts, "act.attempts"), (Action::CompareAttempts, "act.compare_attempts")] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
+        let (a, key) = (Action::RevealSecrets, "act.reveal_secrets");
+        items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        let (a, key) = (Action::Settings, "act.settings");
+        items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        self.distribution_items(&mut items);
+        items.push(Item {
+            choice: Choice::Action(Action::QuickTerminal),
+            title: t("act.quick_terminal").into(),
+            detail: String::new(),
+            cat: "cat.action",
+        });
         items.push(Item {
             choice: Choice::Welcome,
             title: t("act.show_welcome").into(),
@@ -943,6 +939,7 @@ impl App {
             Choice::Session(id) => self.focus_pane(id),
             Choice::Launch { command, profile } => self.new_tab_with(Some(&command), profile),
             Choice::Theme(name) => self.set_theme(&name),
+            Choice::Distribution(id) => self.apply_distribution(id),
             Choice::Pet(name) => self.toggle_pet(&name),
             Choice::PetOff => {
                 self.pet_override = Some(Vec::new());
@@ -1569,8 +1566,11 @@ impl App {
         if let Some(m) = self.metrics.as_mut() {
             m.invalidate();
         }
-        let cfg = match config::load(self.theme_override.as_deref()) {
-            Ok(c) => c,
+        let cfg = match config::load(self.settings_theme().as_deref()) {
+            Ok(mut c) => {
+                self.settings_overlay(&mut c);
+                c
+            }
             Err(e) => {
                 // Un error al editar no tumba lo que ya funcionaba: se conserva la config anterior.
                 self.error = Some(e);
@@ -1578,6 +1578,7 @@ impl App {
             }
         };
         self.error = None;
+        self.translucency_reload(&cfg);
         let font_changed = cfg.font.path != self.cfg.font.path;
         if (cfg.font.size - self.cfg.font.size).abs() > f32::EPSILON {
             self.font_size = cfg.font.size;
@@ -1585,6 +1586,7 @@ impl App {
         if cfg.sidebar.visible != self.cfg.sidebar.visible {
             self.sidebar_visible = cfg.sidebar.visible;
         }
+        self.sidebar_place_reload(&cfg);
         if self.lang_override.is_none() {
             i18n::set(i18n::resolve(&cfg.ui.language));
         }
@@ -1597,6 +1599,7 @@ impl App {
         }
         self.apply_visuals();
         self.rebuild_pets();
+        self.quick_apply_config();
     }
 
     fn apply_visuals(&self) {
@@ -1637,7 +1640,10 @@ impl App {
                 self.handle_api(ev);
                 continue;
             }
+            self.flight_event(&ev);
+            let (pane, at) = (ev.pane, ev.at);
             self.handle_bridge(ev, window_focused);
+            self.flight_sample(pane, at);
         }
         // Los pedidos que Claude ya dejó de esperar se quitan (Claude muestra su propio prompt).
         // Los de agy siguen hasta que agy avise otro estado.
@@ -1947,6 +1953,7 @@ impl App {
     fn drain_events(&mut self) {
         let mut exited = Vec::new();
         let mut notes: Vec<String> = Vec::new();
+        let mut clips: Vec<String> = Vec::new();
         while let Ok((id, ev)) = self.rx.try_recv() {
             let cell = self.cell;
             let Some(p) = self.panes.get_mut(&id) else { continue };
@@ -1958,8 +1965,8 @@ impl App {
                 TermEvent::Bell => p.bell = true,
                 TermEvent::ClipboardStore(_, s) => {
                     if self.cfg.security.allow_clipboard_write {
-                        self.ctx.copy_text(s);
-                        notes.push(t("toast.clip_wrote").to_string());
+                        // Pasa por la guardia de secretos (después del bucle: necesita `&mut self`).
+                        clips.push(s);
                     } else {
                         notes.push(t("toast.clip_blocked").to_string());
                     }
@@ -1978,6 +1985,12 @@ impl App {
                 }
                 TermEvent::ChildExit(_) | TermEvent::Exit => exited.push(id),
                 _ => {}
+            }
+        }
+        for s in clips {
+            // OSC 52: si trae un secreto, pregunta antes de dejarlo en el portapapeles.
+            if self.copy_guarded(s) {
+                notes.push(t("toast.clip_wrote").to_string());
             }
         }
         if let Some(n) = notes.pop() {
@@ -2044,7 +2057,7 @@ impl App {
 
     fn run_action(&mut self, action: Action) {
         match action {
-            Action::NewTab => self.new_tab(None),
+            Action::NewTab => self.new_tab_distributed(),
             Action::NewClaude => self.new_tab(Some("claude")),
             Action::ClosePane => {
                 if let Some(id) = self.focused_id() {
@@ -2076,6 +2089,7 @@ impl App {
                 self.set_theme(themes::PRESETS[i]);
             }
             Action::Palette => self.palette.toggle(),
+            Action::Settings => self.toggle_settings(),
             Action::Search => {
                 self.hints = None;
                 self.search_pane = self.focused_id();
@@ -2116,6 +2130,7 @@ impl App {
                 }
             }
             Action::Metrics => self.toggle_metrics(),
+            Action::Flight => self.toggle_flight(),
             Action::Review => {
                 if self.review.is_some() {
                     self.review = None;
@@ -2126,6 +2141,7 @@ impl App {
             Action::Broadcast => self.open_broadcast(String::new()),
             Action::Attempts => self.open_attempts(),
             Action::CompareAttempts => self.open_compare(None),
+            Action::RevealSecrets => self.toggle_reveal_secrets(),
             Action::ProjectLayout => {
                 let cwd = self.focused_cwd();
                 self.open_project_layout(cwd);
@@ -2143,6 +2159,7 @@ impl App {
             Action::PrevPrompt => self.jump_prompt(true),
             Action::NextPrompt => self.jump_prompt(false),
             Action::CopyLastOutput => self.copy_last_output(),
+            Action::QuickTerminal => self.quick_toggle(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -2174,7 +2191,8 @@ impl App {
     // ---------------------------------------------------------------- vistas
 
     fn display_name(&self, id: PaneId) -> String {
-        let p = &self.panes[&id];
+        // Un cuadro o aviso puede seguir mostrando un panel que ya se cerró: nunca debe tumbar la app.
+        let Some(p) = self.panes.get(&id) else { return tf("pane.closed", &[("n", &id.to_string())]) };
         let proc = self.procs.get(&id);
         let title = clean_title(&p.title);
         if proc.and_then(|x| x.agent).is_some() && !title.is_empty() {
@@ -2273,6 +2291,8 @@ impl App {
             profile: Option<(String, Color32)>,
             /// Carpeta del grupo (la del repo con cauce), para «Nueva sesión de Claude aquí».
             dir: Option<PathBuf>,
+            /// Agente atascado: (texto corto, detalle).
+            stuck: Option<(String, String)>,
         }
         let mut entries = Vec::new();
         for tab in &self.tabs {
@@ -2342,6 +2362,7 @@ impl App {
                 });
                 entries.push(Entry {
                     dir,
+                    stuck: self.stuck_card(id),
                     profile,
                     id,
                     group,
@@ -2355,7 +2376,7 @@ impl App {
         }
         let working = entries.iter().filter(|e| e.status == Status::Working).count();
         let waiting = entries.iter().filter(|e| matches!(e.status, Status::Waiting | Status::Done)).count();
-        ui.horizontal(|ui| {
+        let filters = |ui: &mut egui::Ui| {
             for (f, label) in [
                 (Filter::All, tf("filter.all", &[("n", &entries.len().to_string())])),
                 (Filter::Waiting, tf("filter.waiting", &[("n", &waiting.to_string())])),
@@ -2365,7 +2386,13 @@ impl App {
                     self.filter = f;
                 }
             }
-        });
+        };
+        // Con el sidebar compacto, los filtros pasan a dos renglones en vez de ensancharlo.
+        if self.sidebar_place.width <= crate::distribution::NARROW_MAX {
+            ui.horizontal_wrapped(filters);
+        } else {
+            ui.horizontal(filters);
+        }
         ui.add_space(8.0);
 
         self.approvals_card(ui);
@@ -2398,11 +2425,13 @@ impl App {
         let mut side_action: Option<Arrange> = None;
         let mut review_pane = None;
         let mut reader_pane = None;
+        let mut flight_pane = None;
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
         let mut orch_act = None;
         let mut extra = None;
         let mut compact = None;
         let mut new_here = None;
+        let mut stuck_act = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
@@ -2501,13 +2530,19 @@ impl App {
                         let selected = Some(e.id) == focused;
                         let ctx_warn = self.context_warn(e.id);
                         let git = self.git_of(e.id);
+                        // Filas extra de la tarjeta: aviso de atascado, git y contexto.
+                        let stuck_row = if e.stuck.is_some() { 16.0 } else { 0.0 };
                         let h = 38.0
+                            + stuck_row
                             + if git.is_some() { 14.0 } else { 0.0 }
                             + if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
+                        let role = Some(Role::Button);
+                        a11y_view::name_node(ui.ctx(), resp.id, role, || format!("{}, {}", e.name, e.sub), Some(selected));
                         resp.dnd_set_drag_payload(DragItem::Pane(e.id));
                         let eid = e.id;
                         resp.context_menu(|ui| {
+                            self.stuck_menu(ui, eid, &mut stuck_act);
                             ui.label(RichText::new(t("menu.split_view")).size(11.0).color(self.ui.muted));
                             for (label, z) in [("a la derecha", Zone::Right), ("abajo", Zone::Bottom)] {
                                 if ui.button(label).clicked() {
@@ -2526,6 +2561,10 @@ impl App {
                             }
                             if ui.button(t("menu.reader")).clicked() {
                                 reader_pane = Some(eid);
+                                ui.close();
+                            }
+                            if ui.button(t("menu.flight")).clicked() {
+                                flight_pane = Some(eid);
                                 ui.close();
                             }
                             if let Some(a) = self.orch_menu(ui, eid) {
@@ -2599,6 +2638,16 @@ impl App {
                             FontId::proportional(10.5),
                             color,
                         );
+                        if let Some((label, _)) = &e.stuck {
+                            let label = truncate(label, ((rect.width() - 40.0) / 5.6).max(8.0) as usize);
+                            painter.text(
+                                rect.left_top() + vec2(24.0, 37.0),
+                                egui::Align2::LEFT_TOP,
+                                label,
+                                FontId::proportional(10.5),
+                                stuck_view::STUCK_AMBER,
+                            );
+                        }
                         painter.text(
                             rect.right_top() + vec2(-8.0, 6.0),
                             egui::Align2::RIGHT_TOP,
@@ -2610,13 +2659,17 @@ impl App {
                             self.paint_picked(painter, rect);
                         }
                         if let Some(g) = &git {
-                            self.git_chips(ui, rect, 36.0, e.id, g);
+                            self.git_chips(ui, rect, 36.0 + stuck_row, e.id, g);
                         }
                         if let Some(pct) = ctx_warn
                             && self.paint_context_row(ui, rect, e.id, pct)
                         {
                             compact = Some(e.id);
                         }
+                        let resp = match &e.stuck {
+                            Some((label, detail)) => resp.on_hover_text(format!("{label}\n{detail}")),
+                            None => resp,
+                        };
                         // ⌘ + clic (Ctrl + clic fuera de macOS) elige el panel para la difusión.
                         if resp.clicked() {
                             if ui.input(|i| i.modifiers.command) {
@@ -2641,6 +2694,9 @@ impl App {
         if let Some(id) = reader_pane {
             self.open_reader(id);
         }
+        if let Some(id) = flight_pane {
+            self.open_flight(id);
+        }
         if let Some((root, op, task, runner)) = cauce_req {
             self.open_cauce(root, op, task, runner);
         }
@@ -2656,10 +2712,11 @@ impl App {
         if let Some(dir) = new_here {
             self.new_claude_here(dir);
         }
+        if let Some(a) = stuck_act {
+            self.apply_stuck(a);
+        }
 
-        let mut pick = None;
-        let mut hovered_theme = None;
-        let mut pet_toggle = None;
+        let mut open_settings = false;
         let window_focused = self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let mood = self.pet_mood(window_focused);
         let pets_here = !self.pets.is_empty() && self.cfg.pet.place != "terminal";
@@ -2671,29 +2728,13 @@ impl App {
                     RichText::new(format!("nictalope · {:.0} MB", self.rss_kb as f32 / 1024.0)).size(10.5).color(self.ui.muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // El tema confirmado (no el que se está previsualizando).
-                    let current =
-                        self.theme_override.clone().or_else(|| self.cfg.theme.clone()).unwrap_or_else(|| "nictalope".into());
-                    ui.menu_button(RichText::new(format!("◐ {current}")).size(10.5).color(self.ui.muted), |ui| {
-                        for t in themes::PRESETS {
-                            let r = ui.selectable_label(*t == current, *t);
-                            if r.hovered() {
-                                hovered_theme = Some(t.to_string());
-                            }
-                            if r.clicked() {
-                                pick = Some(t.to_string());
-                            }
-                        }
-                    });
-                    let names = self.pet_names();
-                    ui.menu_button(RichText::new(t("footer.pet")).size(10.5).color(self.ui.muted), |ui| {
-                        let custom: Vec<String> = self.cfg.pet.custom.iter().map(|c| c.name.clone()).collect();
-                        for p in pet::BUILTIN.iter().map(|s| s.to_string()).chain(custom) {
-                            if ui.selectable_label(names.contains(&p), &p).clicked() {
-                                pet_toggle = Some(p);
-                            }
-                        }
-                    });
+                    // Tema, mascota, diseño y transparencia viven en el panel de Ajustes.
+                    let on = self.settings.is_some();
+                    let label = RichText::new(format!("⚙ {}", t("footer.settings"))).size(10.5);
+                    let r = ui.selectable_label(on, if on { label.color(self.ui.accent) } else { label.color(self.ui.muted) });
+                    if r.on_hover_text(t("footer.settings_hint")).clicked() {
+                        open_settings = true;
+                    }
                 });
             });
             if pets_here {
@@ -2711,12 +2752,8 @@ impl App {
                 self.update_card(ui);
             }
         });
-        self.preview_theme(hovered_theme);
-        if let Some(t) = pick {
-            self.set_theme(&t);
-        }
-        if let Some(p) = pet_toggle {
-            self.toggle_pet(&p);
+        if open_settings {
+            self.toggle_settings();
         }
     }
 
@@ -2750,7 +2787,8 @@ impl App {
         let mut add = false;
         let mut arrange: Option<Arrange> = None;
         ui.horizontal_centered(|ui| {
-            if !self.sidebar_visible {
+            a11y_view::name_node(ui.ctx(), ui.unique_id(), Some(Role::TabList), || t("a11y.tabs").into(), None);
+            if !self.sidebar_visible || self.sidebar_on_right() {
                 ui.add_space(if IS_MAC { 72.0 } else { 0.0 });
             }
             for (i, tab) in self.tabs.iter().enumerate() {
@@ -2771,9 +2809,10 @@ impl App {
                                 self.paint_rec_dot(ui.painter(), rec.center(), 3.5);
                                 r.on_hover_text(t("rec.active"));
                             }
-                            ui.label(RichText::new(name).size(12.0).color(if active { self.ui.text } else { self.ui.muted }));
+                            ui.label(RichText::new(&name).size(12.0).color(if active { self.ui.text } else { self.ui.muted }));
                             if ui
                                 .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
+                                .accessible_name(tf("a11y.close_tab", &[("name", &name)]))
                                 .clicked()
                             {
                                 close = Some(tab.focused);
@@ -2782,6 +2821,7 @@ impl App {
                     })
                     .response;
                 let resp = ui.interact(r.rect, Id::unique(("tab", i)), Sense::click_and_drag());
+                a11y_view::name_node(ui.ctx(), resp.id, Some(Role::Tab), || name.clone(), Some(active));
                 if resp.clicked() {
                     select = Some(i);
                 }
@@ -2816,7 +2856,11 @@ impl App {
                     }
                 });
             }
-            if ui.add(egui::Button::new(RichText::new("+").size(14.0).color(self.ui.muted)).frame(false)).clicked() {
+            if ui
+                .add(egui::Button::new(RichText::new("+").size(14.0).color(self.ui.muted)).frame(false))
+                .accessible_name(t("a11y.new_tab"))
+                .clicked()
+            {
                 add = true;
             }
         });
@@ -2949,10 +2993,13 @@ impl App {
         let mut open_link: Option<(PaneId, Found)> = None;
         let mut search_rect = None;
         let mut menus = Vec::new();
+        let mut reveal = false;
+        let mut a11y_panes = Vec::new();
 
         // Paneles.
         for (id, rect) in &rects {
             let inner = rect.shrink(pad);
+            a11y_panes.push((*id, *rect, inner));
             let resp = ui.interact(*rect, Id::unique(("pane", *id)), Sense::click_and_drag());
             let cols = (inner.width() / self.cell.x).floor() as usize;
             let flash = self.shell_flash_mark(*id, cols);
@@ -2963,7 +3010,15 @@ impl App {
             // Ratón: selección y scroll. Con ⌘ (Ctrl fuera de macOS) los links y rutas se abren.
             let pointer = ui.input(|i| i.pointer.interact_pos());
             let mut marks: Vec<Mark> = Vec::new();
-            let link = match (resp.hovered() && link_mod, ui.ctx().pointer_hover_pos()) {
+            // Secretos a la vista: se dibujan tapados; ⌘ + clic sobre uno los muestra unos segundos.
+            let hidden = self.guard.screen.hidden_cells(&p.term.lock(), self.cfg.secrets.mask);
+            let on_secret = resp.hovered()
+                && link_mod
+                && ui.ctx().pointer_hover_pos().is_some_and(|pos| {
+                    let (col, row) = p.mouse_cell(inner, self.cell, pos);
+                    hidden.iter().any(|h| h.line == row as i32 && h.cols.contains(&col))
+                });
+            let link = match (resp.hovered() && link_mod && !on_secret, ui.ctx().pointer_hover_pos()) {
                 (true, Some(pos)) => {
                     let (point, _) = p.point_at(inner, self.cell, pos);
                     let term = p.term.lock();
@@ -2979,7 +3034,7 @@ impl App {
             // rueda. Con ⇧ se selecciona texto como siempre, igual que en las demás terminales.
             let mode = p.mode();
             let mods = ui.input(|i| i.modifiers);
-            let mouse_mode = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift && link.is_none();
+            let mouse_mode = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift && link.is_none() && !on_secret;
             if mouse_mode {
                 for ev in ui.input(|i| i.events.clone()) {
                     match ev {
@@ -3036,7 +3091,9 @@ impl App {
             if mouse_mode {
                 // Ya lo manejó el programa.
             } else if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-                if let Some(f) = link.clone() {
+                if on_secret {
+                    reveal = true;
+                } else if let Some(f) = link.clone() {
                     open_link = Some((*id, f));
                 } else if let Some(pos) = pointer {
                     let now = Instant::now();
@@ -3078,7 +3135,7 @@ impl App {
                         p.scroll(lines);
                     }
                 }
-                ui.ctx().set_cursor_icon(if link.is_some() { CursorIcon::PointingHand } else { CursorIcon::Text });
+                ui.ctx().set_cursor_icon(if link.is_some() || on_secret { CursorIcon::PointingHand } else { CursorIcon::Text });
             }
 
             // Coincidencias de la búsqueda: todas suaves y la actual con el acento.
@@ -3111,8 +3168,18 @@ impl App {
 
             let is_focused = *id == focused && has_focus;
             let painter = ui.painter_at(*rect);
-            painter.rect_filled(*rect, 0.0, self.theme.bg);
-            p.paint(&painter, inner, self.cell, &font, self.glyph_h, &self.theme, View { focused: is_focused, marks: &marks });
+            if self.theme.fill.is_opaque() {
+                painter.rect_filled(*rect, 0.0, self.theme.bg);
+            }
+            p.paint(
+                &painter,
+                inner,
+                self.cell,
+                &font,
+                self.glyph_h,
+                &self.theme,
+                View { focused: is_focused, marks: &marks, hidden: &hidden },
+            );
             if let Some(h) = hints {
                 let offset = p.display_offset();
                 // La etiqueta tapa las primeras celdas del texto (como en kitty o WezTerm): ocupa la
@@ -3234,6 +3301,9 @@ impl App {
             self.term_search.close();
         }
 
+        if reveal {
+            self.reveal_secrets();
+        }
         if let Some(id) = focus_to {
             self.tabs[self.active].focused = id;
             ui.memory_mut(|m| m.request_focus(term_id));
@@ -3253,6 +3323,8 @@ impl App {
                 })
             });
         }
+        let kb = ui.memory(|m| m.has_focus(term_id)).then_some(self.tabs[self.active].focused);
+        self.a11y_panes(ui, &a11y_panes, kb);
     }
 
     /// NICTALOPE_DEMO_INPUT="shift+enter,ctrl+c,escape,a,click:3:1" a los NICTALOPE_DEMO_INPUT_MS:
@@ -3334,6 +3406,7 @@ impl App {
         self.dev_attempts(t);
         self.dev_sidebar(t);
         self.dev_cauce();
+        self.dev_stuck(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
@@ -3344,6 +3417,8 @@ impl App {
             self.answer_approval(0, &decision);
         }
         self.ide_dev_hooks(t);
+        self.secrets_dev_hooks(t);
+        self.settings_dev_hooks(t);
         // NICTALOPE_DEMO_PALETTE="texto": abre la barra de búsqueda con esa consulta.
         if !self.dev.palette && t > Duration::from_millis(1200) {
             self.dev.palette = true;
@@ -3477,6 +3552,7 @@ impl App {
                     }
                 }
                 Some("reader") => self.run_action(Action::Reader),
+                Some("flight") => self.run_action(Action::Flight),
                 // "menu:col:fila": abre el menú del clic derecho en esa celda del panel enfocado.
                 Some(a) if a.starts_with("menu:") => self.demo_term_menu(&a["menu:".len()..]),
                 // "cauce:claim|release|worktree|done:tarea:runner": abre la confirmación de esa acción de
@@ -3717,6 +3793,13 @@ impl App {
             }
             return;
         }
+        // Ajustes: Esc cancela; lo demás no va al terminal.
+        if self.settings_own_keyboard(&events) {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // Intentos: con su cuadro, la comparación o una confirmación abiertos, el teclado es suyo.
         if self.review.is_none() && self.attempts_own_keyboard(&events) {
             for a in actions {
@@ -3757,13 +3840,12 @@ impl App {
             if let Some((text, paste)) = picked {
                 self.hints = None;
                 if paste {
-                    if let Some(p) = self.panes.get_mut(&hid) {
-                        p.paste(&text);
-                    }
+                    self.paste_guarded(hid, text, false);
                 } else {
-                    let short: String = text.chars().take(48).collect();
-                    self.ctx.copy_text(text);
-                    self.toast(tf("hints.copied", &[("t", &short)]));
+                    let short: String = crate::secrets_guard::redact(&text).chars().take(48).collect();
+                    if self.copy_guarded(text) {
+                        self.toast(tf("hints.copied", &[("t", &short)]));
+                    }
                 }
             } else if cancel {
                 self.hints = None;
@@ -3821,6 +3903,17 @@ impl App {
             }
             return;
         }
+        // En la línea de tiempo no se escribe en el terminal; Esc la cierra.
+        if self.flight.is_some() {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open {
+                self.close_flight();
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // Con la barra de búsqueda abierta, el teclado es de ella.
         if self.palette.open {
             for a in actions {
@@ -3836,7 +3929,14 @@ impl App {
             let had_ime = events.iter().any(|e| matches!(e, egui::Event::Ime(ImeEvent::Commit(_))));
             let copy_text = self.panes.get(&id).and_then(|p| p.selection_text());
             let confirm_paste = self.cfg.security.confirm_multiline_paste;
+            let warn_secrets = self.cfg.secrets.warn;
+            // Varias líneas para un shell o un secreto: se pega después de confirmar (ver secrets_view.rs).
+            let held = |t: &str, shell: bool| {
+                let lines = confirm_paste && shell && t.trim_end().contains('\n');
+                (lines || (warn_secrets && crate::secrets_guard::contains(t))).then_some(lines)
+            };
             let mut paste_later = None;
+            let mut copy_later = None;
             if let Some(p) = self.panes.get_mut(&id) {
                 let mode = p.mode();
                 let mut suppress_text = false;
@@ -3847,14 +3947,18 @@ impl App {
                             if !IS_MAC && modifiers.ctrl && modifiers.shift =>
                         {
                             if let Some(s) = copy_text.clone() {
-                                self.ctx.copy_text(s);
+                                copy_later = Some(s);
                             }
                         }
                         egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
                             if !IS_MAC && modifiers.ctrl && modifiers.shift =>
                         {
                             if let Some(t) = platform::clipboard_text() {
-                                p.paste(&t);
+                                let shell = !p.mode().contains(TermMode::BRACKETED_PASTE);
+                                match held(&t, shell) {
+                                    Some(lines) => paste_later = Some((t, lines)),
+                                    None => p.paste(&t),
+                                }
                             }
                         }
                         egui::Event::Key { key, pressed: true, modifiers, .. } => {
@@ -3875,19 +3979,18 @@ impl App {
                         egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
                         egui::Event::Paste(t) => {
                             let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
-                            if confirm_paste && shell && t.trim_end().contains('\n') {
-                                paste_later = Some((id, t));
-                            } else {
-                                p.paste(&t);
+                            match held(&t, shell) {
+                                Some(lines) => paste_later = Some((t, lines)),
+                                None => p.paste(&t),
                             }
                         }
                         // En macOS ⌘C/⌘X copian. En Linux/Windows egui convierte Ctrl+C y Ctrl+X en «copiar»:
                         // como Windows Terminal, Ctrl+C copia si hay selección y si no interrumpe (^C); Ctrl+X va al programa.
                         egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
-                            (true, Some(s)) => self.ctx.copy_text(s),
+                            (true, Some(s)) => copy_later = Some(s),
                             (true, None) => {}
                             (false, Some(s)) => {
-                                self.ctx.copy_text(s);
+                                copy_later = Some(s);
                                 p.clear_selection();
                             }
                             (false, None) => p.write(ctrl_letter(mode, b'c')),
@@ -3895,7 +3998,7 @@ impl App {
                         egui::Event::Cut => {
                             if IS_MAC {
                                 if let Some(s) = copy_text.clone() {
-                                    self.ctx.copy_text(s);
+                                    copy_later = Some(s);
                                 }
                             } else {
                                 p.write(ctrl_letter(mode, b'x'));
@@ -3906,8 +4009,11 @@ impl App {
                 }
                 p.bell = false;
             }
-            if paste_later.is_some() {
-                self.pending_paste = paste_later;
+            if let Some((t, lines)) = paste_later {
+                self.paste_guarded(id, t, lines);
+            }
+            if let Some(s) = copy_later {
+                let _ = self.copy_guarded(s);
             }
         }
         for a in actions {
@@ -3918,16 +4024,34 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Primero el modo de accesibilidad: tiene que quedar antes de que egui arme el cuadro.
+        self.a11y_mode(ctx);
         cauce_view::dev_clicks(ctx, raw);
         raw.events.append(&mut self.dev.raw);
+        self.flight_raw_input(raw);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Corre antes de cada `ui` y también con la ventana minimizada, tapada o escondida (sin `ui`).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.quick_logic(ctx);
+        // Con la ventana escondida, minimizada o tapada eframe no corre `ui()`, y ahí se atienden el puente,
+        // el estado de los agentes y sus avisos («terminó», permisos): sin esto esperarían a que vuelvas.
+        // Mientras no se ve, se pide un cuadro por segundo.
+        if ctx.input(|i| i.viewport().visible() == Some(false)) && self.hidden_tick.elapsed() >= Duration::from_secs(1) {
+            self.hidden_tick = Instant::now();
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.cfg_rx.try_recv().is_ok() {
             while self.cfg_rx.try_recv().is_ok() {}
             self.reload_config();
         }
+        self.window_fx(frame);
         self.drain_events();
+        self.a11y_frame(ui.ctx());
         self.dev_inject(ui);
         let focused_now = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         if focused_now != self.window_focus {
@@ -3947,15 +4071,21 @@ impl eframe::App for App {
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
         self.shell_marks_tick(window_focused);
+        self.stuck_tick(window_focused);
+        self.flight_tick();
 
         self.measure_cell();
         self.sync_targets();
 
-        let ui_bg = self.ui.bg;
-        let sidebar = egui::Panel::left("sidebar")
+        let ui_bg = self.ui.chrome;
+        // El id lleva el lado y la época: así un ancho elegido en Distribución se ve (egui recuerda el anterior).
+        let place = self.sidebar_place;
+        let id = ("sidebar", place.side, place.epoch);
+        let sidebar = if self.sidebar_on_right() { egui::Panel::right(id) } else { egui::Panel::left(id) };
+        let sidebar = sidebar
             .resizable(true)
-            .default_size(self.cfg.sidebar.width)
-            .size_range(160.0..=480.0)
+            .default_size(place.width)
+            .size_range(crate::distribution::MIN_WIDTH..=crate::distribution::MAX_WIDTH)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 6)));
         if self.cfg.ui.animations {
@@ -3974,7 +4104,7 @@ impl eframe::App for App {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 2)))
             .show(ui, |ui| self.status_bar(ui));
-        let term_bg = self.theme.bg;
+        let term_bg = self.theme.fill;
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| {
             if self.ide_diff_visible() {
                 self.ide_diff_ui(ui)
@@ -3986,6 +4116,8 @@ impl eframe::App for App {
                 self.reader_ui(ui)
             } else if self.metrics.is_some() {
                 self.metrics_ui(ui)
+            } else if self.flight.is_some() {
+                self.flight_ui(ui)
             } else {
                 self.terminals(ui)
             }
@@ -3995,6 +4127,7 @@ impl eframe::App for App {
         self.show_palette(ui);
         let ctx = ui.ctx().clone();
         self.composer_ui(&ctx);
+        self.settings_ui(&ctx);
         self.welcome(ui);
         self.paste_confirm(ui);
         self.secret_modal(ui);
@@ -4004,10 +4137,12 @@ impl eframe::App for App {
         self.attempts_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
+        self.stuck_ui(ui);
         self.workflow_modals(ui);
         self.cauce_done_ui(ui);
         self.dev_hooks();
         self.keyboard(ui);
+        self.quick_frame(ui);
         self.paint_toast(ui);
         self.save_state(false);
     }
@@ -4019,7 +4154,7 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        self.ui.bg.to_normalized_gamma_f32()
+        crate::translucency::clear_color(self.ui.bg, &self.cfg.window)
     }
 }
 
@@ -4063,7 +4198,8 @@ fn leaves(node: &Node) -> Vec<PaneId> {
 }
 
 fn build_keymap(cfg: &Config) -> Vec<(Action, Combo)> {
-    let mut merged: HashMap<String, String> = DEFAULT_KEYS.iter().map(|(a, k)| (a.to_string(), k.to_string())).collect();
+    let mut merged: HashMap<String, String> =
+        config::default_keys(platform::IS_MAC).into_iter().map(|(a, k)| (a.to_string(), k.to_string())).collect();
     for (a, k) in &cfg.keys {
         merged.insert(a.clone(), k.clone());
     }

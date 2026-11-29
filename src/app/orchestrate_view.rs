@@ -46,11 +46,36 @@ impl App {
     /// Manda lo que venció del outbox: el pegado ahora y su Enter un rato después.
     pub(super) fn tick_outbox(&mut self) {
         let now = Instant::now();
+        // Lo que trae un secreto (difusión, relevo, cola) se retiene con su Enter: un aviso por texto.
+        let mut held: Vec<(String, Vec<PaneId>)> = Vec::new();
         for (id, step) in self.orch.outbox.due(now) {
+            if let Step::Paste(text) = &step
+                && crate::secrets_guard::contains(text)
+                && self.cfg.secrets.warn
+            {
+                self.orch.outbox.drop_latest_enter(id);
+                match held.iter_mut().find(|(t, _)| t == text) {
+                    Some((_, ids)) => ids.push(id),
+                    None => held.push((text.clone(), vec![id])),
+                }
+                continue;
+            }
             if let Some(p) = self.panes.get_mut(&id) {
                 match step {
                     Step::Paste(text) => p.paste(&text),
                     Step::Enter => p.write(vec![b'\r']),
+                }
+            }
+        }
+        for (text, ids) in held {
+            if !self.hold_send(ids.clone(), &text, None) {
+                // Ya se había confirmado: sale como siempre.
+                let enter = now + orchestrate::ENTER_DELAY;
+                for id in ids {
+                    if let Some(p) = self.panes.get_mut(&id) {
+                        p.paste(&text);
+                        self.orch.outbox.enter_at(id, enter);
+                    }
                 }
             }
         }

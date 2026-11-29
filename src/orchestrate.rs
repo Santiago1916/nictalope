@@ -60,6 +60,20 @@ impl Outbox {
         self.items.iter().map(|(_, at, _)| *at).min()
     }
 
+    /// Quita el último Enter agendado para `pane` (el de un pegado que quedó retenido).
+    pub fn drop_latest_enter(&mut self, pane: PaneId) {
+        let last = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, (p, _, s))| *p == pane && *s == Step::Enter)
+            .max_by_key(|(_, (_, at, _))| *at)
+            .map(|(i, _)| i);
+        if let Some(i) = last {
+            self.items.remove(i);
+        }
+    }
+
     pub fn forget(&mut self, pane: PaneId) {
         self.items.retain(|(p, _, _)| *p != pane);
     }
@@ -156,6 +170,21 @@ pub fn relay_prompt(header: &str, answer: &str, cut_note: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_latest_enter_keeps_older_ones() {
+        let mut o = Outbox::default();
+        let now = Instant::now();
+        o.enter_at(1, now);
+        o.paste_at(1, "x".into(), now);
+        o.paste_at(2, "y".into(), now);
+        let due = o.due(now);
+        assert_eq!(due.len(), 3);
+        // Quedan los Enter de los dos pegados; se quita el del panel 1 y el del 2 sigue.
+        o.drop_latest_enter(1);
+        let later = o.due(now + ENTER_DELAY);
+        assert_eq!(later, vec![(2, Step::Enter)]);
+    }
 
     #[test]
     fn outbox_pastes_then_enters_each_pane() {

@@ -1,0 +1,580 @@
+//! Panel de Ajustes: diseños (conjuntos de tema, letra, esquinas, transparencia y mascota), y cómo
+//! se guarda lo elegido en config.toml sin tocar los comentarios ni el resto del archivo.
+//!
+//! La interfaz está en `app/settings_view.rs`. Mientras el panel está abierto, lo que se ve es un
+//! `Look` (el borrador, o el diseño bajo el ratón) aplicado encima de la config; «Guardar» escribe en
+//! config.toml solo las claves que cambiaron, y «Cancelar» (o Esc) deja todo como estaba.
+
+use crate::config::Config;
+use crate::translucency;
+
+/// Transparencia máxima del deslizador: 70 % = `[window] opacity = 0.3` (el mínimo que se lee).
+pub const MAX_TRANSPARENCY: u8 = 70;
+
+/// Lo que se puede cambiar desde el panel: lo que define cómo se ve la terminal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub theme: String,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub corner_radius: u8,
+    /// `[window] opacity`, 0.3–1.0.
+    pub opacity: f32,
+    pub blur: bool,
+    /// Mascotas visibles; vacío = sin mascota (`[pet] enabled = false`).
+    pub pets: Vec<String>,
+}
+
+impl Look {
+    /// Lo que se ve ahora: la config (con el tema ya resuelto) y las mascotas elegidas.
+    pub fn current(cfg: &Config, pets: Vec<String>) -> Self {
+        Self {
+            theme: cfg.theme.clone().unwrap_or_else(|| "nictalope".into()),
+            font_size: cfg.font.size,
+            line_height: cfg.font.line_height,
+            corner_radius: cfg.ui.corner_radius,
+            opacity: translucency::opacity(&cfg.window),
+            blur: cfg.window.blur,
+            pets,
+        }
+    }
+
+    /// Lo que dice el archivo, sin lo elegido en el selector del sidebar ni en ⌘⌥T.
+    pub fn from_file(cfg: &Config) -> Self {
+        let pets = if cfg.pet.enabled { cfg.pet.kinds.clone() } else { Vec::new() };
+        Self::current(cfg, pets)
+    }
+
+    /// Pone este aspecto sobre `cfg` (el tema se aplica al cargar, porque mezcla `[colors]`).
+    pub fn apply(&self, cfg: &mut Config) {
+        cfg.font.size = self.font_size;
+        cfg.font.line_height = self.line_height;
+        cfg.ui.corner_radius = self.corner_radius;
+        cfg.window.opacity = self.opacity;
+        cfg.window.blur = self.blur;
+        cfg.pet.enabled = !self.pets.is_empty();
+        if !self.pets.is_empty() {
+            cfg.pet.kinds = self.pets.clone();
+        }
+    }
+
+    /// Transparencia en % (0 = opaca … 70).
+    pub fn transparency(&self) -> u8 {
+        percent_from_opacity(self.opacity)
+    }
+
+    pub fn set_transparency(&mut self, percent: u8) {
+        self.opacity = opacity_from_percent(percent);
+    }
+}
+
+/// `[window] opacity` para un % de transparencia (se acota a 0–70 %).
+pub fn opacity_from_percent(percent: u8) -> f32 {
+    (100 - percent.min(MAX_TRANSPARENCY)) as f32 / 100.0
+}
+
+/// % de transparencia de una opacidad (redondeado, 0–70).
+pub fn percent_from_opacity(opacity: f32) -> u8 {
+    let o = if opacity.is_finite() { opacity.clamp(translucency::MIN_OPACITY, 1.0) } else { 1.0 };
+    ((1.0 - o) * 100.0).round() as u8
+}
+
+/// Un diseño de la galería: un conjunto coherente sobre los temas incluidos.
+pub struct Design {
+    /// Clave estable; el nombre y la descripción salen de i18n (`design.<id>` y `design.<id>.desc`).
+    pub id: &'static str,
+    name: &'static str,
+    desc: &'static str,
+    pub theme: &'static str,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub corner_radius: u8,
+    pub opacity: f32,
+    pub blur: bool,
+    pub pets: &'static [&'static str],
+}
+
+impl Design {
+    pub fn look(&self) -> Look {
+        Look {
+            theme: self.theme.into(),
+            font_size: self.font_size,
+            line_height: self.line_height,
+            corner_radius: self.corner_radius,
+            opacity: self.opacity,
+            blur: self.blur,
+            pets: self.pets.iter().map(|p| p.to_string()).collect(),
+        }
+    }
+
+    pub fn name_key(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn desc_key(&self) -> &'static str {
+        self.desc
+    }
+
+    /// El aspecto `l` es este diseño (con margen para los decimales del archivo).
+    pub fn matches(&self, l: &Look) -> bool {
+        let d = self.look();
+        d.theme == l.theme
+            && (d.font_size - l.font_size).abs() < 0.05
+            && (d.line_height - l.line_height).abs() < 0.005
+            && d.corner_radius == l.corner_radius
+            && percent_from_opacity(d.opacity) == percent_from_opacity(l.opacity)
+            && d.blur == l.blur
+            && d.pets == l.pets
+    }
+}
+
+macro_rules! design {
+    ($id:literal, $theme:literal, $size:literal, $lh:literal, $r:literal, $op:literal, $blur:literal, [$($pet:literal),*]) => {
+        Design {
+            id: $id,
+            name: concat!("design.", $id),
+            desc: concat!("design.", $id, ".desc"),
+            theme: $theme,
+            font_size: $size,
+            line_height: $lh,
+            corner_radius: $r,
+            opacity: $op,
+            blur: $blur,
+            pets: &[$($pet),*],
+        }
+    };
+}
+
+/// La galería. El primero es el de fábrica (los valores de la plantilla de config.toml).
+pub const DESIGNS: &[Design] = &[
+    design!("nictalope", "nictalope", 13.0, 1.25, 6, 1.0, false, ["buho"]),
+    design!("paper", "github-light", 13.5, 1.4, 10, 1.0, false, ["gato"]),
+    design!("neon", "dracula", 13.0, 1.25, 12, 0.92, false, ["robot"]),
+    design!("minimal", "grafito", 12.5, 1.2, 0, 1.0, false, []),
+    design!("glass", "tokyo-night", 13.0, 1.3, 14, 0.7, true, ["fantasma"]),
+    design!("retro", "gruvbox-dark", 14.0, 1.15, 2, 1.0, false, ["zorro"]),
+    design!("nordic", "nord", 13.0, 1.4, 8, 0.88, true, ["buho"]),
+    design!("pastel", "catppuccin-mocha", 13.5, 1.35, 12, 1.0, false, ["gato", "fantasma"]),
+];
+
+// ------------------------------------------------------------------ privacidad e integraciones
+
+/// Lo de la sección «Privacidad e integraciones»: terminal rápida, API para agentes y secretos.
+/// No se previsualiza (no cambia cómo se ve): se aplica al guardar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    /// `[quick_terminal] enabled` y `hotkey`.
+    pub quick_enabled: bool,
+    pub quick_hotkey: String,
+    /// `[api] enabled`, `read_other_panes` y `send_other_panes`.
+    pub api_enabled: bool,
+    pub api_read_other: bool,
+    pub api_send_other: bool,
+    /// `[secrets] mask` y `warn`.
+    pub secrets_mask: bool,
+    pub secrets_warn: bool,
+}
+
+impl Options {
+    pub fn from_config(cfg: &Config) -> Self {
+        Self {
+            quick_enabled: cfg.quick_terminal.enabled,
+            quick_hotkey: cfg.quick_terminal.hotkey.clone(),
+            api_enabled: cfg.api.enabled,
+            api_read_other: cfg.api.read_other_panes,
+            api_send_other: cfg.api.send_other_panes,
+            secrets_mask: cfg.secrets.mask,
+            secrets_warn: cfg.secrets.warn,
+        }
+    }
+}
+
+/// Alternativa sugerida al atajo de fábrica de la terminal rápida (⌃` es la terminal de VS Code).
+pub const QUICK_ALTERNATIVE: &str = "alt+space";
+
+/// Un atajo apretado en el teclado (tecla de egui y modificadores) en la forma de la config
+/// (`ctrl+grave`, `alt+space`, `cmd+shift+t`). `None` sin modificador o con una tecla que no sirve.
+pub fn hotkey_from_keys(key: eframe::egui::Key, m: eframe::egui::Modifiers) -> Option<String> {
+    use eframe::egui::Key;
+    let name = match key {
+        Key::Backtick => "grave".to_string(),
+        Key::Escape => return None,
+        k => k.name().to_lowercase(),
+    };
+    let mut parts = Vec::new();
+    if m.mac_cmd || (m.command && !m.ctrl) {
+        parts.push("cmd");
+    }
+    if m.ctrl {
+        parts.push("ctrl");
+    }
+    if m.alt {
+        parts.push("alt");
+    }
+    if m.shift {
+        parts.push("shift");
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!("{}+{name}", parts.join("+")))
+}
+
+/// Un atajo de la config para mostrarlo: `⌃` ` en macOS, `Ctrl+`` en los demás.
+pub fn pretty_hotkey(s: &str, mac: bool) -> String {
+    let parts: Vec<String> = s
+        .split('+')
+        .map(|p| {
+            let p = p.trim().to_lowercase();
+            match (p.as_str(), mac) {
+                ("ctrl" | "control", true) => "⌃".into(),
+                ("alt" | "opt" | "option", true) => "⌥".into(),
+                ("shift", true) => "⇧".into(),
+                ("cmd" | "command" | "super" | "meta", true) => "⌘".into(),
+                ("ctrl" | "control", false) => "Ctrl".into(),
+                ("alt" | "opt" | "option", false) => "Alt".into(),
+                ("shift", false) => "Shift".into(),
+                ("cmd" | "command" | "super" | "meta", false) => "Super".into(),
+                ("grave" | "backtick" | "`", _) => "`".into(),
+                ("space", _) => crate::i18n::t("settings.key_space").into(),
+                (k, _) => {
+                    let mut c = k.chars();
+                    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+                }
+            }
+        })
+        .collect();
+    parts.join(if mac { "" } else { "+" })
+}
+
+// ------------------------------------------------------------------ guardar en config.toml
+
+/// Escribe en el texto de config.toml lo que difiere de lo que el archivo dice hoy (`file` y
+/// `file_opts`). Conserva comentarios, orden y formato; el comentario al final de una línea queda en
+/// su columna. Devuelve `None` si no hay nada que cambiar.
+pub fn write_changes(
+    text: &str,
+    look: &Look,
+    file: &Look,
+    opts: &Options,
+    file_opts: &Options,
+) -> Result<Option<String>, String> {
+    use toml_edit::{Array, Value};
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("config.toml: {e}"))?;
+    // Una clave suelta nueva iría arriba de todo, encima del comentario de cabecera: se escribe a
+    // mano antes de la primera tabla (y de los comentarios pegados a ella).
+    if look.theme != file.theme && doc.get("theme").is_none() {
+        let line = format!("theme = {}", Value::from(look.theme.as_str()).decorated("", ""));
+        let with = insert_root_line(text, &line);
+        if let Ok(d) = with.parse::<toml_edit::DocumentMut>()
+            && d.get("theme").is_some_and(|i| i.as_str() == Some(look.theme.as_str()))
+        {
+            doc = d;
+        }
+    }
+    let mut changed = false;
+    let mut put = |table: Option<&str>, key: &str, v: Value| -> Result<(), String> {
+        set(&mut doc, table, key, v)?;
+        changed = true;
+        Ok(())
+    };
+    if look.theme != file.theme {
+        put(None, "theme", look.theme.as_str().into())?;
+    }
+    if (look.font_size - file.font_size).abs() > 0.001 {
+        put(Some("font"), "size", num(look.font_size).into())?;
+    }
+    if (look.line_height - file.line_height).abs() > 0.0001 {
+        put(Some("font"), "line_height", num(look.line_height).into())?;
+    }
+    if look.corner_radius != file.corner_radius {
+        put(Some("ui"), "corner_radius", i64::from(look.corner_radius).into())?;
+    }
+    if percent_from_opacity(look.opacity) != percent_from_opacity(file.opacity) {
+        let o = f64::from(100 - look.transparency()) / 100.0;
+        put(Some("window"), "opacity", o.into())?;
+    }
+    if look.blur != file.blur {
+        put(Some("window"), "blur", look.blur.into())?;
+    }
+    if look.pets != file.pets {
+        put(Some("pet"), "enabled", (!look.pets.is_empty()).into())?;
+        if !look.pets.is_empty() {
+            put(Some("pet"), "kinds", Value::Array(look.pets.iter().map(String::as_str).collect::<Array>()))?;
+        }
+    }
+    let flags = [
+        (opts.quick_enabled, file_opts.quick_enabled, "quick_terminal", "enabled"),
+        (opts.api_enabled, file_opts.api_enabled, "api", "enabled"),
+        (opts.api_read_other, file_opts.api_read_other, "api", "read_other_panes"),
+        (opts.api_send_other, file_opts.api_send_other, "api", "send_other_panes"),
+        (opts.secrets_mask, file_opts.secrets_mask, "secrets", "mask"),
+        (opts.secrets_warn, file_opts.secrets_warn, "secrets", "warn"),
+    ];
+    for (new, old, table, key) in flags {
+        if new != old {
+            put(Some(table), key, new.into())?;
+        }
+    }
+    if opts.quick_hotkey != file_opts.quick_hotkey {
+        put(Some("quick_terminal"), "hotkey", opts.quick_hotkey.as_str().into())?;
+    }
+    Ok(changed.then(|| doc.to_string()))
+}
+
+/// `line` justo antes de la primera tabla del archivo, sin separarla de los comentarios que la
+/// describen (los que están pegados encima, sin línea en blanco). Sin tablas, va al final.
+fn insert_root_line(text: &str, line: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(mut at) = lines.iter().position(|l| l.trim_start().starts_with('[')) else {
+        let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        return format!("{text}{sep}{line}\n");
+    };
+    while at > 0 && lines[at - 1].trim_start().starts_with('#') {
+        at -= 1;
+    }
+    let mut out: Vec<String> = lines[..at].iter().map(|l| l.to_string()).collect();
+    out.push(line.to_string());
+    out.push(String::new());
+    out.extend(lines[at..].iter().map(|l| l.to_string()));
+    let mut s = out.join("\n");
+    if text.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
+
+/// Un f32 de la interfaz como lo escribiría una persona (13.5, no 13.5000003).
+fn num(x: f32) -> f64 {
+    format!("{x:.2}").parse().unwrap_or(f64::from(x))
+}
+
+/// `[table] key = v` (o `key = v` en la raíz), creando la tabla si no existe. Si la clave ya estaba,
+/// el valor nuevo hereda sus espacios y su comentario.
+pub(crate) fn set(
+    doc: &mut toml_edit::DocumentMut,
+    table: Option<&str>,
+    key: &str,
+    mut v: toml_edit::Value,
+) -> Result<(), String> {
+    let t: &mut dyn toml_edit::TableLike = match table {
+        None => doc.as_table_mut(),
+        Some(name) => {
+            let item = doc.as_table_mut().entry(name).or_insert_with(toml_edit::table);
+            item.as_table_like_mut().ok_or_else(|| format!("config.toml: «{name}» no es una tabla"))?
+        }
+    };
+    if let Some(old) = t.get(key).and_then(|i| i.as_value()) {
+        let bare = |v: &toml_edit::Value| v.clone().decorated("", "").to_string().len();
+        let (old_len, new_len) = (bare(old), bare(&v));
+        let mut decor = old.decor().clone();
+        // Que el comentario de la línea no se corra: se ajustan los espacios antes del `#`.
+        if let Some(suffix) = decor.suffix().and_then(|s| s.as_str()).map(str::to_string) {
+            let pad = suffix.len() - suffix.trim_start_matches(' ').len();
+            if pad > 0 && suffix.trim_start().starts_with('#') {
+                let pad = (pad + old_len).saturating_sub(new_len).max(1);
+                decor.set_suffix(format!("{}{}", " ".repeat(pad), suffix.trim_start_matches(' ')));
+            }
+        }
+        *v.decor_mut() = decor;
+    }
+    // Reemplazar en su lugar (y no `insert`) conserva la clave con su decoración: el comentario de
+    // arriba de la línea es parte de la clave.
+    match t.get_mut(key) {
+        Some(item) => *item = toml_edit::Item::Value(v),
+        None => {
+            t.insert(key, toml_edit::Item::Value(v));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(text: &str) -> Config {
+        toml::from_str(text).unwrap()
+    }
+
+    /// Guardar solo el aspecto (las opciones quedan como están).
+    fn wl(text: &str, look: &Look, file: &Look) -> Result<Option<String>, String> {
+        let o = Options::from_config(&Config::default());
+        write_changes(text, look, file, &o, &o)
+    }
+
+    #[test]
+    fn options_are_saved_with_their_comments() {
+        let text = crate::config::TEMPLATE;
+        let c = cfg(text);
+        let (look, file) = (Look::from_file(&c), Options::from_config(&c));
+        let mut o = file.clone();
+        o.quick_enabled = true;
+        o.quick_hotkey = QUICK_ALTERNATIVE.into();
+        o.api_send_other = false;
+        o.secrets_warn = false;
+        let out = write_changes(text, &look, &look, &o, &file).unwrap().unwrap();
+        let back = cfg(&out);
+        assert_eq!(Options::from_config(&back), o);
+        assert!(back.quick_terminal.enabled && back.quick_terminal.hotkey == "alt+space");
+        assert!(!back.api.send_other_panes && back.api.read_other_panes && !back.secrets.warn);
+        assert_eq!(text.lines().zip(out.lines()).filter(|(a, b)| a != b).count(), 4);
+        let line = out.lines().find(|l| l.starts_with("send_other_panes")).unwrap();
+        let old = text.lines().find(|l| l.starts_with("send_other_panes")).unwrap();
+        assert_eq!(line.find('#'), old.find('#'));
+        assert!(crate::quick::parse(&o.quick_hotkey).is_ok());
+    }
+
+    #[test]
+    fn hotkeys_from_the_keyboard() {
+        use eframe::egui::{Key, Modifiers};
+        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        let alt = Modifiers { alt: true, ..Default::default() };
+        let cmd_shift = Modifiers { mac_cmd: true, command: true, shift: true, ..Default::default() };
+        assert_eq!(hotkey_from_keys(Key::Backtick, ctrl).as_deref(), Some("ctrl+grave"));
+        assert_eq!(hotkey_from_keys(Key::Space, alt).as_deref(), Some("alt+space"));
+        assert_eq!(hotkey_from_keys(Key::T, cmd_shift).as_deref(), Some("cmd+shift+t"));
+        assert_eq!(hotkey_from_keys(Key::T, Modifiers::default()), None);
+        assert_eq!(hotkey_from_keys(Key::Escape, ctrl), None);
+        for k in ["ctrl+grave", "alt+space", "cmd+shift+t", "ctrl+alt+f5"] {
+            assert!(crate::quick::parse(k).is_ok(), "{k}");
+        }
+        assert_eq!(pretty_hotkey("ctrl+grave", true), "⌃`");
+        assert_eq!(pretty_hotkey("cmd+shift+t", true), "⌘⇧T");
+        assert_eq!(pretty_hotkey("ctrl+alt+f5", false), "Ctrl+Alt+F5");
+    }
+
+    #[test]
+    fn transparency_maps_to_opacity() {
+        assert_eq!(opacity_from_percent(0), 1.0);
+        assert_eq!(opacity_from_percent(30), 0.7);
+        assert_eq!(opacity_from_percent(70), 0.3);
+        assert_eq!(opacity_from_percent(95), 0.3);
+        for p in 0..=MAX_TRANSPARENCY {
+            assert_eq!(percent_from_opacity(opacity_from_percent(p)), p);
+        }
+        assert_eq!(percent_from_opacity(0.1), 70);
+        assert_eq!(percent_from_opacity(f32::NAN), 0);
+    }
+
+    #[test]
+    fn designs_use_existing_themes_and_pets() {
+        let mut ids = std::collections::HashSet::new();
+        for d in DESIGNS {
+            assert!(crate::themes::preset(d.theme).is_some(), "tema desconocido en {}", d.id);
+            for p in d.pets {
+                assert!(crate::pet::BUILTIN.contains(p), "mascota desconocida en {}", d.id);
+            }
+            assert!((translucency::MIN_OPACITY..=1.0).contains(&d.opacity));
+            assert!(ids.insert(d.id), "diseño repetido: {}", d.id);
+        }
+        assert!((6..=8).contains(&DESIGNS.len()));
+    }
+
+    #[test]
+    fn every_design_has_a_name_in_every_language() {
+        for lang in crate::i18n::Lang::ALL {
+            crate::i18n::set(lang);
+            for d in DESIGNS {
+                for k in [d.name_key(), d.desc_key()] {
+                    assert_ne!(crate::i18n::t(k), k, "falta la traducción {k}");
+                }
+            }
+        }
+        crate::i18n::set(crate::i18n::Lang::Es);
+    }
+
+    #[test]
+    fn the_default_design_is_the_template() {
+        let c = cfg(crate::config::TEMPLATE);
+        assert!(DESIGNS[0].matches(&Look::from_file(&c)));
+        assert!(!DESIGNS[1].matches(&Look::from_file(&c)));
+    }
+
+    #[test]
+    fn apply_sets_the_config() {
+        let mut c = Config::default();
+        DESIGNS.iter().find(|d| d.id == "glass").unwrap().look().apply(&mut c);
+        assert_eq!(c.window.opacity, 0.7);
+        assert!(c.window.blur && c.pet.enabled);
+        assert_eq!(c.pet.kinds, vec!["fantasma".to_string()]);
+        DESIGNS.iter().find(|d| d.id == "minimal").unwrap().look().apply(&mut c);
+        assert!(!c.pet.enabled);
+        assert_eq!(c.ui.corner_radius, 0);
+    }
+
+    #[test]
+    fn saving_keeps_comments_and_untouched_keys() {
+        let text = crate::config::TEMPLATE;
+        let file = Look::from_file(&cfg(text));
+        let mut look = file.clone();
+        look.theme = "dracula".into();
+        look.set_transparency(30);
+        look.pets = vec!["gato".into(), "robot".into()];
+        let out = wl(text, &look, &file).unwrap().unwrap();
+        // Los comentarios siguen ahí, y el de la línea cambiada en su columna.
+        assert!(out.starts_with("# nictalope — configuración\n"));
+        assert!(out.contains("# Dibuja tu propia mascota"));
+        let old = text.lines().find(|l| l.starts_with("opacity =")).unwrap();
+        let new = out.lines().find(|l| l.starts_with("opacity =")).unwrap();
+        assert_eq!(new.find('#'), old.find('#'));
+        assert!(new.starts_with("opacity = 0.7 "));
+        assert!(out.contains("theme = \"dracula\"\n"));
+        assert!(out.contains("kinds = [\"gato\", \"robot\"]"));
+        // Solo cambiaron esas líneas.
+        let diff = text.lines().zip(out.lines()).filter(|(a, b)| a != b).count();
+        assert_eq!(diff, 3);
+        assert_eq!(text.lines().count(), out.lines().count());
+        // Y se vuelve a leer igual.
+        let back = Look::from_file(&cfg(&out));
+        assert_eq!(back, look);
+    }
+
+    #[test]
+    fn nothing_changed_writes_nothing() {
+        let text = crate::config::TEMPLATE;
+        let file = Look::from_file(&cfg(text));
+        assert_eq!(wl(text, &file, &file).unwrap(), None);
+    }
+
+    #[test]
+    fn missing_tables_and_keys_are_created() {
+        let text = "# mío\n\n# Claude\n[integrations.claude]\nbackground = false\n";
+        let file = Look::from_file(&cfg(text));
+        let mut look = file.clone();
+        look.theme = "nord".into();
+        look.blur = true;
+        look.pets.clear();
+        let out = wl(text, &look, &file).unwrap().unwrap();
+        assert!(out.starts_with("# mío\n"));
+        let c = cfg(&out);
+        assert_eq!(c.theme.as_deref(), Some("nord"));
+        assert!(c.window.blur && !c.pet.enabled && !c.integrations.claude.background);
+        // La clave suelta va después de la cabecera y antes de la primera tabla con su comentario.
+        assert!(out.starts_with("# mío\n\ntheme = \"nord\"\n\n# Claude\n[integrations.claude]\n"), "{out}");
+        // Sin tablas, al final.
+        assert_eq!(insert_root_line("a = 1", "theme = \"x\""), "a = 1\ntheme = \"x\"\n");
+    }
+
+    #[test]
+    fn inline_and_dotted_tables_work() {
+        let text = "window = { opacity = 1.0 }\nfont.size = 12.0\n";
+        let file = Look::from_file(&cfg(text));
+        let mut look = file.clone();
+        look.set_transparency(20);
+        look.font_size = 15.0;
+        let out = wl(text, &look, &file).unwrap().unwrap();
+        let c = cfg(&out);
+        assert_eq!(c.window.opacity, 0.8);
+        assert_eq!(c.font.size, 15.0);
+    }
+
+    #[test]
+    fn a_broken_file_is_not_overwritten() {
+        let look = Look::from_file(&Config::default());
+        let mut other = look.clone();
+        other.theme = "nord".into();
+        assert!(wl("theme = [", &other, &look).is_err());
+        assert!(wl("ui = 3\n", &Look { corner_radius: 2, ..look.clone() }, &look).is_err());
+    }
+}

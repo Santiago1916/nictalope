@@ -21,6 +21,8 @@ pub enum Choice {
         profile: Option<String>,
     },
     Theme(String),
+    /// Una distribución de la ventana (distribution.rs).
+    Distribution(&'static str),
     Pet(String),
     PetOff,
     Lang(Lang),

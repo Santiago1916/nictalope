@@ -78,7 +78,7 @@ impl Reader {
     }
 }
 
-fn read_tail(path: &Path) -> Option<String> {
+pub(crate) fn read_tail(path: &Path) -> Option<String> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let start = len.saturating_sub(TAIL_BYTES);
@@ -95,7 +95,7 @@ fn read_tail(path: &Path) -> Option<String> {
 }
 
 /// Texto de un `content` que puede ser una cadena o una lista de bloques.
-fn text_blocks(content: &Value) -> Vec<String> {
+pub(crate) fn text_blocks(content: &Value) -> Vec<String> {
     match content {
         Value::String(s) => vec![s.clone()],
         Value::Array(items) => {
@@ -106,7 +106,7 @@ fn text_blocks(content: &Value) -> Vec<String> {
 }
 
 /// Mensajes de usuario que no escribiste tú: comandos locales, avisos y recordatorios del sistema.
-fn is_noise(text: &str) -> bool {
+pub(crate) fn is_noise(text: &str) -> bool {
     let t = text.trim_start();
     t.is_empty()
         || t.starts_with("<command-")
