@@ -62,6 +62,21 @@ impl App {
         }
     }
 
+    /// Los archivos de `cwd` que mejor coinciden con `@consulta` (rutas relativas, hasta 8).
+    pub(super) fn mention_matches(&mut self, cwd: &std::path::Path, q: &str) -> Vec<String> {
+        let mut scored: Vec<(i32, String)> = self
+            .palette
+            .files(cwd)
+            .iter()
+            .filter_map(|p| {
+                let rel = p.strip_prefix(cwd).unwrap_or(p).to_string_lossy().replace('\\', "/");
+                crate::palette::score(q, &rel).map(|s| (s, rel))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())));
+        scored.into_iter().take(8).map(|(_, r)| r).collect()
+    }
+
     pub(super) fn composer_ui(&mut self, ctx: &egui::Context) {
         let Some(mut c) = self.composer.take() else { return };
         if !self.panes.contains_key(&c.pane) {
@@ -79,20 +94,7 @@ impl App {
             .unwrap_or_else(|| c.text.chars().count());
         let mention = composer::mention_at(&c.text, cursor);
         let matches: Vec<String> = match (&mention, &c.cwd) {
-            (Some((_, q)), Some(cwd)) => {
-                let cwd = cwd.clone();
-                let mut scored: Vec<(i32, String)> = self
-                    .palette
-                    .files(&cwd)
-                    .iter()
-                    .filter_map(|p| {
-                        let rel = p.strip_prefix(&cwd).unwrap_or(p).to_string_lossy().replace('\\', "/");
-                        crate::palette::score(q, &rel).map(|s| (s, rel))
-                    })
-                    .collect();
-                scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())));
-                scored.into_iter().take(8).map(|(_, r)| r).collect()
-            }
+            (Some((_, q)), Some(cwd)) => self.mention_matches(&cwd.clone(), q),
             _ => Vec::new(),
         };
         c.pick = c.pick.min(matches.len().saturating_sub(1));

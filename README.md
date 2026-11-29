@@ -101,6 +101,17 @@ Se apaga por agente en `[integrations.agents]`.
 
 ![Layout del proyecto con Claude, el dev server y los tests](docs/img/layout-proyecto.png)
 
+### Mismo prompt a varios agentes
+⌘⇧N (o ⌘P › «Mismo prompt a varios agentes») le da la misma tarea a 2, 3 o 4 agentes a la vez: Claude, Codex, agy u opencode, cada uno con su perfil.
+- **Cada intento trabaja aparte**, en su propio worktree de git: carpeta `<repo>-intentos/<slug>-<n>` y rama `intento/<slug>-<n>`, creada desde tu HEAD. Todos se abren en una pestaña con un panel por agente, y el prompt sale cuando el agente está listo.
+- **Comparar:** cuando terminan, muestra el diff de cada intento contra la base, con sus totales.
+- **Quedarte con uno:** «Quedarme con este» trae sus cambios a tu rama (commit en la rama del intento y `git merge --no-ff`).
+- **Descartar:** «Descartar los demás» quita los otros worktrees y sus ramas.
+
+Antes de tocar nada te muestra los comandos git exactos, y `--force` solo va si lo marcas.
+
+![Comparar los intentos de varios agentes](docs/img/intentos.png)
+
 ### Grabar y compartir
 - **Grabar:** ⌘⇧O graba el panel en [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/). Guarda la salida con sus tiempos en `~/Movies/nictalope`, y se reproduce con `asciinema play archivo.cast`. Lo que tecleas no se graba, salvo que pongas `[recording] input = true`. Mientras graba, un punto rojo marca la pestaña y la tarjeta.
 - **Compartir:** «Compartir esta sesión» (⌘P o clic derecho en la tarjeta) genera una imagen con el agente, el modelo, la duración, los tokens, el costo, los archivos tocados y tu mascota. La guarda en `~/Pictures/nictalope` y la copia al portapapeles.
@@ -176,6 +187,7 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Claude Code usa nictalope como su IDE:** cada edición llega como un diff nativo para aceptar o rechazar, y ⌘⌥K le pasa a Claude la selección del terminal o una línea de la revisión.
 - **Estado exacto también para Codex, agy y opencode:** trabajando o listo, archivos tocados, último mensaje y aprobaciones desde el sidebar (Codex y opencode).
 - **Orquestar agentes:** difusión a los paneles elegidos, cola de prompts para cuando el agente termine, relevo de la última respuesta a otro agente y layouts por proyecto con `.nictalope.toml`.
+- **Varios agentes, un prompt** (⌘⇧N): el mismo prompt a 2-4 agentes en worktrees separados, comparar sus diffs y quedarte con el mejor.
 - **Grabar y compartir:** graba un panel en asciicast (⌘⇧O) y saca una tarjeta PNG de la sesión del agente.
 - **Flujos guardados:** comandos con `{{parámetros}}` en TOML (tuyos o del repo) que eliges en ⌘P.
 - **Métricas de uso** (⌘⇧U): tokens y costo de Claude Code por día, proyecto, modelo, agente y perfil, con la ventana de 5 h y los últimos 7 días.

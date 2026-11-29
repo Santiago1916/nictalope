@@ -143,7 +143,7 @@ impl Review {
     }
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(root).args(["-c", "core.quotepath=false"]).args(args);
     #[cfg(windows)]
