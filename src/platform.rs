@@ -65,7 +65,7 @@ pub fn open_at(path: &Path, line: Option<u32>, col: Option<u32>, editor: Option<
     }
     if line.is_some() && path.is_file() {
         for (bin, goto) in [("code", true), ("cursor", true), ("zed", false)] {
-            if let Some(exe) = which(bin) {
+            if let Some(exe) = editor_cli(bin) {
                 let target = format!("{file}:{l}:{c}");
                 let mut cmd = Command::new(exe);
                 if goto {
@@ -77,6 +77,30 @@ pub fn open_at(path: &Path, line: Option<u32>, col: Option<u32>, editor: Option<
         }
     }
     open(&file);
+}
+
+/// El comando de un editor aunque no esté en el PATH: VS Code y Cursor no instalan `code` / `cursor`
+/// solos, pero lo traen dentro de la app.
+fn editor_cli(bin: &str) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(p) = which(bin) {
+        return Some(p);
+    }
+    let home = dirs::home_dir().unwrap_or_default();
+    let inside: &[&str] = match bin {
+        "code" if cfg!(target_os = "macos") => &["Visual Studio Code.app/Contents/Resources/app/bin/code"],
+        "cursor" if cfg!(target_os = "macos") => &["Cursor.app/Contents/Resources/app/bin/cursor"],
+        "zed" if cfg!(target_os = "macos") => &["Zed.app/Contents/MacOS/cli"],
+        "code" if cfg!(windows) => &["Microsoft VS Code/bin/code.cmd"],
+        "cursor" if cfg!(windows) => &["cursor/resources/app/bin/cursor.cmd"],
+        _ => &[],
+    };
+    let roots: Vec<PathBuf> = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs")).into_iter().collect()
+    } else {
+        vec![PathBuf::from("/Applications"), home.join("Applications")]
+    };
+    roots.iter().flat_map(|r| inside.iter().map(move |i| r.join(i))).find(|p| p.is_file())
 }
 
 /// Abre un archivo de texto en el editor del sistema.

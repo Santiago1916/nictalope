@@ -2898,6 +2898,33 @@ impl App {
             self.dev.action = true;
             match std::env::var("NICTALOPE_DEMO_ACTION").ok().as_deref() {
                 Some("hints") => self.run_action(Action::QuickSelect),
+                // "click:línea:columna": lo mismo que ⌘ + clic en esa celda de la pantalla.
+                Some(a) if a.starts_with("click:") => {
+                    let mut it = a["click:".len()..].split(':').filter_map(|n| n.parse::<usize>().ok());
+                    if let (Some(line), Some(col), Some(id)) = (it.next(), it.next(), self.focused_id())
+                        && let Some(p) = self.panes.get(&id)
+                    {
+                        let term = p.term.lock();
+                        let offset = term.grid().display_offset() as i32;
+                        let point = alacritty_terminal::index::Point::new(
+                            alacritty_terminal::index::Line(line as i32 - offset),
+                            alacritty_terminal::index::Column(col),
+                        );
+                        let found = hyperlink_at(&term, point).or_else(|| self.patterns.at(&term, point));
+                        drop(term);
+                        eprintln!("demo click {line}:{col} -> {found:?}");
+                        if let Some(f) = found.filter(|f| f.kind != Kind::Url) {
+                            self.open_found(id, &f);
+                        }
+                    }
+                }
+                // "drop:ruta|ruta": lo mismo que soltar esos archivos sobre el panel enfocado.
+                Some(a) if a.starts_with("drop:") => {
+                    let paths: Vec<PathBuf> = a["drop:".len()..].split('|').map(PathBuf::from).collect();
+                    if let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id)) {
+                        p.paste(&finder::quote_dropped(&paths));
+                    }
+                }
                 Some(a) if a.starts_with("search:") => {
                     self.term_search.query = a["search:".len()..].to_string();
                     self.run_action(Action::Search);
