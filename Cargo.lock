@@ -2110,6 +2110,7 @@ dependencies = [
  "png",
  "polling",
  "raw-window-handle",
+ "rustix-openpty",
  "serde",
  "serde_json",
  "sha2",

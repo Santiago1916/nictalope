@@ -3,10 +3,13 @@
 //! (el pedido de abrir un panel, la lista de paneles) va en JSON.
 //!
 //! Cada conexión empieza con `Hello` (la versión del cliente) y el daemon contesta `Welcome` con la
-//! suya; si no coinciden, contesta `Error` y cierra. Después viene **un** pedido: `List`, `Kill` y
-//! `Stop` se contestan y la conexión termina; `Spawn` y `Attach` la vuelven el canal de ese panel
-//! (`Ready`, la repetición de la pantalla, `ReplayEnd` y después `Data`/`Input`/`Resize` hasta que
-//! una de las dos puntas cierre o llegue `Exit`).
+//! suya; si no coinciden, contesta `Error` y cierra. **`Hello`, `Welcome` y `Error` no cambian
+//! nunca** (tipo y forma): así una app nueva siempre reconoce a un daemon viejo y lo puede cerrar
+//! (ver `retire_incompatible` en daemon.rs). Después va `Auth` con la clave del daemon y **un**
+//! pedido: `List`, `Kill` y `Stop` se contestan y la conexión termina; `Spawn` y `Attach` (este
+//! con la clave del panel que dio `Ready`) la vuelven el canal de ese panel (`Ready`, la
+//! repetición de la pantalla, `ReplayEnd` y después `Data`/`Input`/`Resize` hasta que una de las
+//! dos puntas cierre o llegue `Exit`).
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -15,7 +18,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 /// Sube cuando cambia algo del protocolo que una punta vieja no entendería.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// Marco más grande que se acepta (los datos se mandan en pedazos de [`CHUNK`]).
 pub const MAX_FRAME: usize = 1 << 20;
 /// Tamaño de los pedazos de salida y de la repetición.
@@ -66,8 +69,14 @@ pub enum Frame {
         version: u16,
     },
     Spawn(SpawnSpec),
+    /// Clave del daemon (archivo `key` de su carpeta); va justo después de `Hello`.
+    Auth {
+        key: String,
+    },
     Attach {
         id: u64,
+        /// Clave del panel (la que dio `Ready` al abrirlo; se guarda en state.json).
+        key: String,
         size: Size,
     },
     Input(Vec<u8>),
@@ -86,6 +95,7 @@ pub enum Frame {
     Ready {
         id: u64,
         pid: u32,
+        key: String,
     },
     Data(Vec<u8>),
     Replay(Vec<u8>),
@@ -111,6 +121,7 @@ const RESIZE: u8 = 5;
 const LIST: u8 = 6;
 const KILL: u8 = 7;
 const STOP: u8 = 8;
+const AUTH: u8 = 9;
 const WELCOME: u8 = 64;
 const READY: u8 = 65;
 const DATA: u8 = 66;
@@ -160,6 +171,11 @@ impl Cursor<'_> {
     fn size(&mut self) -> io::Result<Size> {
         Ok(Size { cols: self.u16()?, rows: self.u16()?, cell_w: self.u16()?, cell_h: self.u16()? })
     }
+    fn rest(&mut self) -> String {
+        let s = String::from_utf8_lossy(self.0).into_owned();
+        self.0 = &[];
+        s
+    }
     fn end(&self) -> io::Result<()> {
         if self.0.is_empty() { Ok(()) } else { Err(bad("sobran bytes en el marco")) }
     }
@@ -178,9 +194,14 @@ impl Frame {
                 body = serde_json::to_vec(spec).unwrap_or_default();
                 SPAWN
             }
-            Frame::Attach { id, size } => {
+            Frame::Auth { key } => {
+                body.extend_from_slice(key.as_bytes());
+                AUTH
+            }
+            Frame::Attach { id, key, size } => {
                 body.extend_from_slice(&id.to_le_bytes());
                 size_bytes(size, &mut body);
+                body.extend_from_slice(key.as_bytes());
                 ATTACH
             }
             Frame::Input(b) => {
@@ -202,9 +223,10 @@ impl Frame {
                 body.extend_from_slice(&pid.to_le_bytes());
                 WELCOME
             }
-            Frame::Ready { id, pid } => {
+            Frame::Ready { id, pid, key } => {
                 body.extend_from_slice(&id.to_le_bytes());
                 body.extend_from_slice(&pid.to_le_bytes());
+                body.extend_from_slice(key.as_bytes());
                 READY
             }
             Frame::Data(b) => {
@@ -252,14 +274,21 @@ impl Frame {
         let f = match tag {
             HELLO => Frame::Hello { version: c.u16()? },
             SPAWN => return Ok(Frame::Spawn(json(body)?)),
-            ATTACH => Frame::Attach { id: c.u64()?, size: c.size()? },
+            AUTH => return Ok(Frame::Auth { key: String::from_utf8_lossy(body).into_owned() }),
+            ATTACH => {
+                let (id, size) = (c.u64()?, c.size()?);
+                return Ok(Frame::Attach { id, size, key: c.rest() });
+            }
             INPUT => return Ok(Frame::Input(body.to_vec())),
             RESIZE => Frame::Resize(c.size()?),
             LIST => Frame::List,
             KILL => Frame::Kill { id: c.u64()? },
             STOP => Frame::Stop,
             WELCOME => Frame::Welcome { version: c.u16()?, pid: c.u32()? },
-            READY => Frame::Ready { id: c.u64()?, pid: c.u32()? },
+            READY => {
+                let (id, pid) = (c.u64()?, c.u32()?);
+                return Ok(Frame::Ready { id, pid, key: c.rest() });
+            }
             DATA => return Ok(Frame::Data(body.to_vec())),
             REPLAY => return Ok(Frame::Replay(body.to_vec())),
             REPLAY_END => Frame::ReplayEnd,
@@ -325,7 +354,8 @@ mod tests {
                 window_id: 7,
                 label: "zsh".into(),
             }),
-            Frame::Attach { id: u64::MAX - 3, size },
+            Frame::Auth { key: "a1b2".into() },
+            Frame::Attach { id: u64::MAX - 3, key: "c3d4".into(), size },
             Frame::Input(b"ls\r".to_vec()),
             Frame::Input(Vec::new()),
             Frame::Resize(size),
@@ -333,7 +363,7 @@ mod tests {
             Frame::Kill { id: 42 },
             Frame::Stop,
             Frame::Welcome { version: 1, pid: 999 },
-            Frame::Ready { id: 1, pid: 2 },
+            Frame::Ready { id: 1, pid: 2, key: "e5f6".into() },
             Frame::Data(vec![0x1b, b'[', b'm', 0xff, 0]),
             Frame::Replay(b"hola\n".to_vec()),
             Frame::ReplayEnd,
@@ -390,6 +420,14 @@ mod tests {
             assert_eq!(read_frame(&mut r).unwrap(), Some(f));
         }
         assert_eq!(read_frame(&mut r).unwrap(), None);
+    }
+
+    /// El saludo no cambia entre versiones: estos bytes los entiende cualquier daemon.
+    #[test]
+    fn handshake_is_frozen() {
+        assert_eq!(Frame::Hello { version: 7 }.encode(), [3, 0, 0, 0, 1, 7, 0]);
+        assert_eq!(Frame::Welcome { version: 1, pid: 2 }.encode(), [7, 0, 0, 0, 64, 1, 0, 2, 0, 0, 0]);
+        assert_eq!(Frame::Error("x".into()).encode(), [2, 0, 0, 0, 73, b'x']);
     }
 
     #[test]

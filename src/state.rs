@@ -52,9 +52,9 @@ pub enum SavedNode {
         /// Perfil de cuenta del panel (para retomar la conversación con la misma cuenta).
         #[serde(default)]
         profile: Option<String>,
-        /// Id del panel en el daemon (`[daemon] enabled`): al reabrir se reconecta en vez de recrearse.
+        /// El panel en el daemon (`[daemon] enabled`): al reabrir se reconecta en vez de recrearse.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        daemon: Option<u64>,
+        daemon: Option<DaemonRef>,
     },
     Split {
         row: bool,
@@ -62,6 +62,18 @@ pub enum SavedNode {
         a: Box<SavedNode>,
         b: Box<SavedNode>,
     },
+}
+
+/// Un panel que vive en el daemon: su id, la clave para reconectarse y su tamaño (para que la
+/// pantalla se repita con el ancho que tenía).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct DaemonRef {
+    pub id: u64,
+    pub key: String,
+    #[serde(default)]
+    pub cols: u16,
+    #[serde(default)]
+    pub rows: u16,
 }
 
 impl SavedNode {
@@ -175,7 +187,7 @@ mod tests {
                     session_id: Some("x".into()),
                     focused: false,
                     profile: Some("Trabajo".into()),
-                    daemon: Some(9_007_199_254_740_991),
+                    daemon: Some(DaemonRef { id: 9_007_199_254_740_991, key: "k".repeat(64), cols: 120, rows: 40 }),
                 }),
             }],
             ..Default::default()

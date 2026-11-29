@@ -207,10 +207,10 @@ pub struct Pane {
     pgrp_fd: Option<std::fs::File>,
     /// Id del panel en el daemon (`[daemon] enabled`); `None` si el PTY es de la app.
     pub daemon_id: Option<u64>,
+    /// Clave del panel en el daemon (sin ella no se reconecta; va en state.json).
+    pub daemon_key: Option<String>,
     /// Grupo en primer plano que informa el daemon.
     daemon_fg: Option<Arc<std::sync::atomic::AtomicU32>>,
-    /// Soltar el panel solo lo desconecta del daemon (se pone al cerrar la ventana).
-    detach_on_drop: bool,
     /// Comando con el que se abrió (para restaurar la sesión).
     pub command: Option<String>,
     /// Id de la conversación del agente (lo fijamos al lanzar `claude`).
@@ -326,17 +326,19 @@ impl Pane {
     /// Reconecta un panel que siguió vivo en el daemon (`daemon_id`): llega su pantalla reciente y
     /// el proceso sigue donde estaba. El comando, la conversación y el perfil los pone quien llama.
     #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
     pub fn attach(
         id: PaneId,
         cfg: &Config,
         daemon_id: u64,
+        key: &str,
         size: (usize, usize),
         tx: Sender<(PaneId, Event)>,
         ctx: egui::Context,
     ) -> anyhow::Result<Self> {
         let (cols, rows) = (size.0.max(2), size.1.max(1));
         let size = crate::daemon::Size { cols: cols as u16, rows: rows as u16, cell_w: 8, cell_h: 16 };
-        let remote = crate::daemon::attach(daemon_id, size)?;
+        let remote = crate::daemon::attach(daemon_id, key, size)?;
         let mut pane = Self::start(id, cfg, Opened::Remote(remote), (cols, rows), tx, ctx)?;
         pane.shell = cfg.terminal.shell.clone().filter(|s| !s.is_empty()).unwrap_or_else(default_shell);
         Ok(pane)
@@ -374,7 +376,7 @@ impl Pane {
             watch: crate::agy_osc::Watch::new(id, ctx.clone()),
             notify: crate::osc_notify::Watch::new(id, ctx.clone()),
         };
-        let (notifier, shell_pid, pgrp_fd, daemon_id, daemon_fg) = match opened {
+        let (notifier, shell_pid, pgrp_fd, daemon_id, daemon_key, daemon_fg) = match opened {
             Opened::Local(pty) => {
                 #[cfg(unix)]
                 let shell_pid = pty.child().id();
@@ -385,12 +387,12 @@ impl Pane {
                 let pgrp_fd = pty.file().try_clone().ok();
                 #[cfg(not(unix))]
                 let pgrp_fd: Option<std::fs::File> = None;
-                (wrap.run(pty)?, shell_pid, pgrp_fd, None, None)
+                (wrap.run(pty)?, shell_pid, pgrp_fd, None, None, None)
             }
             #[cfg(unix)]
             Opened::Remote(r) => {
-                let (pid, did, fg) = (r.pid(), r.id(), r.foreground());
-                (wrap.run(r)?, pid, None, Some(did), Some(fg))
+                let (pid, did, key, fg) = (r.pid(), r.id(), r.key().to_string(), r.foreground());
+                (wrap.run(r)?, pid, None, Some(did), Some(key), Some(fg))
             }
         };
 
@@ -401,8 +403,8 @@ impl Pane {
             shell_pid,
             pgrp_fd,
             daemon_id,
+            daemon_key,
             daemon_fg,
-            detach_on_drop: false,
             command: None,
             profile: None,
             claude_dir: None,
@@ -452,9 +454,13 @@ impl Pane {
         None
     }
 
-    /// Al cerrar la ventana: soltar el panel lo desconecta del daemon en vez de matar su proceso.
-    pub fn detach_on_drop(&mut self) {
-        self.detach_on_drop = true;
+    /// Cerrar el panel de verdad: con el daemon, su proceso también muere (soltar el panel, en
+    /// cambio, solo desconecta: así un cierre de la ventana o una caída de la app no mata nada).
+    pub fn end_process(&mut self) {
+        #[cfg(unix)]
+        if let Some(id) = self.daemon_id.take() {
+            crate::daemon::kill_in_background(id);
+        }
     }
 
     pub fn write(&mut self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -980,14 +986,8 @@ impl Drop for Pane {
     fn drop(&mut self) {
         // Cerrar el panel cierra su grabación (y la deja válida) antes de soltar el PTY.
         let _ = self.rec.stop();
+        // Con el daemon, esto solo desconecta (ver `end_process`).
         let _ = self.notifier.0.send(Msg::Shutdown);
-        // Cerrar un panel mata su proceso también en el daemon; cerrar la ventana no.
-        #[cfg(unix)]
-        if let Some(id) = self.daemon_id
-            && !self.detach_on_drop
-        {
-            crate::daemon::kill_in_background(id);
-        }
     }
 }
 

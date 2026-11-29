@@ -176,6 +176,18 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("drop.hint", "Soltar para ver en vista dividida", "Drop to view side by side", "Solte para ver lado a lado"),
     ("toast.restored", "Retomadas {n} conversaciones", "Resumed {n} conversations", "{n} conversas retomadas"),
     (
+        "toast.daemon_local",
+        "El daemon no respondió: este panel corre dentro de la app (muere al cerrar la ventana)",
+        "The daemon didn't answer: this pane runs inside the app (it dies when the window closes)",
+        "O daemon não respondeu: este painel roda dentro do app (morre ao fechar a janela)",
+    ),
+    (
+        "toast.daemon_retired",
+        "Se cerró el daemon de otra versión de nictalope: sus paneles se restauran de nuevo",
+        "Closed the daemon from another nictalope version: its panes are restored from scratch",
+        "O daemon de outra versão do nictalope foi fechado: seus painéis são restaurados do zero",
+    ),
+    (
         "toast.reattached",
         "Reconectados {n} paneles que siguieron corriendo",
         "Reattached {n} panes that kept running",

@@ -55,6 +55,8 @@ harfrust = "0.12.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
+# PTY propio del daemon (la misma versión que usa alacritty_terminal; deja el maestro con CLOEXEC).
+rustix-openpty = "0.2.0"
 
 # macOS: desenfoque detrás de la ventana translúcida (NSVisualEffectView) y la terminal rápida (foco de la
 # app de antes y pantalla del ratón), con las versiones que ya trae eframe.

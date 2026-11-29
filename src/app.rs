@@ -460,6 +460,8 @@ impl App {
         app.quick_apply_config();
         app.unattended_apply_config();
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
+        // El daemon arranca en segundo plano: el primer panel no lo espera.
+        app.daemon_prewarm();
         install_fonts(&ctx, &app.cfg);
         app.apply_visuals();
         app
@@ -467,6 +469,8 @@ impl App {
 
     fn first_frame(&mut self) {
         let Some(saved) = self.pending_restore.take() else { return };
+        // Un daemon de otra versión no se puede reconectar: se cierra antes de restaurar.
+        self.daemon_retire_old();
         if self.cfg.terminal.restore_sessions
             && let Some(s) = saved
         {
@@ -524,7 +528,7 @@ impl App {
         match node {
             SavedNode::Leaf { cwd, command, agent, session_id, focused: f, profile, daemon } => {
                 // Siguió vivo en el daemon: vuelve a su lugar tal como estaba (sin `--resume`).
-                if let Some(id) = daemon.and_then(|d| self.daemon_attach(d, command, session_id, profile)) {
+                if let Some(id) = daemon.as_ref().and_then(|d| self.daemon_attach(d, command, session_id, profile)) {
                     if *f {
                         *focused = Some(id);
                     }
@@ -1204,7 +1208,7 @@ impl App {
                     session_id,
                     focused: *id == focused,
                     profile: pane.and_then(|p| p.profile.clone()),
-                    daemon: pane.and_then(|p| p.daemon_id),
+                    daemon: pane.and_then(daemon_view::saved_ref),
                 }
             }
             Node::Split { dir, ratio, a, b } => SavedNode::Split {
@@ -1283,6 +1287,7 @@ impl App {
         match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), extra_env, self.tx.clone(), self.ctx.clone()) {
             Ok(mut p) => {
                 p.mcp_servers = mcp_servers;
+                self.daemon_note_local(&p);
                 self.panes.insert(id, p);
                 Some(id)
             }
@@ -1340,7 +1345,10 @@ impl App {
     }
 
     fn close_pane(&mut self, id: PaneId) {
-        self.panes.remove(&id);
+        // Cerrar un panel mata su proceso (también en el daemon; soltarlo solo lo desconectaría).
+        if let Some(mut p) = self.panes.remove(&id) {
+            p.end_process();
+        }
         if let Some(b) = &self.bridge {
             b.tokens.revoke(id);
         }
@@ -4096,8 +4104,8 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_recordings();
         self.save_state(true);
-        // Con el daemon, cerrar la ventana solo desconecta: los procesos siguen.
-        self.daemon_detach_all();
+        // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.
+        self.daemon_on_exit();
         self.ide.shutdown();
         self.unattended_shutdown();
         self.verify_shutdown();
