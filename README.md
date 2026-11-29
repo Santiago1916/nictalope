@@ -15,7 +15,7 @@ Terminal para macOS, Linux y Windows hecha en Rust, pensada para trabajar con ag
 ## Así se ve
 
 ### Te necesitan: aprueba desde el sidebar
-Cuando un agente pide permiso, aparece en el sidebar con **Permitir**, **En la sesión** y **Denegar**. No hace falta buscar en qué pestaña está.
+Cuando un agente pide permiso, aparece en el sidebar con **Permitir**, **En la sesión** y **Denegar**, sin buscar en qué pestaña está. Si no respondes, el agente pregunta en su terminal como siempre.
 
 <p align="center"><img src="docs/img/approvals-card.png" width="380" alt="Tarjeta Te necesitan con un pedido de Write"></p>
 
@@ -23,42 +23,40 @@ Cuando un agente pide permiso, aparece en el sidebar con **Permitir**, **En la s
 
 ### Rama, PR, puertos y contexto en cada tarjeta
 Cada tarjeta del sidebar dice:
-- en qué rama está el panel (⧉ si es un worktree);
-- si esa rama tiene un PR abierto y cómo va su CI (✓ ✗ ●); clic en el PR lo abre en GitHub;
+- en qué rama está el panel (`⧉` si es un worktree);
+- si esa rama tiene un PR abierto y cómo va su CI (`✓` `✗` `●`); clic en el PR lo abre en GitHub;
 - qué puertos dejaron escuchando sus procesos; clic en uno abre `http://localhost:PUERTO`;
 - cuánto lleva gastado Claude en esa rama.
 
 Todo se consulta en segundo plano (el PR con `gh`, si tienes sesión) y cada dato se apaga en `[sidebar.git]`.
 
-Cuando la conversación de un panel pasa el 80 % de su ventana de contexto, la tarjeta lo marca en naranja con el porcentaje y un botón para mandarle `/compact` (el umbral va en `[sidebar] context_warn`). Y cada carpeta del sidebar tiene un **＋** (o clic derecho › *Nueva sesión de Claude aquí*) para abrir otra sesión ahí mismo.
+Cuando la conversación pasa el 80 % de su ventana de contexto (`[sidebar] context_warn`), la tarjeta avisa en naranja y ofrece mandarle `/compact`. Cada carpeta del sidebar tiene además un **＋** (o clic derecho › *Nueva sesión de Claude aquí*).
 
 ![Tarjetas del sidebar con rama, PR y su CI, puertos y costo](docs/img/sidebar-git.png)
 
 ### Avisa cuando un agente da vueltas
 nictalope lee de a poco el transcript de cada sesión de Claude Code y marca la tarjeta cuando el agente se atasca en el turno actual:
 - la misma herramienta con la misma entrada 4 veces;
-- el mismo error 4 veces (sin contar números, horas ni rutas temporales);
-- 150k tokens o 20 minutos sin editar ningún archivo.
+- el mismo error 4 veces (normalizando números, horas y rutas temporales);
+- 150k tokens de salida o 20 minutos sin editar ningún archivo.
 
-Con clic derecho le mandas «Para y dime qué intentaste y qué falló» o ignoras el aviso. Se quita solo cuando el agente cambia de rumbo o empieza un turno nuevo. Los umbrales van en `[stuck]`.
+Con clic derecho le mandas «Para y dime qué intentaste y qué falló» o ignoras el aviso. Se limpia solo al editar un archivo o empezar otro turno. Los umbrales van en `[stuck]`.
 
 ![Tarjeta de un agente atascado con el motivo del aviso](docs/img/stuck-agent.png)
 
 ### Busca lo que sea con Ctrl+Espacio
-Acciones, sesiones, archivos, temas, mascotas, idiomas, secretos y servidores MCP. Con `/` buscas archivos, y si eliges uno con Claude en el panel, se inserta como `@ruta`.
+Acciones, sesiones, archivos, temas, distribuciones, mascotas, idiomas, flujos, plugins, secretos y servidores MCP (`Ctrl+Espacio` o `⌘P`). Admite prefijos (`>` acciones, `@` sesiones, `/` archivos, `#` temas); si eliges un archivo con Claude en el panel inserta `@ruta`, y en un shell pega la ruta.
 
 | Archivos | Temas |
 |---|---|
 | ![Barra de búsqueda con archivos de src](docs/img/palette.png) | ![Barra de búsqueda filtrando temas](docs/img/palette-themes.png) |
 
 ### Busca, abre y copia sin soltar el teclado
-- **⌘F** busca en todo el historial, también lo que ya se fue hacia arriba. Enter sube, ⇧Enter baja.
-- **⌘ + clic** sobre un link lo abre en el navegador, y sobre `archivo:línea` abre tu editor justo en esa línea (VS Code, Cursor, Zed o el que pongas en `[terminal] editor`).
-- **⌘E** pone una etiqueta sobre cada link, ruta, hash o IP en pantalla. Escribes la letra y se copia; en mayúscula, se pega en el prompt.
-- **Arrastra archivos o imágenes** sobre un panel y su ruta queda en el prompt, lista para pasársela a Claude.
-- **Ves lo que pegaste:** al pegar una imagen (⌃V o ⌘V) o soltarla sobre el panel, su miniatura aparece encima del `[Image #1]` del prompt; al pasar el ratón se agranda y con un clic se abre (`[terminal] image_previews`).
-
-En Linux y Windows, ⌘ es Ctrl+Shift (⌘F = Ctrl+Shift+F) y el clic de los links va con Ctrl.
+- **⌘F** busca en todo el historial, con contador de coincidencias (`Enter` anterior, `⇧Enter` siguiente).
+- **⌘ + clic** (`Ctrl + clic` en Linux/Windows) abre URLs y enlaces OSC 8 en el navegador, y `archivo:línea:columna` en tu editor (VS Code, Cursor, Zed o `[terminal] editor`).
+- **⌘E** pone una etiqueta sobre cada link, ruta, hash o IP visible: la letra lo copia y en mayúscula lo pega en el prompt.
+- **Arrastra archivos o imágenes** sobre un panel y su ruta escapada queda en el prompt.
+- **Ves lo que pegaste:** al pegar una imagen (`⌃V` o `⌘V`) o soltarla sobre el panel, su miniatura aparece encima del marcador `[Image #1]`; al pasar el ratón se agranda y con un clic se abre (Ajustes › Ventana o `[terminal] image_previews`).
 
 ![Búsqueda en el historial con las coincidencias resaltadas](docs/img/search.png)
 
@@ -67,257 +65,147 @@ En Linux y Windows, ⌘ es Ctrl+Shift (⌘F = Ctrl+Shift+F) y el clic de los lin
 ![Miniaturas de dos imágenes pegadas sobre sus marcadores [Image #1] y [Image #2], con la primera agrandada](docs/img/image-previews.png)
 
 ### Salta entre comandos y copia su salida
-nictalope reconoce las marcas de prompt del shell (OSC 133), y en zsh y bash las agrega solo, sin tocar tu `~/.zshrc`.
+nictalope reconoce las marcas de prompt OSC 133, y en zsh y bash las inyecta sin tocar tu `~/.zshrc` ni `~/.bashrc` (`[shell] integration = false` lo apaga).
 - **⌘↑ y ⌘↓** saltan al prompt anterior o siguiente.
-- **⌘⇧G** copia la salida del último comando; **clic derecho** copia la del comando que tengas debajo del ratón, aunque ya esté en el historial.
-- Si un comando tarda más de 15 s y estás en otra ventana, te avisa al terminar con su código de salida (`[shell] notify_after_secs`).
-
-Se apaga con `[shell] integration = false`. Aparte, el terminal dibuja el subrayado ondulado, doble, punteado y rayado, con su color.
+- **⌘⇧G** copia la salida del último comando; **clic derecho** copia la del comando bajo el ratón, aunque ya esté en el historial.
+- Si un comando tarda más de 15 s y estás en otra ventana, avisa al terminar con su código de salida (`[shell] notify_after_secs`).
+- Dibuja subrayados ondulados, dobles, punteados y rayados con su color propio.
 
 ![Marcas de prompt: saltar entre comandos y copiar la salida de uno](docs/img/shell-marks.png)
 
 ### Tapa las API keys antes de que se escapen
-nictalope reconoce las keys de GitHub, OpenAI, Anthropic, AWS, Slack, Google y Stripe, las claves privadas PEM, los JWT y los `*_KEY=valor` con valor aleatorio, y las dibuja tapadas (`ghp_••••2Ua4`).
-- **⌘⌥V** (o ⌘ + clic sobre una) las muestra unos segundos.
-- Si lo que vas a copiar, pegar o mandar a un agente (compositor, difusión, `nictalope send`) trae una, te pregunta antes, con la opción de mandarla tapada.
-- `nictalope read-screen` y los lectores de pantalla también la reciben tapada.
-
-Todo se detecta en local. Se apaga con `mask` y `warn` en `[secrets]`.
+Reconoce en local keys de GitHub, OpenAI, Anthropic, AWS, Slack, Google y Stripe, claves privadas PEM, JWT y asignaciones `*_KEY=valor` / `TOKEN` / `SECRET` / `PASSWORD` con valor aleatorio, y las dibuja tapadas (`ghp_••••2Ua4`).
+- **⌘⌥V** (o `⌘ + clic` sobre una) las muestra unos segundos.
+- Antes de copiar, pegar o mandar una a un agente (compositor, difusión, acciones de plugins, `nictalope send`), pide confirmación y ofrece mandarla tapada.
+- `nictalope read-screen`, los lectores de pantalla y las notificaciones también las reciben tapadas. Se configura con `mask` y `warn` en `[secrets]`.
 
 ![Guardia de secretos: una key tapada en pantalla y el aviso antes de pegarla](docs/img/secret-guard.png)
 
 ### Revisa lo que hizo el agente y coméntale por línea
-**⌘⇧R** (o clic derecho sobre la sesión › *Revisar cambios*) abre el diff de todo lo que cambió en el repo desde que arrancó la sesión de Claude, también lo que ya commiteó. Los archivos que editó ese agente van primero, con un filtro para ver solo esos.
-
-- **Clic en una línea** para comentarla; **doble clic** la abre en tu editor.
-- **Enviar al agente** le pega todos los comentarios como un solo prompt, con `archivo:línea` y el código de cada uno, y Claude se pone a corregir.
-- Los comentarios que no mandaste siguen ahí si vuelves a abrir la revisión del mismo panel.
-
-En Linux y Windows es Ctrl+Shift+Alt+R. Con otros agentes, o en una terminal normal, compara lo que no está commiteado contra `HEAD`.
+**⌘⇧R** (o clic derecho › *Revisar cambios*) abre el diff de todo lo que cambió en el repo desde que arrancó la sesión de Claude, incluido lo ya commiteado (en otros agentes o shells compara contra `HEAD`). Los archivos tocados por ese agente van primero, con filtro propio.
+- **Clic en una línea** la comenta (los borradores se conservan por panel); **doble clic** la abre en tu editor.
+- **Enviar al agente** manda todos los comentarios en un solo prompt con `archivo:línea` y el fragmento de código.
 
 ![Revisión de cambios con comentarios por línea](docs/img/review.png)
 
 ### Escribe prompts largos sin pelear con la TUI
-**⌘⇧E** abre un editor encima del panel. Ahí escribes con el ratón, varias líneas y sin miedo a que un Enter lo mande antes de tiempo.
-
-- **`@` menciona un archivo** con búsqueda difusa: ↑↓ eligen, Tab o Enter lo insertan.
-- **Biblioteca:** tus prompts (los `.md` de `~/.config/nictalope/prompts/`, o *Guardar en la biblioteca*) y los comandos de Claude del proyecto y de tu usuario, que entran como `/nombre`.
-- **Historial** de lo que ya mandaste, para repetirlo o ajustarlo.
-- Si tenías texto seleccionado en el terminal (un error, por ejemplo), entra citado.
-- **⌘⏎ lo envía** como un solo mensaje; **Esc** cierra y guarda el borrador de ese panel.
+**⌘⇧E** abre un editor multilínea sobre el panel:
+- **`@` menciona archivos** con búsqueda difusa; si tenías texto seleccionado en el terminal, entra citado.
+- **Biblioteca** (`~/.config/nictalope/prompts/*.md`, prompts de plugins y comandos `/nombre` de Claude) e **historial** de envíos.
+- **⌘⏎ envía** (o **Encolar** si el agente está trabajando); **Esc** guarda el borrador de ese panel.
 
 ![Compositor de prompts con @archivo](docs/img/compose.png)
 
-### Lee las respuestas en markdown
-La TUI corta los bloques de código y no deja copiarlos enteros. **⌘⇧M** (o clic derecho sobre la sesión › *Leer respuestas*) muestra las respuestas de Claude con formato: títulos, listas, tablas y código con colores, con un botón para **copiar cada bloque completo**.
-
-- **← y →** pasan de una respuesta a otra; arriba de cada una ves el prompt que la pidió.
-- Se actualiza solo cuando Claude termina una respuesta nueva.
-- **Copiar todo** copia la respuesta en markdown.
+### Lee las respuestas en markdown y mira la línea de tiempo
+- **Lector en markdown (⌘⇧M):** muestra las respuestas de Claude con títulos, tablas y bloques de código completos con botón de copiar (`←` / `→` cambian de turno y se actualiza solo).
+- **Grabadora de vuelo (⌘⇧L):** dibuja la sesión como línea de tiempo (tramos trabajando, esperando e inactivo; cada herramienta con comando, duración y error; tus mensajes y tokens por turno). Clic en un mensaje lo abre en el lector.
 
 ![Lector en markdown con tabla y bloque de código](docs/img/reader.png)
 
-### Mira qué hizo el agente en una línea de tiempo
-**⌘⇧L** (o «Línea de tiempo» en el menú del panel) muestra la sesión del agente como una grabadora de vuelo:
-- tramos de trabajando, esperándote e inactivo;
-- cada herramienta como una marca, con su comando, cuánto tardó y si falló;
-- tus mensajes y los tokens de cada turno, con un resumen arriba.
-
-Rueda para acercar, arrastrar para moverte y doble clic para ver todo. Clic en un mensaje abre ese turno en el lector.
-
 ![Grabadora de vuelo: la línea de tiempo de una sesión de Claude](docs/img/flight.png)
 
-### nictalope como IDE de Claude
-El `claude` que abres desde nictalope se conecta a ella como lo haría con VS Code: `/ide` muestra «nictalope».
-- **Diffs:** con `--permission-mode default`, cada edición que propone aparece como un diff con **Aceptar** (⌘⏎) y **Rechazar** (⌘⌫). Si viene de otro panel, la ves en la tarjeta «Ediciones por revisar» del sidebar.
-- **Contexto:** selecciona texto en cualquier terminal y pulsa **⌘⌥K** para que Claude lo vea. Sobre una línea del modo revisión, la pone como `@archivo#L` en su prompt.
-
-Funciona con un servidor local (127.0.0.1, con token) y un archivo en `~/.claude/ide/` que se borra al cerrar. Se desactiva con `ide = false` en `[integrations.claude]`.
+### nictalope como IDE de Claude y puente para Codex, agy y opencode
+El `claude` abierto desde nictalope recibe hooks, `statusLine` (`--settings`, sin tocar tu `settings.json`) y un servidor WebSocket local (`~/.claude/ide/`, `/ide` muestra «nictalope»):
+- **Estado exacto, cuotas reales (5 h y 7 días), tareas, subagentes y sesiones en segundo plano** (`claude agents`, con botón para `claude attach`), más aviso si dos paneles editan el mismo archivo y notificaciones opcionales al celular vía [ntfy](https://ntfy.sh) (`[integrations.push]`).
+- **Diffs y contexto de IDE:** con `--permission-mode default`, cada edición llega como diff nativo con **Aceptar** (`⌘⏎`) y **Rechazar** (`⌘⌫`); **⌘⌥K** manda a Claude la selección del terminal o una línea de la revisión (`[integrations.claude]`).
+- **Codex, `agy` y `opencode`** usan el mismo puente sin tocar su configuración global (`[integrations.agents]`): hooks por `-c` en Codex, carpeta temporal con `--add-dir` en `agy` y plugin por entorno en `opencode`. Los tres reportan estado, archivos editados, último mensaje y pedidos de permiso en «Te necesitan» (`agy` por `OSC 7501`, verificando que coincida con el prompt en pantalla antes de mostrarlo o responder).
 
 ![Diff de Claude en nictalope con Aceptar y Rechazar](docs/img/claude-ide.png)
-
-### El mismo puente para Codex, agy y opencode
-Lo que nictalope sabe de Claude Code ahora también lo sabe de los otros agentes que abres desde un panel:
-- si está trabajando o ya terminó;
-- qué archivos editó, para el aviso de choques y la revisión de cambios;
-- su último mensaje.
-
-Los pedidos de permiso de Codex, agy y opencode llegan a la bandeja «Te necesitan». Su configuración no se toca:
-- a Codex se le pasan los hooks con `-c`;
-- agy recibe una carpeta propia con su `hooks.json`, y sus pedidos de permiso llegan por OSC 7501 (`AGY_CLI_OSC7501=on` en el entorno del panel). nictalope contesta eligiendo la opción en el propio prompt de agy, así que también puedes responder en la terminal;
-- opencode carga un plugin de nictalope por variable de entorno.
-
-Se apaga por agente en `[integrations.agents]`.
 
 ![Un pedido de permiso de agy en la bandeja Te necesitan](docs/img/agy-approvals.png)
 
 ### Los agentes manejan la terminal
-Desde cualquier panel, un agente o un script puede abrir paneles, escribir en ellos y leer lo que muestran, como con `kitty @`:
+Desde cualquier panel, un agente o script puede abrir paneles, escribir en ellos, leer su pantalla, avisar y listar lo abierto:
 
 ```bash
 nictalope split -- npm run dev                # abre un panel al lado e imprime su id
-nictalope send --pane 5 --enter "npm test"    # le manda la orden
-nictalope read-screen --pane 5 --lines 100    # su salida en texto plano
-nictalope notify "Listo" "los tests pasan"    # te avisa
-nictalope list --json                         # qué hay abierto
+nictalope send --pane 5 --enter "npm test"    # escribe y pulsa Enter
+nictalope read-screen --pane 5 --lines 100    # lee pantalla e historial en texto plano
+nictalope notify "Listo" "los tests pasan"    # notificación del sistema
+nictalope list --json                         # paneles abiertos
 ```
 
-Va por el canal local de los hooks (solo 127.0.0.1) y cada panel tiene su propio token, así que un panel no puede hacerse pasar por otro. Leer o escribir en otros paneles viene apagado (salvo en los que abriste con `nictalope split`); se enciende en **Ajustes › Privacidad** o en `[api]`. El protocolo está en [docs/API.md](docs/API.md).
+Viaja por el canal local (`127.0.0.1`) y **cada panel recibe su propio token** al abrirse (revocado al cerrarlo), así que ningún panel puede hacerse pasar por otro. Leer o escribir en paneles ajenos viene apagado (`read_other_panes = false`, `send_other_panes = false`; los paneles creados por ese mismo panel con `nictalope split` sí cuentan como suyos) y se cambia en **⚙ Ajustes › Privacidad** o `[api]`. Detalle en [docs/API.md](docs/API.md).
 
 ![Un agente abre un panel, le manda los tests y lee su salida](docs/img/api.png)
 
-### Varios agentes a la vez
-- **Difusión:** ⌘ + clic (Ctrl + clic en Linux y Windows) en las tarjetas del sidebar elige paneles. «Enviar a los elegidos» escribe lo mismo en todos, por ejemplo `/compact` o `git pull`, y antes te muestra a cuáles va.
-- **Cola:** mientras un agente trabaja, el compositor (⌘⇧E) ofrece **Encolar**. El prompt sale cuando el agente termina, de a uno, y la tarjeta muestra cuántos esperan.
-- **Relevo:** con clic derecho, **Pasar la última respuesta a…** le manda a otro agente lo que respondió este.
-- **Layouts por proyecto:** si el repo tiene un `.nictalope.toml`, el sidebar ofrece abrir su layout, con pestañas, splits, comandos y perfil. Por ejemplo, Claude a la izquierda, el dev server arriba y los tests abajo. La primera vez te muestra los comandos y te pide confiar en el archivo; si cambia, vuelve a preguntar. El formato está en [docs/LAYOUTS.md](docs/LAYOUTS.md).
+### Orquestación, intentos en paralelo y layouts por proyecto
+- **Difusión, cola y relevo:** `⌘ + clic` (`Ctrl + clic` en Linux/Windows) elige tarjetas en el sidebar para enviarles el mismo texto con confirmación previa; el compositor encola prompts mientras el agente trabaja; clic derecho › *Pasar la última respuesta a…* se la manda a otro panel.
+- **Layouts por proyecto (`.nictalope.toml`):** pestañas, splits, comandos y perfil listos para abrir desde el sidebar tras revisar y confiar en el archivo ([docs/LAYOUTS.md](docs/LAYOUTS.md)).
+- **Mismo prompt a varios agentes (⌘⇧N):** lanza la misma tarea en 2–4 agentes (Claude, Codex, `agy`, `opencode`), cada uno en su worktree (`<repo>-intentos/<slug>-<n>`, rama `intento/<slug>-<n>`). Compara sus diffs, fusiona el elegido (`git merge --no-ff`) mostrando antes los comandos exactos y descarta el resto; los grupos sobreviven al reinicio.
 
 ![Layout del proyecto con Claude, el dev server y los tests](docs/img/layout-proyecto.png)
 
-### Mismo prompt a varios agentes
-⌘⇧N (o ⌘P › «Mismo prompt a varios agentes») le da la misma tarea a 2, 3 o 4 agentes a la vez: Claude, Codex, agy u opencode, cada uno con su perfil.
-- **Cada intento trabaja aparte**, en su propio worktree de git: carpeta `<repo>-intentos/<slug>-<n>` y rama `intento/<slug>-<n>`, creada desde tu HEAD. Todos se abren en una pestaña con un panel por agente, y el prompt sale cuando el agente está listo.
-- **Comparar:** cuando terminan, muestra el diff de cada intento contra la base, con sus totales.
-- **Quedarte con uno:** «Quedarme con este» trae sus cambios a tu rama (commit en la rama del intento y `git merge --no-ff`).
-- **Descartar:** «Descartar los demás» quita los otros worktrees y sus ramas.
-- **Sobreviven al reinicio:** los grupos de intentos vuelven al abrir la app, con sus paneles. Si borraste un worktree, se marca para descartarlo.
-
-Antes de tocar nada te muestra los comandos git exactos, y `--force` solo va si lo marcas.
-
 ![Comparar los intentos de varios agentes](docs/img/intentos.png)
 
-### Grabar y compartir
-- **Grabar:** ⌘⇧O graba el panel en [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/). Guarda la salida con sus tiempos en `~/Movies/nictalope`, y se reproduce con `asciinema play archivo.cast`. Lo que tecleas no se graba, salvo que pongas `[recording] input = true`. Mientras graba, un punto rojo marca la pestaña y la tarjeta.
-- **Compartir:** «Compartir esta sesión» (⌘P o clic derecho en la tarjeta) genera una imagen con el agente, el modelo, la duración, los tokens, el costo, los archivos tocados y tu mascota. La guarda en `~/Pictures/nictalope` y la copia al portapapeles.
+### Grabar, compartir, flujos y métricas
+- **Grabar (⌘⇧O) y compartir:** graba el panel en [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/) en `~/Movies/nictalope` (`~/Videos/nictalope` en Linux/Windows; lo tecleado no se graba salvo `[recording] input = true`). «Compartir esta sesión» guarda en `~/Pictures/nictalope` y copia al portapapeles una tarjeta PNG con agente, modelo, duración, tokens, costo, archivos y mascota.
+- **Flujos guardados:** comandos con `{{parámetros}}` en `~/.config/nictalope/workflows/` o `.nictalope/workflows/` del repo, ejecutables desde `⌘P` ([docs/WORKFLOWS.md](docs/WORKFLOWS.md)).
+- **Métricas (⌘⇧U):** indexa en segundo plano los transcripts de `~/.claude` y de cada perfil para mostrar tokens y costo estimado por día, proyecto, modelo, agente y perfil, con ventanas de 5 h y 7 días (`[metrics.prices]`).
 
 ![Tarjeta para compartir una sesión](docs/img/share-card.png)
-
-### Flujos y métricas
-- **Flujos guardados:** guarda los comandos que repites en un TOML con `{{rama}}`, `{{mensaje}}` y una descripción. Van en `~/.config/nictalope/workflows/`, o en `.nictalope/workflows/` del repo para compartirlos. En ⌘P aparecen como «Flujo»: eliges uno, completas los valores y queda escrito en el panel, listo para Enter; con `confirm = false` se ejecuta solo. El formato está en [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
-- **Métricas:** ⌘⇧U lee los transcripts de Claude Code de `~/.claude` y de cada perfil, los indexa en segundo plano y muestra tokens y costo estimado por día, proyecto, modelo, agente y perfil, con la ventana de 5 h y los últimos 7 días. Los precios son los públicos de la API y los cambias en `[metrics.prices]`.
 
 ![Métricas de uso de Claude Code](docs/img/metrics.png)
 
 ### Plugins: suma lo que quieras sin que pese
-Lo opcional no vive en el binario. Un plugin es una carpeta con un `plugin.toml` en `~/.config/nictalope/plugins/` que puede sumar:
-- acciones a ⌘P;
-- servidores MCP para tus agentes;
-- prompts para el compositor;
-- comandos que corren cuando un agente termina, edita un archivo o pide permiso;
-- textos en la barra de estado.
-
-No hay motor de scripts: todo son comandos externos. Ninguno corre hasta que apruebas el plugin viendo exactamente qué puede ejecutar, y si el plugin cambia, te pregunta otra vez.
+Un plugin es una carpeta con `plugin.toml` en `~/.config/nictalope/plugins/` ([docs/PLUGINS.md](docs/PLUGINS.md)). Sin motor de scripts: declara comandos externos, acciones o pedidos al agente (`prompt` / `ask`) en `⌘P`, servidores MCP, prompts para el compositor, hooks ante eventos (`stop`, `file_edit`, `permission`), segmentos en la barra de estado, variables `env` y patrones de archivos generados (`[[outputs]]`) para ofrecer abrirlos cuando están listos. Nada corre sin tu aprobación explícita (revalida si cambia algún archivo).
 
 ```bash
-nictalope plugin add plugins/playwright
+nictalope plugin add playwright   # incluidos: playwright y archify (también acepta carpeta o URL git)
+nictalope plugin add archify
+nictalope plugin list             # también: approve | enable | disable | revoke | remove <nombre>
 ```
 
-```bash
-nictalope plugin list
-```
-
-El de Playwright trae los tests con UI, `codegen`, el último reporte y el MCP de Playwright para que Claude maneje el navegador. El formato está en [docs/PLUGINS.md](docs/PLUGINS.md).
-
-El de [Archify](https://github.com/tt-a1i/archify) (`nictalope plugin add archify`) instala el skill solo en tu proyecto y le pide al agente del panel un diagrama interactivo del repo, de la rama o de una pregunta; cuando el HTML está listo, un aviso lo abre en el navegador.
+**Playwright** suma tests con UI, `codegen`, el último reporte y `@playwright/mcp`. **[Archify](https://github.com/tt-a1i/archify)** instala el skill solo en el proyecto actual y le pide al agente diagramas HTML interactivos del repo, de la rama o de una pregunta, avisando con un botón para abrir el HTML apenas queda escrito. También se gestionan desde **⚙ Ajustes › Plugins**.
 
 ![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
 
 ### Terminal rápida con un atajo global
-Un atajo de todo el sistema (⌃\` por defecto; funciona aunque nictalope no tenga el foco) baja una terminal desde el borde superior de la pantalla, encima de todo, con su propio panel que sigue vivo mientras la app corre. El mismo atajo la esconde y el foco vuelve a la app que estabas usando; Esc también, si el shell está en su prompt.
-
-Viene apagada porque el atajo le gana a las demás apps (⌃\` es también el de la terminal de VS Code): actívala en **Ajustes › Privacidad**, donde puedes grabar otro atajo (por ejemplo ⌥Espacio), o con `enabled = true` en `[quick_terminal]`, donde también va el alto. Sin activarla, se abre desde la barra de búsqueda («Terminal rápida»). En macOS no pide permisos de accesibilidad; en Linux funciona con X11 (Wayland no permite atajos globales).
+Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux requiere X11.
 
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
-### Ajustes con vista previa
-El botón **⚙ Ajustes** del pie del sidebar (o ⌘,) abre un panel con nueve secciones. En **Diseño** eliges entre 8 diseños (Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico, Pastel): cada tarjeta es una mini terminal con sus colores, su letra y su mascota, y al pasar el ratón la ventana entera se pone así. **Colores** y **Mascota** son el tema y las mascotas de siempre. En **Ventana** está la transparencia en % (de 0 a 70), el desenfoque de macOS, la letra y las esquinas. **Privacidad** reúne la terminal rápida (con su atajo), lo que la API les permite a los agentes y la guardia de secretos, cada opción con una línea que explica qué hace. **Claves** es la bóveda de secretos: la lista de tus claves (solo el nombre, nunca el valor), dónde la usa cada una y las referencias `secret:x` que apuntan a una que no existe; ahí agregas una (el valor se escribe oculto y va directo al llavero), reemplazas su valor, la borras o copias su referencia `secret:nombre`, y eso se aplica al momento. **Horario** fija el modo despierto (apagado, siempre o auto, y si también la pantalla) y tu jornada, muestra los activadores con su próxima ejecución y abre la vista Horario completa. «Guardar» escribe solo lo que cambió en `config.toml`, sin borrar tus comentarios; Esc deja todo como estaba.
-
-**Plugins** lista los instalados y los que vienen con la app (Playwright, Archify) con su estado, y los instala, aprueba (viendo qué van a poder hacer), activa, desactiva o quita al momento, con sus acciones a un clic.
+### Ajustes en vivo, diseños y distribuciones
+**⚙ Ajustes** (`⌘,`) reúne nueve secciones: **Diseño** (8 diseños —Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico y Pastel— que se previsualizan en toda la ventana al pasar el ratón), **Distribución** (Clásico, Enfoque, Compacto, Sidebar a la derecha, Destacado, Columnas, Mosaico 2×2 y Pila, para la pestaña actual o para pestañas nuevas con `[layout] default`), **Colores**, **Mascota**, **Ventana**, **Privacidad**, **Claves**, **Horario** y **Plugins**. «Guardar» modifica en `config.toml` únicamente las claves tocadas, conservando tus comentarios; `Esc` revierte.
 
 ![Panel de ajustes con la galería de diseños](docs/img/settings.png)
-
-![Sección Claves del panel de ajustes con claves de prueba, dónde se usan y una que falta](docs/img/settings-vault.png)
-
-En **Distribución** eliges cómo se acomoda la ventana: Clásico, Enfoque (sin sidebar), Compacto (sidebar angosto), Sidebar a la derecha, Destacado (uno grande y los demás apilados), Columnas, Mosaico (2×2) y Pila. El sidebar se previsualiza al pasar el ratón; el clic acomoda los paneles de la pestaña actual (abre shells en la misma carpeta si faltan, no cierra ninguno) y Cancelar lo deshace. Con «Usar en pestañas nuevas», ⌘T las abre así (`[layout] default`); también están en ⌘P («Distribución: Mosaico»).
 
 ![Distribución Destacado con tres paneles y la galería de distribuciones](docs/img/layouts.png)
 
 ### Horario y modo despierto
-Las ventanas de uso de 5 h del modelo empiezan con tu primer mensaje. Con `[[schedule]]`, nictalope manda uno corto a la hora que digas: un «hola» a las 4:00 abre la ventana 4–9 y otro a las 9:00 la de 9–14, así llegas a la jornada con una ventana nueva. En `mode = "oneshot"` corre aparte y barato (`claude -p` con haiku, sin herramientas ni MCP, con el perfil de cuenta que elijas); en `mode = "pane"` abre siempre un panel nuevo en esa carpeta (nunca escribe en uno tuyo que espera un permiso o tiene un borrador). Si la app estaba cerrada o el equipo dormido y la hora ya pasó, no se dispara tarde: queda «saltado» en el registro, y con varias ventanas abiertas solo una dispara. La vista **Horario** (⌘P o Ajustes › Horario) muestra la próxima ejecución, el último resultado, «Probar ahora» y tu día en una franja de 24 h con la jornada y las ventanas que quedan abiertas. Desde la terminal: `nictalope schedule list | run <nombre>`.
+Las ventanas de 5 h del modelo empiezan con tu primer mensaje. Con `[[schedule]]`, nictalope manda uno corto a la hora programada: en `mode = "oneshot"` lanza un proceso barato sin herramientas ni MCP (`claude -p` con haiku, respetando el perfil); en `mode = "pane"` abre un panel nuevo en esa carpeta sin tocar paneles existentes. Si la app estaba cerrada o el equipo dormido y pasó `grace_mins`, queda «saltado» (no dispara tarde), y con varias ventanas abiertas solo una ejecuta. La vista **Horario** (`⌘P` o Ajustes › Horario) muestra tu jornada, las ventanas de 5 h, la próxima corrida y «Probar ahora»; en CLI: `nictalope schedule list | run <nombre o id>`.
 
-El **modo despierto** (el ☕ de la barra de estado, Ajustes › Horario o `[awake] mode = "on" | "auto"`) evita el reposo por inactividad mientras un agente trabaja o hay un activador cerca, y lo suelta al apagarlo o al cerrar la app. Con la tapa cerrada, un portátil macOS duerme igual salvo con corriente y monitor externo; despertarlo a una hora (`sudo pmset repeat wakeorpoweron MTWRF 03:55:00`) pide sudo, y nictalope no lo hace.
+El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awake] mode = "off" | "on" | "auto"`) inhibe el reposo por inactividad mientras trabaja un agente o se acerca un activador (IOKit en macOS, `SetThreadExecutionState` en Windows, `systemd-inhibit` en Linux) y se libera solo al cerrar.
 
 ![Horario con la jornada y las ventanas de 5 h](docs/img/schedule.png)
 
-### Fondo translúcido
-Con la transparencia de **Ajustes › Ventana** (o `opacity` en `[window]`, de 0.3 a 1.0) el fondo del terminal deja ver lo que hay detrás; el texto sigue opaco y el sidebar queda un poco más opaco para que se lea. En macOS, `blur = true` desenfoca el fondo y el cambio se ve en vivo; en Linux y Windows, la primera vez que la bajas de 1.0 pide reiniciar la app.
+### Transparencia, temas, mascotas, idiomas y lector de pantalla
+- **Fondo translúcido:** `[window] opacity` de `0.3` a `1.0` (0–70 % de transparencia en Ajustes › Ventana) manteniendo el texto opaco; en macOS `blur = true` desenfoca el fondo en vivo, y en Linux/Windows bajar de `1.0` la primera vez pide reiniciar.
+- **8 temas en vivo (`⌘⌥T`):** `nictalope` (por defecto), `grafito`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord` y `github-light`, combinables con `[colors]`.
+- **13 mascotas en pixel art:** `buho`, `gato`, `zorro`, `fantasma`, `robot`, `perro`, `pinguino`, `rana`, `pulpo`, `capibara`, `ajolote`, `mapache` y `dragon`. Reaccionan al estado de los agentes, tienen voz propia al hacerles clic y admiten diseños propios en `[[pet.custom]]`.
+- **Bienvenida e idiomas:** español, inglés y portugués (`[ui] language`).
+- **Accesibilidad:** expone cada panel y control a VoiceOver, Narrador y Orca mediante AccessKit (`[ui] accessibility = "auto" | "on" | "off"`), respetando los secretos tapados.
 
 ![Ventana translúcida que deja ver lo que hay detrás](docs/img/translucent.png)
 
-### Temas con vista previa en vivo
-Ocho temas incluidos, con el negro minimalista por defecto. Pasas el mouse por uno y lo ves al instante. Aquí, tokyo-night, catppuccin-mocha, dracula y github-light:
-
 ![Cuatro temas lado a lado](docs/img/themes.png)
-
-### Mascotas que reaccionan a tus agentes
-Duermen si no pasa nada, caminan mientras un agente trabaja, preguntan cuando uno te espera y celebran cuando termina. También puedes dibujar la tuya.
 
 <p align="center"><img src="docs/img/pets.png" width="520" alt="Las trece mascotas en pixel art, dormidas en el pie del sidebar"></p>
 
-### Bienvenida en tu idioma
-Español, inglés o portugués, con tema y mascota a elección desde el primer minuto.
-
 ![Pantalla de bienvenida](docs/img/welcome.png)
-
-### Con lector de pantalla
-nictalope se puede usar con VoiceOver, Narrador u Orca. Cada panel se publica como un área de texto de solo lectura, con el título del panel como nombre, las líneas visibles como contenido y la posición del cursor. Las pestañas, el sidebar y los botones de solo ícono tienen nombre propio. Se elige con `[ui] accessibility = "auto" | "on" | "off"`; sin un lector activo no cuesta nada.
 
 ## Qué hace hoy
 
-- **Terminal completa**: emulador de `alacritty_terminal`, colores ANSI/256/truecolor, scrollback, selección con doble y triple clic, pegado con bracketed paste, IME para teclas muertas (´ ¨ ñ).
-- **Pestañas y splits** con divisores arrastrables, y **vista dividida como en el navegador**: arrastra una pestaña (o una sesión del sidebar) sobre el terminal y suéltala a un lado; con clic derecho también puedes traerla junto a la actual o devolver un panel a su propia pestaña.
-- **Sidebar de agentes**: cada panel agrupado por proyecto, con estado *Working / Waiting / Done*, búsqueda y filtros. El punto de estado late mientras el agente trabaja.
-- **Detección de agentes**: reconoce `claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`, `cursor-agent` y `copilot` aunque corran bajo node/bun/python.
-- **Tokens por sesión** (Claude Code): contexto actual, total de la conversación y modelo, leídos de forma incremental y sin duplicados desde `~/.claude/projects`.
-- **Las conversaciones no se pierden**: al lanzar `claude`, nictalope le asigna un `--session-id`. Al cerrar guarda pestañas, splits y carpetas, y al reabrir retoma cada conversación con `claude --resume <id>`.
-- **Notificación de macOS** cuando un agente termina y la ventana no está al frente.
-- **Ajustes con vista previa** (⚙ en el sidebar o ⌘,): 8 diseños listos (tema + letra + esquinas + transparencia + mascota) que se ven en la ventana al pasar el ratón, 8 distribuciones (sidebar oculto, angosto o a la derecha; paneles en destacado, columnas, mosaico o pila), % de transparencia, los interruptores de privacidad, el modo despierto y tu jornada, guardados en tu `config.toml` sin tocar tus comentarios; y tus claves de la bóveda (solo los nombres y dónde se usan) para agregarlas, reemplazarlas o borrarlas.
-- **Temas incluidos** con selector en vivo (Ajustes o ⌘⌥T): nictalope (negro minimalista con acento verde, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
-- **Varias sesiones y varias cuentas**: abre tantas sesiones de Claude (o Codex, agy…) como quieras, cada una en su pestaña o split. Con **perfiles**, cada panel usa su propia cuenta de Claude (`CLAUDE_CONFIG_DIR`), su cuenta de GitHub (token de `gh` solo en ese panel) y su identidad de git, elegidos al abrir la sesión o según la carpeta. La cuenta global del sistema no se toca.
-- **Mascotas en pixel art** que reaccionan a tus agentes: duermen si no pasa nada, caminan mientras uno trabaja, preguntan cuando uno te espera y celebran cuando termina. Al hacer clic te cuentan cómo van tus sesiones. Trae búho, gato, zorro, fantasma, robot, perro, pingüino, rana, pulpo, capibara, ajolote, mapache y dragón, cada una con su voz, y puedes dibujar las tuyas en `[[pet.custom]]`.
-- **Amigable desde el primer minuto**: bienvenida para elegir tema y mascota, tarjetas de «prueba esto» con un botón para aplicarlo, y vista previa en vivo de los temas al pasar el mouse.
-- **Aviso de nuevas versiones** con los pasos para actualizar (se apaga con `[updates] check = false`).
-- **Seguridad local**: confirmación al pegar varias líneas, control del portapapeles (OSC 52) y archivos de estado privados. Ver [SECURITY.md](SECURITY.md).
-- **Búsqueda en el historial** (⌘F) con las coincidencias resaltadas y el contador `3/17`.
-- **Links y rutas clicables** con ⌘ + clic: URLs, enlaces OSC 8 y `archivo:línea:columna`, que abren el navegador o el editor en esa línea.
-- **Selección rápida** (⌘E): etiquetas sobre links, rutas, hashes e IPs para copiarlos o pegarlos sin el ratón.
-- **Arrastrar archivos e imágenes** sobre un panel pega su ruta escapada en el prompt.
-- **Teclado y ratón modernos para las TUIs:** protocolo de teclado kitty (⇧⏎ hace salto de línea en Claude Code; Esc, Tab y Ctrl+letra sin ambigüedad) y ratón SGR con clics, arrastre y rueda para los programas que lo piden. Con ⇧ + arrastrar seleccionas texto igual.
-- **Revisión de cambios** (⌘⇧R): el diff de la sesión del agente, con comentarios por línea que vuelven a él como un prompt.
-- **Compositor de prompts** (⌘⇧E): varias líneas, `@archivos`, biblioteca de prompts y `/comandos`, e historial.
-- **Lector en markdown** (⌘⇧M): las respuestas de Claude con formato y un botón para copiar cada bloque de código.
-- **Claude Code usa nictalope como su IDE:** cada edición llega como un diff nativo para aceptar o rechazar, y ⌘⌥K le pasa a Claude la selección del terminal o una línea de la revisión.
-- **Estado exacto también para Codex, agy y opencode:** trabajando o listo, archivos tocados, último mensaje y aprobaciones desde el sidebar (Codex, agy y opencode; agy vía OSC 7501).
-- **Orquestar agentes:** difusión a los paneles elegidos, cola de prompts para cuando el agente termine, relevo de la última respuesta a otro agente y layouts por proyecto con `.nictalope.toml`.
-- **Varios agentes, un prompt** (⌘⇧N): el mismo prompt a 2-4 agentes en worktrees separados, comparar sus diffs y quedarte con el mejor. Los intentos sobreviven al reinicio.
-- **Grabar y compartir:** graba un panel en asciicast (⌘⇧O) y saca una tarjeta PNG de la sesión del agente.
-- **Flujos guardados:** comandos con `{{parámetros}}` en TOML (tuyos o del repo) que eliges en ⌘P.
-- **Métricas de uso** (⌘⇧U): tokens y costo de Claude Code por día, proyecto, modelo, agente y perfil, con la ventana de 5 h y los últimos 7 días.
-- **Plugins declarativos**: acciones en ⌘P, MCP para los agentes, prompts, comandos ante eventos y segmentos en la barra de estado; nada corre hasta que lo apruebas. Viene uno de Playwright.
-- **API para agentes:** `nictalope split | send | read-screen | notify | list` desde cualquier panel, como `kitty @`.
-- **Git y red en cada tarjeta:** rama y worktree, PR con su CI, puertos escuchando (clic abre localhost) y costo acumulado de la rama.
-- **Semáforo de contexto** con `/compact` en un clic y «Nueva sesión de Claude aquí» en cada carpeta del sidebar.
-- **Marcas de prompt (OSC 133):** ⌘↑/⌘↓ entre comandos, ⌘⇧G copia la salida del último y aviso al terminar uno largo; subrayados con estilo y color.
-- **Agente atascado:** la tarjeta avisa cuando el agente repite la misma herramienta o el mismo error, o gasta tokens sin editar nada.
-- **Grabadora de vuelo** (⌘⇧L): la sesión del agente en una línea de tiempo, con herramientas, mensajes y tokens.
-- **Guardia de secretos:** API keys tapadas en pantalla (⌘⌥V las muestra) y aviso antes de copiarlas, pegarlas o mandarlas a un agente.
-- **Cerrar tareas de cauce** desde el sidebar, con un formulario de evidencia que corre `ops done`.
-- **Terminal rápida** con un atajo global (opt-in en `[quick_terminal]`), **fondo translúcido** con blur en macOS y **lectores de pantalla** (VoiceOver, Narrador, Orca).
-- **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
-  - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.
-  - Al elegir un archivo con Claude en el panel, inserta `@ruta`; en un shell pega la ruta.
-- **En tu idioma:** español, inglés y portugués. Toma el del sistema o el que elijas en la bienvenida o en la barra.
-- **Config en TOML con recarga en caliente** (`~/.config/nictalope/config.toml`): fuente, colores, atajos, animaciones y lanzadores. Si guardas un error, se queda la config anterior y el error aparece en la barra de estado.
+- **Emulador y entrada moderna:** `alacritty_terminal` con ANSI/256/truecolor, negrita real, subrayados con estilo y color, scrollback, doble/triple clic, *bracketed paste*, IME para teclas muertas (`´ ¨ ñ`), protocolo de teclado kitty (`⇧⏎`, `Esc`, `Tab` y `Ctrl+letra` sin ambigüedad) y ratón SGR (`⇧ + arrastrar` selecciona igual).
+- **Navegación en pantalla:** marcas de prompt OSC 133 (`⌘↑`/`⌘↓`, `⌘⇧G`, aviso en comandos largos), búsqueda en el historial (`⌘F`), links OSC 8 y `archivo:línea` (`⌘ + clic`), selección rápida (`⌘E`), arrastrar archivos e imágenes y miniaturas sobre `[Image #1]`.
+- **Paneles y ventana:** pestañas, splits arrastrables, vista dividida soltando pestañas o tarjetas del sidebar, 8 distribuciones (`[layout] default`), layouts por repo (`.nictalope.toml`), terminal rápida global (`[quick_terminal]`) y fondo translúcido con blur en macOS.
+- **Agentes y continuidad:** detecta `claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`, `cursor-agent` y `copilot` (también bajo node/bun/python); guarda pestañas y carpetas al cerrar y retoma conversaciones de Claude con `--session-id` / `claude --resume`.
+- **Puente local con token por panel (`127.0.0.1`):** estado exacto, bandeja «Te necesitan» y archivos editados en Claude Code, Codex, `agy` (permisos vía `OSC 7501` validados en pantalla) y `opencode`; cuotas reales de 5 h y 7 días, tareas, subagentes, `claude agents` en segundo plano, Claude como IDE (diffs nativos y `⌘⌥K`) y avisos de escritorio o ntfy.
+- **Sidebar y vigilancia:** tarjetas por proyecto con rama/worktree, PR + CI (`gh`), puertos activos, costo de la rama, tokens y alerta de contexto (`/compact`), choques entre agentes, detector de agente atascado y gestión de tareas de `cauce` (incluido `ops done`).
+- **Revisar, escribir, medir y compartir:** diff con comentarios por línea (`⌘⇧R`), compositor con `@archivos`, biblioteca e historial (`⌘⇧E`), lector markdown (`⌘⇧M`), línea de tiempo (`⌘⇧L`), grabación asciicast (`⌘⇧O`), tarjeta PNG y métricas locales (`⌘⇧U`).
+- **Automatización y extensión:** difusión, cola, relevo, mismo prompt a 2–4 agentes en worktrees persistentes (`⌘⇧N`), API CLI (`split | send | read-screen | notify | list`), horario programado (`[[schedule]]`) con modo despierto (`[awake]`), flujos TOML, MCP compartido (`mcp.toml`) y plugins declarativos aprobados por hash (Playwright y Archify incluidos).
+- **Cuentas y seguridad local:** perfiles por panel o carpeta (Claude + `gh` + git), bóveda en el llavero del sistema (`secret:nombre`), guardia de secretos en pantalla y al copiar/pegar/enviar, confirmación de pegado multilínea, control de OSC 52 y archivos de estado `0600` ([SECURITY.md](SECURITY.md)).
+- **Personalización y accesibilidad:** panel de Ajustes en vivo (`⌘,`) que preserva comentarios en `config.toml` (con recarga en caliente), 8 diseños, 8 temas, 13 mascotas + `[[pet.custom]]`, español/inglés/portugués, lectores de pantalla (AccessKit) y aviso opcional de versiones.
 
 ## Instalar
 
@@ -343,7 +231,7 @@ xattr -dr com.apple.quarantine ~/Applications/nictalope.app
 
 ### Compilar desde el código
 
-Necesitas [Rust estable](https://rustup.rs). Opcional: los agentes que uses (`claude`, `codex`, `agy`…) y [`gh`](https://cli.github.com) para los perfiles con cuentas de GitHub.
+Necesitas [Rust estable](https://rustup.rs). Opcional: los agentes que uses (`claude`, `codex`, `agy`…) y [`gh`](https://cli.github.com) para los perfiles con cuentas de GitHub y PRs en el sidebar.
 
 **macOS** (requiere `xcode-select --install`) y **Linux**:
 
@@ -352,8 +240,7 @@ git clone https://github.com/Santiago1916/nictalope.git && cd nictalope && ./scr
 ```
 
 - En macOS arma `nictalope.app` con su ícono y la deja en `~/Applications`.
-- En Linux deja el binario en `~/.local/bin` y agrega nictalope al menú de aplicaciones.
-- En Linux primero instala las librerías de ventana. Por ejemplo, en Debian/Ubuntu:
+- En Linux deja el binario en `~/.local/bin` y agrega nictalope al menú de aplicaciones. Primero instala las librerías de ventana (Debian/Ubuntu):
 
 ```bash
 sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
@@ -365,34 +252,17 @@ sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxr
 git clone https://github.com/Santiago1916/nictalope.git; cd nictalope; .\scripts\install.ps1
 ```
 
-Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio.
+Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, usa la rama `main`: es la versión estable.
 
-Si clonas, usa la rama `main`: es la versión estable.
+### Primer uso, actualizar y desinstalar
 
-### Primer uso
-
-1. Abre **nictalope**: Spotlight o Launchpad en macOS, el menú de aplicaciones en Linux, el Menú Inicio en Windows.
-2. La bienvenida te deja elegir tema y mascota.
-3. Fíjala en el Dock o en la barra de tareas: clic derecho en el ícono › Mantener en el Dock / Anclar.
-4. La config queda en `~/.config/nictalope/config.toml` (Windows: `%APPDATA%\nictalope\config.toml`). Ajustes se abre con ⌘, (Ctrl+Shift+,) y el archivo con ⌘⌥, (Ctrl+Shift+Alt+,).
-
-### Actualizar
-
-La app avisa cuando hay versión nueva. Si instalaste desde un release, baja el paquete nuevo. Si compilaste, «Cómo actualizar» copia el comando:
-
-```bash
-cd nictalope && git pull && ./scripts/install.sh
-```
-
-En Windows: `git pull; .\scripts\install.ps1`.
-
-### Desinstalar
-
-- **macOS:** `rm -rf ~/Applications/nictalope.app ~/.config/nictalope ~/Library/Application\ Support/nictalope`
-- **Linux:** `rm -f ~/.local/bin/nictalope ~/.local/share/applications/nictalope.desktop && rm -rf ~/.config/nictalope ~/.local/share/nictalope`
-- **Windows:** borra `%LOCALAPPDATA%\Programs\nictalope`, `%APPDATA%\nictalope` y el acceso directo del Menú Inicio.
-
-Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (por ejemplo `~/.claude`).
+1. Abre **nictalope** (Spotlight/Launchpad, menú de aplicaciones o Menú Inicio), elige idioma, tema y mascota en la bienvenida y fíjala en el Dock o la barra de tareas.
+2. Ajusta todo desde **⚙ Ajustes** (`⌘,` / `Ctrl+Shift+,`) o editando `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` en Windows) con `⌘⌥,` / `Ctrl+Shift+Alt+,`.
+3. **Actualizar:** la app avisa cuando sale un release nuevo. Si compilaste: `cd nictalope && git pull && ./scripts/install.sh` (Windows: `git pull; .\scripts\install.ps1`).
+4. **Desinstalar** (las conversaciones viven en `~/.claude` y similares, no se tocan):
+   - **macOS:** `rm -rf ~/Applications/nictalope.app ~/.config/nictalope ~/Library/Application\ Support/nictalope`
+   - **Linux:** `rm -f ~/.local/bin/nictalope ~/.local/share/applications/nictalope.desktop && rm -rf ~/.config/nictalope ~/.local/share/nictalope`
+   - **Windows:** borra `%LOCALAPPDATA%\Programs\nictalope`, `%APPDATA%\nictalope` y el acceso directo del Menú Inicio.
 
 ### Problemas comunes
 
@@ -407,45 +277,45 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 
 ## Atajos por defecto
 
-| Acción | Atajo |
-|---|---|
-| Nueva pestaña | ⌘T |
-| Nueva pestaña con Claude Code | ⌘⇧T |
-| Ajustes (diseños, colores, mascota, ventana, privacidad) | ⌘, |
-| Dividir a la derecha / abajo | ⌘D / ⌘⇧D |
-| Ver otra pestaña al lado | arrastrar la pestaña al terminal, o clic derecho › Ver junto a la pestaña actual |
-| Cerrar panel | ⌘W |
-| Panel siguiente / anterior | ⌘⌥→ / ⌘⌥← (o ⌘] / ⌘[) |
-| Pestaña siguiente / anterior | ⌃Tab / ⌃⇧Tab (o ⌘⇧] / ⌘⇧[) |
-| Ir a la pestaña 1–9 | ⌘1 … ⌘9 |
-| Mostrar u ocultar sidebar | ⌘B |
-| Barra de búsqueda | Ctrl+Espacio o ⌘P (Ctrl+Shift+P en Linux/Windows) |
-| Buscar en el historial | ⌘F |
-| Selección rápida | ⌘E |
-| Prompt anterior / siguiente | ⌘↑ / ⌘↓ |
-| Copiar la salida del último comando | ⌘⇧G |
-| Revisar los cambios del agente | ⌘⇧R |
-| Compositor de prompts | ⌘⇧E |
-| Lector en markdown | ⌘⇧M |
-| Línea de tiempo del agente | ⌘⇧L |
-| Mandarle a Claude la selección | ⌘⌥K |
-| Mostrar los secretos tapados | ⌘⌥V |
-| Mismo prompt a varios agentes | ⌘⇧N |
-| Grabar el panel | ⌘⇧O |
-| Métricas de uso | ⌘⇧U |
-| Terminal rápida (si la activas) | ⌃\` (global, se cambia en `[quick_terminal] hotkey`) |
-| Siguiente tema | ⌘⌥T (Ctrl+Shift+Alt+Y en Linux y Windows) |
-| Tamaño de fuente | ⌘= / ⌘- / ⌘0 |
-| Limpiar pantalla e historial | ⌘K |
-| Abrir la config | ⌘⌥, |
+| Acción | macOS | Linux / Windows |
+|---|---|---|
+| Nueva pestaña | `⌘T` | `Ctrl+Shift+T` |
+| Nueva pestaña con Claude Code | `⌘⇧T` | `Ctrl+Shift+Alt+T` |
+| Ajustes | `⌘,` | `Ctrl+Shift+,` |
+| Dividir a la derecha / abajo | `⌘D` / `⌘⇧D` | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` |
+| Ver otra pestaña al lado | arrastrar pestaña al terminal, o clic derecho › *Ver junto a la pestaña actual* | igual |
+| Cerrar panel | `⌘W` | `Ctrl+Shift+W` |
+| Panel siguiente / anterior | `⌘]` / `⌘[` (o `⌘⌥→` / `⌘⌥←`) | `Ctrl+Shift+]` / `Ctrl+Shift+[` (o `Ctrl+Shift+Alt+→` / `←`) |
+| Pestaña siguiente / anterior | `⌃Tab` / `⌃⇧Tab` (o `⌘⇧]` / `⌘⇧[`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` (o `Ctrl+Shift+Alt+]` / `[`) |
+| Ir a la pestaña 1–9 | `⌘1` … `⌘9` | `Alt+1` … `Alt+9` |
+| Mostrar u ocultar sidebar | `⌘B` | `Ctrl+Shift+B` |
+| Barra de búsqueda | `Ctrl+Espacio` o `⌘P` | `Ctrl+Espacio` o `Ctrl+Shift+P` |
+| Buscar en el historial | `⌘F` | `Ctrl+Shift+F` |
+| Selección rápida | `⌘E` | `Ctrl+Shift+E` |
+| Prompt anterior / siguiente | `⌘↑` / `⌘↓` | `Ctrl+Shift+↑` / `Ctrl+Shift+↓` |
+| Copiar la salida del último comando | `⌘⇧G` | `Ctrl+Shift+Alt+G` |
+| Revisar los cambios del agente | `⌘⇧R` | `Ctrl+Shift+Alt+R` |
+| Compositor de prompts | `⌘⇧E` | `Ctrl+Shift+Alt+E` |
+| Lector en markdown | `⌘⇧M` | `Ctrl+Shift+Alt+M` |
+| Línea de tiempo del agente | `⌘⇧L` | `Ctrl+Shift+Alt+L` |
+| Mandarle a Claude la selección | `⌘⌥K` | `Ctrl+Shift+Alt+K` |
+| Mostrar los secretos tapados | `⌘⌥V` | `Ctrl+Shift+Alt+V` |
+| Mismo prompt a varios agentes | `⌘⇧N` | `Ctrl+Shift+Alt+N` |
+| Grabar el panel | `⌘⇧O` | `Ctrl+Shift+Alt+O` |
+| Métricas de uso | `⌘⇧U` | `Ctrl+Shift+Alt+U` |
+| Terminal rápida (si la activas) | `⌃\`` (global, `[quick_terminal] hotkey`) | `Ctrl+\`` (global en Win/X11) |
+| Siguiente tema | `⌘⌥T` | `Ctrl+Shift+Alt+Y` |
+| Tamaño de fuente (+ / − / normal) | `⌘=` (o `⌘+`) / `⌘-` / `⌘0` | `Ctrl+Shift+=` (o `Ctrl+Shift+Alt+=`) / `Ctrl+Shift+-` / `Ctrl+Shift+0` |
+| Limpiar pantalla e historial | `⌘K` | `Ctrl+Shift+K` |
+| Abrir `config.toml` | `⌘⌥,` | `Ctrl+Shift+Alt+,` |
 
-En **Linux y Windows** el ⌘ de la tabla es **Ctrl+Shift** (Ctrl+Shift+T nueva pestaña, Ctrl+Shift+D dividir…), porque Ctrl+letra tiene que llegar al shell, y ⌘⇧ o ⌘⌥ suman Alt (⌘⇧R = Ctrl+Shift+Alt+R). Como ⌘⇧T y ⌘⌥T serían las mismas teclas, ahí «Siguiente tema» es Ctrl+Shift+Alt+Y. Ctrl+C copia si hay texto seleccionado y si no interrumpe, Ctrl+Shift+C / Ctrl+Shift+V copian y pegan, y Alt+1…9 cambia de pestaña.
+En Linux y Windows `cmd` se traduce a `Ctrl+Shift` (para que `Ctrl+letra` llegue al shell), `cmd+shift` y `cmd+alt` suman `Alt`, `Ctrl+C` copia si hay selección y si no interrumpe, y `Ctrl+Shift+C` / `Ctrl+Shift+V` copian y pegan. En macOS `⌘←`/`⌘→` van al inicio/fin de línea y `⌘⌫` borra la línea.
 
-Todos se cambian en `[keys]`. En teclado español ⌥ escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: ⌥←/⌥→ saltan palabras igual.
+Todos se personalizan en `[keys]` (también las acciones sin atajo de fábrica: `broadcast`, `project_layout`, `share`, `compare_attempts`, `quick_terminal`, `schedule` y `awake`). En teclado español `⌥` escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: `⌥←`/`⌥→` saltan palabras igual.
 
-## Configuración
+## Configuración y perfiles de cuenta
 
-El archivo se crea comentado la primera vez. Un ejemplo:
+`config.toml` se crea comentado la primera vez y se recarga al guardar:
 
 ```toml
 theme = "tokyo-night"
@@ -454,20 +324,13 @@ theme = "tokyo-night"
 path = "~/Library/Fonts/JetBrainsMono-Regular.ttf"
 size = 14.0
 
-[ui]
-animations = true
-
-[colors]            # solo lo que quieras cambiar sobre el tema
+[colors]            # solo lo que quieras pisar sobre el tema
 accent = "#ff9e64"
 
 [[launchers]]
 name = "Claude en modo plan"
 command = "claude --permission-mode plan"
-```
 
-## Perfiles de cuenta
-
-```toml
 [[profiles]]
 name = "Personal"
 default = true
@@ -484,25 +347,11 @@ github_user = "tu-usuario-trabajo"
 paths = ["~/Documents/Working"]
 ```
 
-«Nueva sesión» pregunta con qué perfil abrir, y los paneles en esas carpetas lo eligen solos. El sidebar y la barra de estado muestran el perfil y la cuenta de GitHub de cada panel.
+«Nueva sesión» pregunta con qué perfil abrir y las carpetas de `paths` lo eligen solas, aislando `CLAUDE_CONFIG_DIR`, el token de `gh` y la identidad de git por panel sin tocar la cuenta global del sistema.
 
-## Puente con Claude Code: estado exacto, aprobaciones y cuotas
+## MCP compartido y bóveda de secretos
 
-Al abrir Claude desde nictalope (Nueva sesión, ⌘⇧T, la barra de búsqueda o al retomar), nictalope le pasa sus hooks y su statusLine con `--settings`. Tu `settings.json` no se toca, y tus hooks y plugins siguen funcionando porque los hooks se suman.
-
-- **Estado exacto:** trabajando, esperando, pide permiso o listo, avisado por Claude y no deducido de la salida.
-- **Bandeja «Te necesitan»:** cuando Claude pide permiso, aparece en el sidebar con **Permitir**, **En la sesión** y **Denegar**, sin buscar la pestaña. Si no contestas, Claude muestra su prompt de siempre.
-- **Cuotas reales:** 5 h y 7 días, más el costo de la sesión en la barra de estado, con aviso al pasar el 80 %.
-- **Tareas y subagentes:** «tareas 3/7 · subagentes 2» debajo de cada sesión, y aviso cuando compacta.
-- **Choques:** si dos agentes editan el mismo archivo, te avisa.
-- **Sesiones en segundo plano** (`claude --bg`): aparecen en el sidebar con un botón para abrirlas (`claude attach`).
-- **Avisos al celular (opcional):** con [ntfy](https://ntfy.sh), en `[integrations.push]`, cuando un agente termina o pide permiso y la ventana no está al frente.
-
-El canal es local (`127.0.0.1` con un token secreto por ejecución). Se apaga con `[integrations.claude] hooks = false`. Si escribes `claude` a mano en un shell, esa sesión no tiene hooks; ábrela desde nictalope para tener todo esto.
-
-## MCP compartido entre agentes
-
-Declara tus servidores MCP una sola vez en `~/.config/nictalope/mcp.toml` (en Windows, `%APPDATA%\nictalope\mcp.toml`). nictalope se los pasa a cada agente al abrirlo, sin tocar la configuración de cada uno:
+Declara tus servidores MCP una vez en `~/.config/nictalope/mcp.toml` (`%APPDATA%\nictalope\mcp.toml` en Windows):
 
 ```toml
 [[servers]]
@@ -516,56 +365,47 @@ profiles = ["Trabajo"]                # vacío = todos
 
 | Agente | Cómo lo recibe |
 |---|---|
-| Claude Code | `--mcp-config` por sesión. El archivo generado lleva `${NICTALOPE_SECRET_…}` y el valor real va solo en el entorno del panel. |
+| Claude Code | `--mcp-config` por sesión: el archivo generado lleva `${NICTALOPE_SECRET_…}` y el valor real va solo en el entorno de ese panel. |
 | Codex | `-c mcp_servers.…` por sesión (servidores sin secretos). |
-| agy | No tiene MCP por sesión: barra de búsqueda › «Sincronizar MCP con agy». Corre `agy mcp add` después de pedirte confirmación. |
+| agy | Barra de búsqueda › «Sincronizar MCP con agy» (`agy mcp add` tras confirmar). |
 
-La barra de estado muestra **⚡ MCP n** en los paneles que recibieron servidores.
+La barra de estado muestra **⚡ MCP n** en los paneles con servidores inyectados.
 
-## Bóveda de secretos
-
-Guarda tokens y claves en el **llavero del sistema** (Keychain en macOS, Credential Manager en Windows, Secret Service en Linux), cifrados por el sistema operativo:
-- **Desde la app:** ⚙ Ajustes › Claves (lista, dónde se usa cada una, agregar, reemplazar, borrar y copiar la referencia) o la barra de búsqueda › «Guardar un secreto». El valor se escribe oculto.
+Las referencias `secret:nombre` (en `mcp.toml` o en el `env` de `[[profiles]]`) se guardan cifradas en el **llavero del sistema** (Keychain, Credential Manager o Secret Service); nictalope solo persiste la lista de nombres:
+- **Desde la app:** **⚙ Ajustes › Claves** (o `⌘P` › «Guardar un secreto») muestra los nombres guardados, dónde se usa cada uno y las referencias que faltan, para agregar (el valor se escribe oculto y se limpia de memoria), reemplazar, borrar o copiar `secret:nombre`.
 - **Desde la terminal:** `nictalope secret set bitbucket < token.txt`, `nictalope secret list` y `nictalope secret rm bitbucket`.
 
-Úsalos como `secret:nombre` en `mcp.toml` o en el `env` de un perfil: el valor llega solo al panel que lo necesita y nunca queda en un archivo. nictalope guarda solo la lista de nombres.
+![Sección Claves del panel de ajustes con claves de prueba, dónde se usan y una que falta](docs/img/settings-vault.png)
 
-**Importante:**
-- Un agente puede leer las variables de su entorno, y lo que lee viaja al servidor de su modelo. Usa **tokens con permisos acotados y revocables**, no las contraseñas de tus cuentas personales.
-- La primera vez (y después de cada actualización), macOS te pide permiso para que nictalope lea el llavero. Elige «Permitir siempre».
+> **Importante:** un agente puede leer las variables de su entorno y enviarlas a su proveedor; usa tokens acotados y revocables. En macOS, elige «Permitir siempre» cuando el llavero pida permiso tras instalar o actualizar.
 
 ## Integración con cauce
 
-Si un repo tiene una instancia de [cauce](https://github.com/ingeniomaps/cauce) (planificación verificable para agentes), nictalope la detecta sola. La busca dentro del repo (`ops/`), en la raíz (modo embebido) o **al lado del repo como `<repo>-ops`**: así un repo público lleva su planificación en un repo privado aparte.
-- **Sidebar:** agrupa por repo y muestra **◆ cauce** con lo que espera decisión humana, las ideas del inbox y el trabajo recurrente vencido.
-- **Cada sesión de agente:** muestra la tarea que tiene tomada su runner (por ejemplo `claude · Working · 012-login-con-google`). La barra de estado también la muestra.
-- **Menú «◆ cauce»:** abre `/onboard`, `/flow` o `/autobuild` con Claude en la raíz del repo.
-- **Clic en «◆ cauce» junto al grupo:** las tareas tomadas y las que están en cola. Puedes **tomar** una para el agente del grupo, **soltarla** o **abrir su worktree** en una pestaña nueva. Cada acción pide confirmación antes.
-- **Cerrar una tarea:** las tareas tomadas tienen «Cerrar…», un formulario con la evidencia que pide `ops done`. `tests` trae una línea `CN → ` por criterio de la tarea y `commit` el último commit de su rama `task/<tarea>`. nictalope revisa los campos antes de mandarlos; si cauce rechaza, su mensaje queda en el formulario, y si acepta, la tarea pasa a `planning/done/` y su reclamo se suelta.
+Si un repo usa [cauce](https://github.com/ingeniomaps/cauce) (planificación verificable para agentes), nictalope lo detecta en `ops/`, en la raíz o en un repo hermano `<repo>-ops`:
+- **Sidebar y barra de estado:** muestra **◆ cauce** con decisiones humanas pendientes, ideas del inbox, recurrentes vencidos y la tarea tomada por cada agente.
+- **Acciones (siempre con confirmación):** lanzar `/onboard`, `/flow` o `/autobuild`; **tomar** o **soltar** una tarea; **abrir su worktree**; o **Cerrar…**, que valida y ejecuta `ops done` con su formulario de evidencia (`tests` precargado por criterio `CN → ` y último `commit` de `task/<tarea>`).
 
 ![Formulario para cerrar una tarea de cauce con su evidencia](docs/img/cauce-done.png)
 
-La lectura usa los comandos `--json` de su CLI cada 30 s, en un hilo aparte y con timeout. Solo escribe en la instancia cuando confirmas una de esas acciones. Necesita Node.js. Se apaga con `[integrations.cauce] enabled = false`.
+Refresca con los comandos `--json` de su CLI cada 30 s en segundo plano (requiere Node.js; `[integrations.cauce] enabled = false` lo apaga).
 
 ## Privacidad
 
-Sin telemetría. La única llamada de red es el aviso de versiones (opcional). Toda la información de procesos y tokens se lee en local (`ps`, `lsof` y los transcripts de los agentes en tu disco).
+Sin telemetría. Por su cuenta solo consulta una vez al día si hay release nuevo en GitHub (`[updates] check = false` lo apaga); los avisos push (`[integrations.push]`) son opt-in y el estado de PR usa tu `gh` local si tienes sesión (`[sidebar.git] pr = false`). Procesos, ramas, puertos y tokens se leen en local (`.git`, `lsof`/`netstat` y los transcripts en tu disco). Más en [SECURITY.md](SECURITY.md).
 
 ## Estado y hoja de ruta
 
-Es un proyecto joven. [ROADMAP.md](ROADMAP.md) tiene lo que viene: un daemon para que los agentes sobrevivan al cierre de la ventana, imágenes del protocolo kitty, ligaduras y emoji a color, y el costo por PR. La arquitectura está en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Publicada `v0.3.0`. Lo que queda y está en curso en [ROADMAP.md](ROADMAP.md):
+- probar a mano en Linux y Windows, y con sesiones reales de Codex y `opencode`;
+- un daemon dueño de los PTY (detach/attach) para cerrar la ventana sin matar procesos;
+- avisos de escritorio OSC 9/99/777, imágenes en terminal (kitty / sixel), ligaduras y emoji a color;
+- costo acumulado por PR, freno de gasto, checkpoints por turno y verificación automática al cerrar turno.
 
-## ¿En qué se diferencia?
-
-[docs/COMPARISON.md](docs/COMPARISON.md) la compara función por función con Warp, Ghostty, iTerm2, WezTerm, Kitty, Alacritty, Wave, Tabby, cmux y herdr.
+La arquitectura está en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) y la comparativa función por función frente a Warp, Ghostty, iTerm2, WezTerm, Kitty, Alacritty, Wave, Tabby, cmux y herdr en [docs/COMPARISON.md](docs/COMPARISON.md).
 
 ## Contribuir
 
-- [CONTRIBUTING.md](CONTRIBUTING.md): ramas (`main` = producción, `develop` = desarrollo), flujo y reglas de commits (Conventional Commits).
-- [Guía de code review](docs/REVIEW.md).
-- [Principios del proyecto](docs/PRINCIPLES.md).
-- [Código de conducta](CODE_OF_CONDUCT.md).
-- [Seguridad](SECURITY.md).
-- [CHANGELOG](CHANGELOG.md).
+- [CONTRIBUTING.md](CONTRIBUTING.md): ramas (`main` = producción, `develop` = desarrollo), flujo y Conventional Commits.
+- [Guía de code review](docs/REVIEW.md) · [Principios del proyecto](docs/PRINCIPLES.md) · [Código de conducta](CODE_OF_CONDUCT.md) · [Seguridad](SECURITY.md) · [CHANGELOG](CHANGELOG.md).
 
 Licencia [MIT](LICENSE).

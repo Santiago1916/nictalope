@@ -20,9 +20,9 @@ que lo leas: nictalope sabe qué panel pregunta por su token). Los ids salen de 
 `nictalope list`.
 
 Leer o escribir en un panel que no es el tuyo **viene apagado** (ver [Seguridad](#seguridad)), salvo en los paneles
-que abriste tú con `nictalope split`: esos cuentan como tuyos.
+que abriste tú con `nictalope split` (y los que abrieron ellos mientras sigan abiertos): esos cuentan como tuyos. No hay comando para cerrar paneles.
 
-Si `nictalope` no está en tu `PATH`, cada panel tiene la ruta del ejecutable en `NICTALOPE_BIN`:
+Todos aceptan `-h` o `--help`. Si `nictalope` no está en tu `PATH`, cada panel tiene la ruta del ejecutable en `NICTALOPE_BIN`:
 `"$NICTALOPE_BIN" list`.
 
 ## Comandos
@@ -38,10 +38,11 @@ nictalope split --json                   # {"id":5}
 ```
 
 - `--right` (por defecto) o `--down`.
+- `--pane ID`: divide ese panel (vale aunque `read_other_panes` y `send_other_panes` estén apagados: abrir al lado no lee ni escribe en él).
 - `--cwd DIR`: carpeta del panel nuevo (relativa a donde estás). Sin ella abre donde corres el comando, o en la
   carpeta del panel de `--pane`.
-- Lo que va después de `--` es el comando. Un solo argumento va tal cual al shell (`-- "make test | tee log"`);
-  varios se juntan con comillas donde hagan falta. Al terminar el comando queda un shell normal.
+- Lo que va después de `--` (o desde el primer argumento que no sea opción) es el comando. Un solo argumento va tal cual al shell (`-- "make test | tee log"`);
+  varios se juntan con comillas donde hagan falta. Los agentes (`claude`, `codex`, `agy`, `opencode`) reciben su puente de hooks y sus servidores MCP igual que desde el sidebar. Al terminar el comando queda un shell normal.
 - El panel nuevo hereda el perfil de cuenta del panel que se divide. El foco no se mueve, salvo con `--focus`.
 
 ### `send`: escribir en un panel
@@ -57,7 +58,8 @@ nictalope send --pane 5 -- --help                   # `--` para texto que empiez
 El texto se pega como un pegado (con *bracketed paste* si el programa lo pide), así un agente lo recibe entero y
 no línea por línea. Con `--enter`, el Enter sale un momento después y por separado, por la misma cola que usa la
 difusión del sidebar: si fuera pegado, Claude Code lo tomaría como un salto de línea. El salto final de la entrada
-estándar no cuenta; el Enter lo decide `--enter`.
+estándar no cuenta; el Enter lo decide `--enter`. Si el texto parece traer un secreto y `[secrets] warn = true`,
+nictalope lo retiene y pide confirmación en la ventana (con opción de mandarlo tapado).
 
 ### `read-screen`: leer un panel
 
@@ -66,7 +68,9 @@ nictalope read-screen --pane 5             # la pantalla del panel
 nictalope read-screen --pane 5 --lines 200 # las últimas 200 líneas, contando el historial
 ```
 
-Devuelve texto plano, sin colores, sin los espacios del final de cada línea ni las líneas vacías del final.
+Devuelve texto plano, sin colores, sin los espacios del final de cada línea ni las líneas vacías del final (hasta
+`100000` líneas o el `scrollback` del panel). Con `[secrets] mask = true` (de fábrica), las claves y tokens salen
+tapados (`ghp_••••a1b2`), igual que en pantalla, para no mandarlos sin querer al modelo.
 
 ### `notify`: avisarte
 
@@ -75,7 +79,8 @@ nictalope notify "Tests" "los 128 pasan"
 nictalope notify "Listo"
 ```
 
-Una notificación del sistema y el mismo texto en la barra de la app.
+Una notificación del sistema y el mismo texto en la barra de la app (sin caracteres de control y con los secretos
+tapados).
 
 ### `list`: qué hay abierto
 
@@ -125,6 +130,7 @@ nictalope send --pane "$rev" --enter "Revisa el diff de esta rama y dime qué ro
 - Código de salida `0` si salió bien, `1` si nictalope dijo que no (o la app no está), `2` si los argumentos no
   sirven. El motivo va a la salida de errores, en una línea: ``nictalope send: no hay un panel 9 (ver `nictalope list`)``.
 - Fuera de un panel de nictalope: `esto se corre dentro de un panel de nictalope (falta NICTALOPE_HOOK_TOKEN en el entorno)`.
+- Con un token que ya no vale (un panel de otra ejecución de nictalope, o ya cerrado): `nictalope no aceptó el pedido (¿el panel es de otra ejecución de nictalope, o de antes de actualizarla?)`.
 - A otro panel con los permisos apagados: ``escribir en otro panel está apagado en el config ([api] send_other_panes = false)``.
 - Si la app tarda más de 8 s en atender un pedido (la ventana dormida, la app ocupada), el pedido se descarta en vez
   de ejecutarse tarde, y el CLI dice que no respondió: reintentarlo no lo hace dos veces.
@@ -169,13 +175,13 @@ de pedido y una línea JSON de respuesta.
 {"token": "<NICTALOPE_HOOK_TOKEN>", "cmd": "send", "target": 5, "text": "ls", "enter": true}
 ```
 
-| `cmd`         | Campos (todos opcionales salvo `title`)                        | `result`                 |
-|---------------|----------------------------------------------------------------|--------------------------|
-| `split`       | `target`, `down`, `cwd` (absoluta), `command`, `focus`         | `{"id": 5}`              |
-| `send`        | `target`, `text`, `enter`                                      | `null`                   |
-| `read-screen` | `target`, `lines`                                              | `{"text": "..."}`        |
-| `notify`      | `title`, `body`                                                | `null`                   |
-| `list`        | —                                                              | `{"panes": [...]}`       |
+| `cmd`         | Campos (todos opcionales salvo `title`)                        | `result`                                         |
+|---------------|----------------------------------------------------------------|--------------------------------------------------|
+| `split`       | `target`, `down`, `cwd` (absoluta), `command`, `focus`         | `{"id": 5}`                                      |
+| `send`        | `target`, `text`, `enter`                                      | `null` (o `{"pending": "..."}` si pide confirmar un secreto) |
+| `read-screen` | `target`, `lines`                                              | `{"text": "..."}`                                |
+| `notify`      | `title`, `body`                                                | `null`                                           |
+| `list`        | —                                                              | `{"panes": [...]}`                               |
 
 Respuesta: `{"ok": true, "result": ...}` o `{"ok": false, "error": "..."}`. El panel que pregunta es el dueño del
 token (un campo `pane`, si lo mandas, se ignora); `target`, el panel sobre el que se actúa (sin él, el que pregunta).

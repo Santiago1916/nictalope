@@ -91,6 +91,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 libxkbcommon-x11-0 \
             libx11-xcb1 libxcursor1 libxrandr2 libxi6 fonts-dejavu-core
+      - name: Dependencias de Windows (Mesa por software para OpenGL 2.0+)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z"
+          curl.exe -fsSL --retry 3 -o mesa.7z $url
+          7z x mesa.7z -o_mesa -y | Out-Null
+          $x64 = Get-ChildItem -Path _mesa -Directory -Recurse -Filter x64 | Select-Object -First 1 -ExpandProperty FullName
+          foreach ($dll in @("opengl32.dll", "libgallium_wgl.dll", "dxil.dll")) {
+            $src = Join-Path $x64 $dll
+            if (Test-Path $src) { Copy-Item $src -Destination bin/ -Force }
+          }
+          Remove-Item -Recurse -Force mesa.7z, _mesa
+          if (-not (Test-Path bin/opengl32.dll) -or -not (Test-Path bin/libgallium_wgl.dll)) {
+            throw "No quedaron las DLL de Mesa en bin/"
+          }
       - name: macOS sin App Nap (la ventana sigue dibujando aunque no tenga el foco)
         if: runner.os == 'macOS'
         run: defaults write NSGlobalDomain NSAppSleepDisabled -bool YES
@@ -103,7 +119,7 @@ jobs:
           # Sin Wayland: winit usa X11 (el DISPLAY de Xvfb).
           WAYLAND_DISPLAY: ""
           # Los runners son lentos con el render por software: la captura se toma más tarde.
-          UI_SMOKE_DELAY_MS: "8000"
+          UI_SMOKE_DELAY_MS: "9000"
           UI_SMOKE_TIMEOUT: "90"
         run: |
           chmod +x "bin/${{ matrix.bin }}"
