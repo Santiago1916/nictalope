@@ -16,6 +16,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::search::Match;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{self, Term, TermMode};
 use alacritty_terminal::tty::{self, Shell};
@@ -49,6 +50,45 @@ pub enum Status {
     Done,
     /// Claude esperando tu input (ya visto).
     Waiting,
+}
+
+/// Estado exacto de una sesión de Claude, según sus hooks y su statusLine.
+#[derive(Clone, Debug, Default)]
+pub struct HookState {
+    /// Entre `UserPromptSubmit` y `Stop`.
+    pub working: bool,
+    pub needs_permission: bool,
+    /// (id, título, terminada).
+    pub tasks: Vec<(String, String, bool)>,
+    /// Subagentes corriendo (su tipo).
+    pub subagents: Vec<String>,
+    /// Archivos que editó en esta sesión.
+    pub files: Vec<String>,
+    /// Repo y commit al arrancar la sesión: la base de la revisión de cambios.
+    pub base: Option<(std::path::PathBuf, String)>,
+    /// Transcript de la conversación (para el lector en markdown).
+    pub transcript: Option<std::path::PathBuf>,
+    pub last_message: Option<String>,
+    pub compacting: bool,
+    pub quota: Quota,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Quota {
+    pub model: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub context_pct: Option<f64>,
+    /// (porcentaje usado, reinicio en segundos Unix).
+    pub five_hour: Option<(f64, i64)>,
+    pub seven_day: Option<(f64, i64)>,
+}
+
+/// Resaltado extra sobre la grilla: coincidencias de búsqueda, links bajo el ratón, etiquetas.
+pub struct Mark {
+    pub range: Match,
+    pub bg: Option<Color32>,
+    pub fg: Option<Color32>,
+    pub underline: bool,
 }
 
 pub struct Theme {
@@ -147,6 +187,12 @@ fn dim(c: Color32) -> Color32 {
     Color32::from_rgb((c.r() as f32 * 0.66) as u8, (c.g() as f32 * 0.66) as u8, (c.b() as f32 * 0.66) as u8)
 }
 
+/// Cómo se pinta un panel en este cuadro.
+pub struct View<'a> {
+    pub focused: bool,
+    pub marks: &'a [Mark],
+}
+
 pub struct Pane {
     pub id: PaneId,
     pub term: Arc<FairMutex<Term<Listener>>>,
@@ -161,15 +207,27 @@ pub struct Pane {
     pub profile: Option<String>,
     /// CLAUDE_CONFIG_DIR del perfil (dónde buscar sus transcripts).
     pub claude_dir: Option<PathBuf>,
+    /// Servidores MCP que se le pasaron al agente de este panel.
+    pub mcp_servers: Vec<String>,
     pub title: String,
     pub created: Instant,
     pub last_activity: Option<Instant>,
     pub last_input: Instant,
     pub status: Status,
     pub bell: bool,
+    /// Lo que avisan los hooks del agente (gana sobre la heurística de salida).
+    pub hook: Option<HookState>,
     pub cols: usize,
     pub rows: usize,
     selecting: bool,
+    /// Botón apretado mientras el programa tiene el ratón (para reportar el arrastre).
+    pub mouse_held: Option<u8>,
+    /// Última celda reportada (el movimiento se avisa solo al cambiar de celda).
+    pub mouse_last: Option<(usize, usize)>,
+    /// Shell con el que se abrió (va en el encabezado de las grabaciones).
+    pub shell: String,
+    /// Grabación asciicast del panel (ver record.rs).
+    pub rec: crate::record::Tap,
 }
 
 impl Pane {
@@ -181,12 +239,17 @@ impl Pane {
         command: Option<&str>,
         size: (usize, usize),
         profile: Option<&crate::config::Profile>,
+        extra_env: HashMap<String, String>,
         tx: Sender<(PaneId, Event)>,
         ctx: egui::Context,
     ) -> anyhow::Result<Self> {
         let (cols, rows) = (size.0.max(2), size.1.max(1));
         let listener = Listener { id, tx, ctx };
-        let term_cfg = term::Config { scrolling_history: cfg.terminal.scrollback, ..Default::default() };
+        let term_cfg = term::Config {
+            scrolling_history: cfg.terminal.scrollback,
+            kitty_keyboard: cfg.terminal.kitty_keyboard,
+            ..Default::default()
+        };
         let term = Arc::new(FairMutex::new(Term::new(term_cfg, &TermSize::new(cols, rows), listener.clone())));
 
         let shell = cfg.terminal.shell.clone().filter(|s| !s.is_empty()).unwrap_or_else(default_shell);
@@ -197,6 +260,8 @@ impl Pane {
         if let Some(p) = profile {
             env.extend(crate::profiles::env(p));
         }
+        // Secretos de los servidores MCP de este panel (solo en su entorno).
+        env.extend(extra_env);
         if cfg!(unix) && std::env::var("LANG").map(|l| l.is_empty()).unwrap_or(true) {
             // Lanzada desde Finder no hay LANG: sin esto zsh pinta mal las tildes y la ñ.
             env.insert("LANG".into(), "es_ES.UTF-8".into());
@@ -212,6 +277,7 @@ impl Pane {
             None => (None, None),
         };
         let args = shell_args(&shell, command.as_deref());
+        let shell_name = shell.clone();
         // En Windows Options tiene además `escape_args`.
         #[allow(clippy::needless_update)]
         let opts = tty::Options {
@@ -232,6 +298,9 @@ impl Pane {
         let pgrp_fd = pty.file().try_clone().ok();
         #[cfg(not(unix))]
         let pgrp_fd: Option<std::fs::File> = None;
+        // El PTY va envuelto: así la salida se puede grabar sin tocar el parser de alacritty.
+        let rec = crate::record::Tap::default();
+        let pty = crate::record::RecPty::new(pty, rec.clone());
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
@@ -245,6 +314,7 @@ impl Pane {
             command: command.map(|c| strip_session_flag(&c)),
             profile: profile.map(|p| p.name.clone()),
             claude_dir: crate::profiles::claude_dir(profile),
+            mcp_servers: Vec::new(),
             session_id,
             title: String::new(),
             created: Instant::now(),
@@ -252,9 +322,14 @@ impl Pane {
             last_input: Instant::now(),
             status: Status::Idle,
             bell: false,
+            hook: None,
             cols,
             rows,
             selecting: false,
+            mouse_held: None,
+            mouse_last: None,
+            shell: shell_name,
+            rec,
         })
     }
 
@@ -369,7 +444,7 @@ impl Pane {
         self.term.lock().selection_to_string().filter(|s| !s.is_empty())
     }
 
-    fn point_at(&self, rect: Rect, cell: Vec2, pos: Pos2) -> (Point, Side) {
+    pub fn point_at(&self, rect: Rect, cell: Vec2, pos: Pos2) -> (Point, Side) {
         let term = self.term.lock();
         let offset = term.grid().display_offset() as i32;
         let x = ((pos.x - rect.left()) / cell.x).max(0.0);
@@ -378,6 +453,25 @@ impl Pane {
         let row = (y as usize).min(term.screen_lines().saturating_sub(1)) as i32;
         let side = if x.fract() < 0.5 { Side::Left } else { Side::Right };
         (Point::new(Line(row - offset), Column(col)), side)
+    }
+
+    /// Celda (columna, fila de la pantalla) bajo una posición, para reportarla al programa.
+    pub fn mouse_cell(&self, rect: Rect, cell: Vec2, pos: Pos2) -> (usize, usize) {
+        let col = (((pos.x - rect.left()) / cell.x).max(0.0) as usize).min(self.cols.saturating_sub(1));
+        let row = (((pos.y - rect.top()) / cell.y).max(0.0) as usize).min(self.rows.saturating_sub(1));
+        (col, row)
+    }
+
+    /// Reporta un evento del ratón al programa que lo pidió (vim, htop, lazygit, las TUIs de los agentes).
+    /// `code`: 0 izquierdo, 1 medio, 2 derecho, 64/65 rueda; +32 si es movimiento.
+    pub fn mouse_report(&mut self, code: u8, (col, row): (usize, usize), pressed: bool, mods: egui::Modifiers) {
+        let mode = self.mode();
+        let mods_bits = (mods.shift as u8) * 4 + (mods.alt as u8) * 8 + (mods.ctrl as u8) * 16;
+        let bytes = mouse_bytes(code + mods_bits, col, row, pressed, mode.contains(TermMode::SGR_MOUSE));
+        if let Some(b) = bytes {
+            self.last_input = Instant::now();
+            self.notifier.notify(b);
+        }
     }
 
     pub fn mouse_down(&mut self, rect: Rect, cell: Vec2, pos: Pos2, clicks: u32) {
@@ -409,8 +503,18 @@ impl Pane {
         }
     }
 
+    pub fn display_offset(&self) -> i32 {
+        self.term.lock().grid().display_offset() as i32
+    }
+
+    /// Lleva la vista hasta un punto del historial si no se está viendo.
+    pub fn scroll_to(&self, point: Point) {
+        self.term.lock().scroll_to_point(point);
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, focused: bool) {
+    pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, view: View) {
+        let View { focused, marks } = view;
         painter.rect_filled(rect, 0.0, theme.bg);
         let term = self.term.lock();
         let content = term.renderable_content();
@@ -457,6 +561,16 @@ impl Pane {
             if content.selection.is_some_and(|s| s.contains(indexed.point)) {
                 bg = theme.selection;
             }
+            let mut underline = flags.intersects(Flags::ALL_UNDERLINES);
+            for m in marks.iter().filter(|m| m.range.contains(&indexed.point)) {
+                if let Some(c) = m.bg {
+                    bg = c;
+                }
+                if let Some(c) = m.fg {
+                    fg = c;
+                }
+                underline |= m.underline;
+            }
             let width = if flags.contains(Flags::WIDE_CHAR) { 2.0 } else { 1.0 };
             let p = cell_pos(line, col);
             if bg != theme.bg {
@@ -492,7 +606,7 @@ impl Pane {
                 run_next_col = col + 1;
             }
 
-            if flags.intersects(Flags::ALL_UNDERLINES) {
+            if underline {
                 let y = p.y + cell.y - 2.0;
                 painter.hline(p.x..=p.x + cell.x * width, y, Stroke::new(1.0, fg));
             }
@@ -527,6 +641,20 @@ impl Pane {
             }
         }
     }
+}
+
+/// Secuencia de un evento del ratón: SGR (`CSI < b;x;y M/m`) o la clásica X10 (`CSI M` + 3 bytes).
+fn mouse_bytes(code: u8, col: usize, row: usize, pressed: bool, sgr: bool) -> Option<Vec<u8>> {
+    let (x, y) = (col + 1, row + 1);
+    if sgr {
+        return Some(format!("\x1b[<{code};{x};{y}{}", if pressed { 'M' } else { 'm' }).into_bytes());
+    }
+    // X10 no sabe qué botón se soltó (3 = «soltado») y no llega más allá de la columna 223.
+    let code = if pressed { code } else { 3 + (code & 0b1_1100) };
+    if x > 223 || y > 223 {
+        return None;
+    }
+    Some(vec![0x1b, b'[', b'M', 32 + code, 32 + x as u8, 32 + y as u8])
 }
 
 /// Shell por defecto: $SHELL en macOS/Linux (zsh o bash si falta) y PowerShell en Windows.
@@ -595,6 +723,8 @@ fn strip_session_flag(cmd: &str) -> String {
 
 impl Drop for Pane {
     fn drop(&mut self) {
+        // Cerrar el panel cierra su grabación (y la deja válida) antes de soltar el PTY.
+        let _ = self.rec.stop();
         let _ = self.notifier.0.send(Msg::Shutdown);
     }
 }
@@ -609,6 +739,16 @@ mod tests {
         assert_eq!(shell_args("/bin/zsh", Some("claude"))[3], "claude; exec /bin/zsh -l");
         assert_eq!(shell_args("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", Some("claude"))[1], "-NoExit");
         assert_eq!(shell_args("cmd.exe", Some("codex")), vec!["/K", "codex"]);
+    }
+
+    #[test]
+    fn mouse_reports() {
+        assert_eq!(mouse_bytes(0, 4, 2, true, true), Some(b"\x1b[<0;5;3M".to_vec()));
+        assert_eq!(mouse_bytes(0, 4, 2, false, true), Some(b"\x1b[<0;5;3m".to_vec()));
+        assert_eq!(mouse_bytes(64, 0, 0, true, true), Some(b"\x1b[<64;1;1M".to_vec()));
+        assert_eq!(mouse_bytes(0, 0, 0, true, false), Some(vec![0x1b, b'[', b'M', 32, 33, 33]));
+        assert_eq!(mouse_bytes(16, 0, 0, false, false), Some(vec![0x1b, b'[', b'M', 32 + 3 + 16, 33, 33]));
+        assert_eq!(mouse_bytes(0, 300, 0, true, false), None);
     }
 
     #[test]

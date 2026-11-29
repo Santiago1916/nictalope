@@ -1,0 +1,1229 @@
+//! «Mismo prompt a varios agentes»: el cuadro para lanzar los intentos (cada uno en su worktree y
+//! su panel), la tarjeta del sidebar con cuántos terminaron, la comparación de los diffs contra la
+//! base y las confirmaciones de «Quedarme con este» y «Descartar los demás».
+
+use super::*;
+use crate::attempts::{self, Attempt, AttemptSet, GitCmd, Totals};
+use crate::composer;
+use crate::project::PaneSpec;
+use crate::review::{self, FileDiff, FileStatus, LineKind};
+use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
+
+const TEXT_ID: &str = "attempts-text";
+/// Sin hooks no se sabe cuándo el agente está listo: se espera esto antes de pegar el prompt.
+const READY_WAIT: Duration = Duration::from_secs(4);
+/// Con hooks, el respiro entre el `SessionStart` y el pegado (que termine de dibujar su entrada).
+const AFTER_START: Duration = Duration::from_millis(1500);
+
+/// Estado de los intentos (un solo campo en `App`).
+#[derive(Default)]
+pub(super) struct Attempts {
+    sets: Vec<AttemptSet>,
+    dialog: Option<Dialog>,
+    compare: Option<Compare>,
+    confirm: Option<Pending>,
+    next_id: u64,
+    dev_step: usize,
+    /// Corrimiento del cronograma de la demo (lo que se esperó en un `waitdone`).
+    dev_offset: Duration,
+}
+
+/// Agente y perfil de un intento.
+struct Row {
+    command: String,
+    profile: Option<String>,
+}
+
+/// El cuadro para lanzar los intentos.
+struct Dialog {
+    repo: PathBuf,
+    base: String,
+    branch: Option<String>,
+    dirty: bool,
+    text: String,
+    count: usize,
+    rows: Vec<Row>,
+    installed: Vec<&'static str>,
+    pick: usize,
+    focus: bool,
+    error: Option<String>,
+}
+
+/// La comparación abierta.
+struct Compare {
+    set: u64,
+    tab: usize,
+    views: Vec<View>,
+    scroll_to_top: bool,
+}
+
+/// El diff de un intento contra la base.
+struct View {
+    files: Vec<FileDiff>,
+    totals: Totals,
+    dirty: bool,
+    commits: usize,
+    error: Option<String>,
+    selected: usize,
+}
+
+/// Una confirmación con los comandos exactos a la vista.
+enum Pending {
+    Keep { set: u64, i: usize, cmds: Vec<GitCmd>, warnings: Vec<String>, error: Option<String> },
+    Discard { set: u64, items: Vec<DiscardItem>, error: Option<String> },
+}
+
+struct DiscardItem {
+    i: usize,
+    label: String,
+    dirty: bool,
+    /// Marcado para quitar.
+    on: bool,
+    /// `--force`: solo si lo pides (se pierden sus cambios sin commitear).
+    force: bool,
+}
+
+fn mod_key() -> &'static str {
+    if IS_MAC { "⌘" } else { "Ctrl" }
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
+}
+
+/// El nombre corto del agente de un comando (`claude --x` → `claude`).
+fn agent_label(command: &str) -> String {
+    let first = command.split_whitespace().next().unwrap_or("shell");
+    first.rsplit(['/', '\\']).next().unwrap_or(first).to_string()
+}
+
+impl App {
+    /// Abre el cuadro para el repo del panel enfocado.
+    pub(super) fn open_attempts(&mut self) {
+        let Some(repo) = self.focused_cwd().as_deref().and_then(review::repo_root) else {
+            self.toast(t("attempts.no_repo"));
+            return;
+        };
+        if review::git(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+            self.toast(t("attempts.no_commits"));
+            return;
+        }
+        let installed: Vec<&'static str> = attempts::AGENTS.iter().copied().filter(|a| platform::which(a).is_some()).collect();
+        let installed = if installed.is_empty() { vec!["claude"] } else { installed };
+        // El perfil del panel enfocado es el punto de partida de todos.
+        let profile = self.focused_id().and_then(|id| self.panes.get(&id)).and_then(|p| p.profile.clone());
+        let rows = (0..attempts::MAX).map(|_| Row { command: installed[0].to_string(), profile: profile.clone() }).collect();
+        let text = self.attempts.dialog.take().map(|d| d.text).unwrap_or_default();
+        self.hints = None;
+        self.term_search.close();
+        self.attempts.dialog = Some(Dialog {
+            base: review::head(&repo),
+            branch: attempts::current_branch(&repo),
+            dirty: attempts::is_dirty(&repo),
+            repo,
+            text,
+            count: attempts::MIN,
+            rows,
+            installed,
+            pick: 0,
+            focus: true,
+            error: None,
+        });
+    }
+
+    /// Con el cuadro, la comparación o una confirmación abiertos, el teclado no va al terminal.
+    pub(super) fn attempts_own_keyboard(&mut self, events: &[egui::Event]) -> bool {
+        let a = &mut self.attempts;
+        if a.dialog.is_none() && a.compare.is_none() && a.confirm.is_none() {
+            return false;
+        }
+        let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+        if esc && !self.palette.open {
+            if a.confirm.is_some() {
+                a.confirm = None;
+            } else if a.dialog.is_some() {
+                a.dialog = None;
+            } else {
+                a.compare = None;
+            }
+        }
+        if let Some(d) = a.dialog.as_mut()
+            && self.ctx.memory(|m| m.focused().is_none())
+        {
+            d.focus = true;
+        }
+        true
+    }
+
+    /// Crea los worktrees, abre una pestaña con un panel por intento y deja el prompt para cuando
+    /// cada agente esté listo.
+    fn launch_attempts(&mut self, d: &Dialog) -> Result<(), String> {
+        let repo = d.repo.clone();
+        let slug = attempts::free_slug(&attempts::slug(&d.text), d.count, |s, n| {
+            attempts::folder(&repo, s, n).exists() || attempts::branch_exists(&repo, &attempts::branch(s, n))
+        });
+        let made = attempts::create(&repo, &d.base, &slug, d.count)?;
+        let specs: Vec<PaneSpec> = made
+            .iter()
+            .zip(&d.rows)
+            .enumerate()
+            .map(|(i, ((path, _), row))| PaneSpec {
+                command: Some(row.command.trim().to_string()).filter(|c| !c.is_empty()),
+                cwd: path.clone(),
+                profile: row.profile.clone(),
+                focus: i == 0,
+            })
+            .collect();
+        let mut opened: Vec<(PathBuf, PaneId)> = Vec::new();
+        if let Some(plan) = attempts::layout(specs) {
+            let area = self.last_area;
+            let root = crate::project::build_tree(&plan, area, &mut |s: &PaneSpec, rect: Rect| {
+                let id = self.spawn_pane(Some(s.cwd.clone()), s.command.as_deref(), self.grid_size(rect), s.profile.clone())?;
+                opened.push((s.cwd.clone(), id));
+                Some(id)
+            });
+            if let Some(root) = root {
+                let first = opened.first().map(|o| o.1).unwrap_or(leaves(&root)[0]);
+                self.tabs.push(Tab { root, focused: first });
+                self.active = self.tabs.len() - 1;
+                self.focus_pane(first);
+            }
+        }
+        let now = Instant::now();
+        let list = made
+            .into_iter()
+            .zip(&d.rows)
+            .enumerate()
+            .map(|(i, ((path, branch), row))| Attempt {
+                n: i + 1,
+                command: row.command.trim().to_string(),
+                pane: opened.iter().find(|(p, _)| *p == path).map(|o| o.1),
+                path,
+                branch,
+                spawned: now,
+                sent: false,
+                done: false,
+                removed: false,
+            })
+            .collect();
+        self.attempts.next_id += 1;
+        self.attempts.sets.push(AttemptSet {
+            id: self.attempts.next_id,
+            repo,
+            base: d.base.clone(),
+            prompt: d.text.trim_end().to_string(),
+            attempts: list,
+            kept: None,
+        });
+        self.prompt_history.push(d.text.trim_end());
+        self.toast(tf("attempts.launched", &[("n", &d.count.to_string())]));
+        Ok(())
+    }
+
+    /// Pega el prompt en cada agente cuando está listo: con hooks, tras su `SessionStart` (que llega
+    /// después de que confíes en la carpeta); sin hooks, unos segundos después de abrirlo.
+    pub(super) fn tick_attempts(&mut self) {
+        let now = Instant::now();
+        let hooks = self.cfg.integrations.claude.hooks && self.bridge.is_some();
+        let mut due = Vec::new();
+        let mut waiting = false;
+        for set in &mut self.attempts.sets {
+            for a in set.attempts.iter_mut().filter(|a| !a.removed && !a.sent) {
+                let Some(id) = a.pane else { continue };
+                let Some(p) = self.panes.get(&id) else {
+                    a.pane = None;
+                    continue;
+                };
+                let with_hooks = hooks && crate::mcp::agent_of(&a.command) == Some("claude");
+                let ready = if with_hooks { p.hook.is_some() } else { a.spawned.elapsed() >= READY_WAIT };
+                if ready {
+                    a.sent = true;
+                    due.push((id, set.prompt.clone(), if with_hooks { now + AFTER_START } else { now }));
+                } else {
+                    waiting = true;
+                }
+            }
+        }
+        for (id, text, at) in due {
+            self.orch.outbox.paste_at(id, text, at);
+        }
+        if waiting {
+            self.ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    /// `Stop` de un agente: si es un intento, queda terminado; con todos listos, se avisa.
+    pub(super) fn attempts_on_stop(&mut self, id: PaneId) {
+        let Some(set) =
+            self.attempts.sets.iter_mut().find(|s| s.attempts.iter().any(|a| a.pane == Some(id) && a.sent && !a.done))
+        else {
+            return;
+        };
+        if let Some(a) = set.attempts.iter_mut().find(|a| a.pane == Some(id)) {
+            a.done = true;
+        }
+        let total = set.live().count();
+        if set.done_count() == total {
+            let msg = tf("attempts.all_done", &[("n", &total.to_string())]);
+            self.toast(msg.clone());
+            if !self.window_focus {
+                platform::notify("nictalope", &msg);
+            }
+        }
+    }
+
+    /// El panel se cerró: el intento sigue (su worktree está), pero ya no tiene panel.
+    pub(super) fn attempts_forget(&mut self, id: PaneId) {
+        for a in self.attempts.sets.iter_mut().flat_map(|s| s.attempts.iter_mut()) {
+            if a.pane == Some(id) {
+                a.pane = None;
+            }
+        }
+    }
+
+    fn set_index(&self, id: u64) -> Option<usize> {
+        self.attempts.sets.iter().position(|s| s.id == id)
+    }
+
+    /// Abre la comparación del grupo `id` (o del último que siga vivo).
+    pub(super) fn open_compare(&mut self, id: Option<u64>) {
+        let set = match id {
+            Some(id) => self.attempts.sets.iter().find(|s| s.id == id),
+            None => self.attempts.sets.iter().rev().find(|s| s.live().next().is_some()),
+        };
+        let Some(set) = set else {
+            self.toast(t("attempts.none"));
+            return;
+        };
+        let views = set.attempts.iter().map(|a| load_view(set, a)).collect();
+        let tab = set.kept.unwrap_or_else(|| set.attempts.iter().position(|a| !a.removed).unwrap_or(0));
+        self.reader = None;
+        self.review = None;
+        self.attempts.compare = Some(Compare { set: set.id, tab, views, scroll_to_top: true });
+    }
+
+    pub(super) fn comparing(&self) -> bool {
+        self.attempts.compare.is_some()
+    }
+
+    /// Tarjeta del sidebar por cada grupo de intentos: cuántos terminaron y el botón de comparar.
+    pub(super) fn attempts_card(&mut self, ui: &mut egui::Ui) {
+        let mut open = None;
+        for set in self.attempts.sets.iter().filter(|s| s.live().next().is_some()) {
+            let total = set.live().count();
+            let done = set.done_count();
+            let body = match set.kept {
+                Some(k) => tf("attempts.card_kept", &[("n", &set.attempts[k].n.to_string())]),
+                None => tf("attempts.card_body", &[("done", &done.to_string()), ("n", &total.to_string())]),
+            };
+            egui::Frame::new()
+                .fill(self.ui.surface)
+                .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(if done == total { 0.7 } else { 0.35 })))
+                .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("⑂  {}", tf("attempts.card", &[("name", &truncate(first_line(&set.prompt), 30))])))
+                            .size(11.5)
+                            .strong()
+                            .color(self.ui.text),
+                    )
+                    .on_hover_text(&set.prompt);
+                    ui.label(RichText::new(body).size(10.5).color(self.ui.muted));
+                    ui.add_space(4.0);
+                    let btn = egui::Button::new(RichText::new(t("attempts.compare")).size(11.5).color(self.ui.bg))
+                        .fill(self.ui.accent)
+                        .min_size(vec2(ui.available_width(), 22.0));
+                    if ui.add(btn).clicked() {
+                        open = Some(set.id);
+                    }
+                });
+            ui.add_space(6.0);
+        }
+        if let Some(id) = open {
+            self.open_compare(Some(id));
+        }
+    }
+
+    /// Los diálogos: el de lanzar y las confirmaciones.
+    pub(super) fn attempts_ui(&mut self, ui: &mut egui::Ui) {
+        self.attempts_dialog(ui);
+        self.attempts_confirm(ui);
+    }
+
+    fn attempts_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(mut d) = self.attempts.dialog.take() else { return };
+        let ctx = ui.ctx().clone();
+        let text_id = Id::unique(TEXT_ID);
+        let (text_c, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
+        // @archivos, como en el compositor.
+        let cursor = TextEditState::load(&ctx, text_id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| r.primary.index.0)
+            .unwrap_or_else(|| d.text.chars().count());
+        let mention = composer::mention_at(&d.text, cursor);
+        let matches = match &mention {
+            Some((_, q)) => self.mention_matches(&d.repo.clone(), q),
+            None => Vec::new(),
+        };
+        d.pick = d.pick.min(matches.len().saturating_sub(1));
+        let has = !d.text.trim().is_empty();
+        let (mut go, mut cancel, mut accept) = (false, false, None);
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::COMMAND, Key::Enter) {
+                go = has;
+            }
+            if !matches.is_empty() {
+                if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
+                    d.pick = (d.pick + 1) % matches.len();
+                }
+                if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
+                    d.pick = (d.pick + matches.len() - 1) % matches.len();
+                }
+                if i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Tab) {
+                    accept = Some(d.pick);
+                }
+            }
+        });
+        let profiles: Vec<String> = self.cfg.profiles.iter().map(|p| p.name.clone()).collect();
+        let repo_name = d.repo.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let frame = self.modal_frame(false);
+        let resp = egui::Modal::new(Id::unique("attempts-dialog")).frame(frame).show(&ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(RichText::new(t("attempts.title")).size(15.0).strong().color(text_c));
+            let base = &d.base[..d.base.len().min(7)];
+            let branch = d.branch.clone().unwrap_or_else(|| t("attempts.detached").to_string());
+            ui.label(
+                RichText::new(tf("attempts.where", &[("repo", &repo_name), ("branch", &branch), ("base", base)]))
+                    .size(11.5)
+                    .color(muted),
+            )
+            .on_hover_text(short_path(&attempts::attempts_dir(&d.repo)));
+            if d.dirty {
+                ui.label(RichText::new(t("attempts.dirty_warn")).size(11.0).color(self.ui.working));
+            }
+            ui.add_space(6.0);
+            let out = egui::TextEdit::multiline(&mut d.text)
+                .id(text_id)
+                .hint_text(t("attempts.hint"))
+                .font(FontId::proportional(13.5))
+                .desired_rows(4)
+                .desired_width(f32::INFINITY)
+                .lock_focus(true)
+                .show(ui);
+            if std::mem::take(&mut d.focus) {
+                out.response.request_focus();
+            }
+            if !matches.is_empty() {
+                egui::Frame::new().fill(surface).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(4)).show(
+                    ui,
+                    |ui| {
+                        ui.set_width(ui.available_width());
+                        for (i, m) in matches.iter().enumerate() {
+                            if ui.selectable_label(i == d.pick, RichText::new(format!("@{m}")).monospace().size(12.0)).clicked() {
+                                accept = Some(i);
+                            }
+                        }
+                    },
+                );
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("attempts.count")).size(12.0).color(text_c));
+                for n in attempts::MIN..=attempts::MAX {
+                    if ui.selectable_label(d.count == n, RichText::new(n.to_string()).size(12.5)).clicked() {
+                        d.count = n;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            for (i, row) in d.rows.iter_mut().take(d.count).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("#{}", i + 1)).monospace().size(12.0).color(accent));
+                    egui::ComboBox::from_id_salt(("attempt-agent", i))
+                        .selected_text(agent_label(&row.command))
+                        .width(100.0)
+                        .show_ui(ui, |ui| {
+                            for a in &d.installed {
+                                if ui.selectable_label(agent_label(&row.command) == *a, *a).clicked() {
+                                    row.command = a.to_string();
+                                }
+                            }
+                        });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.command)
+                            .id(Id::unique(("attempt-cmd", i)))
+                            .font(FontId::monospace(12.0))
+                            .desired_width(230.0),
+                    )
+                    .on_hover_text(t("attempts.command_hint"));
+                    let shown = row.profile.clone().unwrap_or_else(|| t("attempts.profile_auto").to_string());
+                    egui::ComboBox::from_id_salt(("attempt-profile", i)).selected_text(shown).width(120.0).show_ui(ui, |ui| {
+                        if ui.selectable_label(row.profile.is_none(), t("attempts.profile_auto")).clicked() {
+                            row.profile = None;
+                        }
+                        for p in &profiles {
+                            if ui.selectable_label(row.profile.as_deref() == Some(p), p).clicked() {
+                                row.profile = Some(p.clone());
+                            }
+                        }
+                    });
+                });
+            }
+            ui.add_space(6.0);
+            let slug = attempts::slug(&d.text);
+            ui.label(
+                RichText::new(tf(
+                    "attempts.will_create",
+                    &[
+                        ("n", &d.count.to_string()),
+                        ("dir", &format!("{repo_name}-intentos/{slug}-N")),
+                        ("branch", &attempts::branch(&slug, 0).replace("-0", "-N")),
+                    ],
+                ))
+                .size(11.0)
+                .color(muted),
+            );
+            if let Some(e) = &d.error {
+                ui.label(RichText::new(e).size(11.5).color(Color32::from_rgb(255, 120, 120)));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let btn = egui::Button::new(
+                    RichText::new(format!("{}  {}⏎", tf("attempts.go", &[("n", &d.count.to_string())]), mod_key()))
+                        .size(12.0)
+                        .color(if has { self.ui.bg } else { muted }),
+                )
+                .fill(if has { accent } else { surface });
+                if ui.add_enabled(has, btn).clicked() {
+                    go = true;
+                }
+                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if resp.should_close() {
+            cancel = true;
+        }
+        if let Some(i) = accept
+            && let (Some((start, _)), Some(m)) = (&mention, matches.get(i))
+        {
+            let n = composer::insert_mention(&mut d.text, *start, cursor, m);
+            let mut st = TextEditState::load(&ctx, text_id).unwrap_or_default();
+            st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(n))));
+            st.store(&ctx, text_id);
+            d.pick = 0;
+            d.focus = true;
+        }
+        if cancel {
+            if let Some(id) = self.focused_id() {
+                self.focus_pane(id);
+            }
+            return;
+        }
+        if go {
+            match self.launch_attempts(&d) {
+                Ok(()) => return,
+                Err(e) => d.error = Some(tf("attempts.error", &[("e", &e)])),
+            }
+        }
+        self.attempts.dialog = Some(d);
+    }
+
+    /// Prepara la confirmación de quedarse con el intento `i`.
+    fn ask_keep(&mut self, set_id: u64, i: usize) {
+        let Some(si) = self.set_index(set_id) else { return };
+        let set = &self.attempts.sets[si];
+        let a = &set.attempts[i];
+        let dirty = attempts::is_dirty(&a.path);
+        if !dirty && attempts::commits_since(&a.path, &set.base) == 0 {
+            self.toast(tf("attempts.nothing", &[("n", &a.n.to_string())]));
+            return;
+        }
+        let mut warnings = Vec::new();
+        match attempts::current_branch(&set.repo) {
+            Some(b) => warnings.push(tf("attempts.keep_into", &[("branch", &b)])),
+            None => warnings.push(t("attempts.keep_detached").to_string()),
+        }
+        if attempts::is_dirty(&set.repo) {
+            warnings.push(t("attempts.keep_repo_dirty").to_string());
+        }
+        if a.pane.is_some_and(|id| self.is_busy(id)) {
+            warnings.push(tf("attempts.keep_busy", &[("n", &a.n.to_string())]));
+        }
+        let cmds = attempts::keep_plan(set, i, dirty);
+        self.attempts.confirm = Some(Pending::Keep { set: set_id, i, cmds, warnings, error: None });
+    }
+
+    /// Prepara la confirmación de descartar todos menos `keep`.
+    fn ask_discard(&mut self, set_id: u64, keep: usize) {
+        let Some(si) = self.set_index(set_id) else { return };
+        let set = &self.attempts.sets[si];
+        let items: Vec<DiscardItem> = set
+            .attempts
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !a.removed)
+            .map(|(i, a)| {
+                let kept = set.kept == Some(i);
+                let mut label = format!("#{}  {}  ·  {}", a.n, agent_label(&a.command), a.branch);
+                if kept {
+                    label.push_str(&format!("  ·  {}", t("attempts.merged")));
+                }
+                // El que estás mirando (o el elegido) no se marca: «los demás».
+                DiscardItem { i, label, dirty: attempts::is_dirty(&a.path), on: i != keep, force: false }
+            })
+            .collect();
+        if items.iter().all(|x| !x.on) && items.len() <= 1 {
+            self.toast(t("attempts.no_others"));
+            return;
+        }
+        self.attempts.confirm = Some(Pending::Discard { set: set_id, items, error: None });
+    }
+
+    fn discard_cmds(&self, set_id: u64, items: &[DiscardItem]) -> Vec<GitCmd> {
+        let Some(si) = self.set_index(set_id) else { return Vec::new() };
+        let set = &self.attempts.sets[si];
+        items
+            .iter()
+            .filter(|x| x.on && (!x.dirty || x.force))
+            .flat_map(|x| {
+                let a = &set.attempts[x.i];
+                attempts::discard_plan(&set.repo, &a.path, &a.branch, x.force)
+            })
+            .collect()
+    }
+
+    fn attempts_confirm(&mut self, ui: &mut egui::Ui) {
+        let Some(mut p) = self.attempts.confirm.take() else { return };
+        // En la confirmación no hay donde escribir: que nada se cuele al terminal de atrás.
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))));
+        let (text_c, muted) = (self.ui.text, self.ui.muted);
+        let red = Color32::from_rgb(255, 120, 120);
+        let mono_box = |ui: &mut egui::Ui, cmds: &[GitCmd], bg: Color32, fg: Color32| {
+            egui::Frame::new().fill(bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if cmds.is_empty() {
+                    ui.label(RichText::new("—").monospace().size(11.5).color(fg));
+                }
+                for c in cmds {
+                    ui.add(egui::Label::new(RichText::new(c.display()).monospace().size(11.5).color(fg)).wrap());
+                }
+            });
+        };
+        let (bg, fg) = (self.theme.bg, self.theme.fg);
+        let mut choice = None;
+        let danger = matches!(p, Pending::Discard { .. });
+        let frame = self.modal_frame(danger);
+        let discard_cmds = match &p {
+            Pending::Discard { set, items, .. } => self.discard_cmds(*set, items),
+            Pending::Keep { .. } => Vec::new(),
+        };
+        let resp = egui::Modal::new(Id::unique("attempts-confirm")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(600.0);
+            match &mut p {
+                Pending::Keep { set, i, cmds, warnings, error } => {
+                    let n = self.set_index(*set).map(|si| self.attempts.sets[si].attempts[*i].n).unwrap_or(0);
+                    ui.label(
+                        RichText::new(tf("attempts.keep_title", &[("n", &n.to_string())])).size(15.0).strong().color(text_c),
+                    );
+                    ui.label(RichText::new(t("attempts.keep_body")).size(11.5).color(muted));
+                    ui.add_space(6.0);
+                    mono_box(ui, cmds, bg, fg);
+                    ui.add_space(4.0);
+                    for w in warnings.iter() {
+                        ui.label(RichText::new(w).size(11.0).color(muted));
+                    }
+                    ui.label(RichText::new(t("attempts.keep_conflict")).size(11.0).color(muted));
+                    if let Some(e) = error {
+                        ui.add(egui::Label::new(RichText::new(e.as_str()).size(11.5).color(red)).wrap());
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let ok = egui::Button::new(RichText::new(t("attempts.keep_ok")).size(12.0).color(self.ui.bg))
+                            .fill(self.ui.accent);
+                        if ui.add(ok).clicked() {
+                            choice = Some(true);
+                        }
+                        if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                            choice = Some(false);
+                        }
+                    });
+                }
+                Pending::Discard { items, error, .. } => {
+                    ui.label(RichText::new(t("attempts.discard_title")).size(15.0).strong().color(text_c));
+                    ui.label(RichText::new(t("attempts.discard_body")).size(11.5).color(muted));
+                    ui.add_space(6.0);
+                    for x in items.iter_mut() {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut x.on, RichText::new(&x.label).size(12.0).color(text_c));
+                        });
+                        if x.dirty && x.on {
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                ui.checkbox(&mut x.force, RichText::new(t("attempts.force")).size(11.0).color(red));
+                            });
+                            if !x.force {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(24.0);
+                                    ui.label(RichText::new(t("attempts.dirty_kept")).size(11.0).color(muted));
+                                });
+                            }
+                        }
+                    }
+                    ui.add_space(6.0);
+                    mono_box(ui, &discard_cmds, bg, fg);
+                    ui.label(RichText::new(t("attempts.discard_panes")).size(11.0).color(muted));
+                    if let Some(e) = error {
+                        ui.add(egui::Label::new(RichText::new(e.as_str()).size(11.5).color(red)).wrap());
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let any = !discard_cmds.is_empty();
+                        let ok = egui::Button::new(RichText::new(t("attempts.discard_ok")).size(12.0))
+                            .fill(lift(self.ui.surface, 0.05));
+                        if ui.add_enabled(any, ok).clicked() {
+                            choice = Some(true);
+                        }
+                        if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                            choice = Some(false);
+                        }
+                    });
+                }
+            }
+        });
+        if resp.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        match choice {
+            Some(true) => self.run_pending(p),
+            Some(false) => {}
+            None => self.attempts.confirm = Some(p),
+        }
+    }
+
+    /// Ejecuta lo confirmado.
+    fn run_pending(&mut self, p: Pending) {
+        match p {
+            Pending::Keep { set, i, cmds, warnings, .. } => {
+                let Some(si) = self.set_index(set) else { return };
+                let repo = self.attempts.sets[si].repo.clone();
+                match attempts::keep(&repo, &cmds) {
+                    Ok(()) => {
+                        let s = &mut self.attempts.sets[si];
+                        s.kept = Some(i);
+                        let n = s.attempts[i].n;
+                        let branch = attempts::current_branch(&repo).unwrap_or_else(|| "HEAD".into());
+                        self.toast(tf("attempts.kept", &[("n", &n.to_string()), ("branch", &branch)]));
+                        self.reload_compare();
+                        // Lo siguiente natural: quitar los demás (con su propia confirmación).
+                        self.ask_discard(set, i);
+                    }
+                    Err(e) => {
+                        let error = Some(tf("attempts.error", &[("e", &e)]));
+                        self.attempts.confirm = Some(Pending::Keep { set, i, cmds, warnings, error });
+                    }
+                }
+            }
+            Pending::Discard { set, items, .. } => {
+                let Some(si) = self.set_index(set) else { return };
+                let mut errors = Vec::new();
+                let mut gone = 0;
+                for x in items.iter().filter(|x| x.on && (!x.dirty || x.force)) {
+                    let (repo, path, branch, pane) = {
+                        let s = &self.attempts.sets[si];
+                        let a = &s.attempts[x.i];
+                        (s.repo.clone(), a.path.clone(), a.branch.clone(), a.pane)
+                    };
+                    // El agente no puede seguir en una carpeta que se borra.
+                    if let Some(id) = pane.filter(|id| self.panes.contains_key(id)) {
+                        self.close_pane(id);
+                    }
+                    match attempts::run_all(&attempts::discard_plan(&repo, &path, &branch, x.force)) {
+                        Ok(()) => {
+                            gone += 1;
+                            self.attempts.sets[si].attempts[x.i].removed = true;
+                        }
+                        Err((_, e)) => errors.push(format!("#{}: {e}", self.attempts.sets[si].attempts[x.i].n)),
+                    }
+                }
+                let repo = self.attempts.sets[si].repo.clone();
+                attempts::tidy(&repo);
+                if gone > 0 {
+                    self.toast(tf("attempts.discarded", &[("n", &gone.to_string())]));
+                }
+                if self.attempts.sets[si].live().next().is_none() {
+                    self.attempts.sets.remove(si);
+                    self.attempts.compare = None;
+                } else {
+                    self.reload_compare();
+                }
+                // Lo que no se pudo quitar vuelve a la confirmación, con el error de git.
+                if !errors.is_empty() {
+                    let keep = self
+                        .set_index(set)
+                        .and_then(|si| self.attempts.sets[si].kept)
+                        .or(self.attempts.compare.as_ref().map(|c| c.tab))
+                        .unwrap_or(usize::MAX);
+                    self.ask_discard(set, keep);
+                    if let Some(Pending::Discard { error, .. }) = self.attempts.confirm.as_mut() {
+                        *error = Some(tf("attempts.error", &[("e", &errors.join("\n"))]));
+                    }
+                }
+            }
+        }
+    }
+
+    fn reload_compare(&mut self) {
+        let Some(c) = self.attempts.compare.as_mut() else { return };
+        let Some(set) = self.attempts.sets.iter().find(|s| s.id == c.set) else {
+            self.attempts.compare = None;
+            return;
+        };
+        let old: Vec<Option<String>> = c.views.iter().map(|v| v.files.get(v.selected).map(|f| f.path.clone())).collect();
+        c.views = set.attempts.iter().map(|a| load_view(set, a)).collect();
+        for (v, o) in c.views.iter_mut().zip(old) {
+            v.selected = o.and_then(|o| v.files.iter().position(|f| f.path == o)).unwrap_or(0);
+        }
+        if set.attempts.get(c.tab).is_none_or(|a| a.removed) {
+            c.tab = set.kept.filter(|k| !set.attempts[*k].removed).or(set.attempts.iter().position(|a| !a.removed)).unwrap_or(0);
+        }
+    }
+
+    /// La comparación: una pestaña por intento con sus totales, la lista de archivos y el diff.
+    pub(super) fn compare_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(mut c) = self.attempts.compare.take() else { return };
+        let Some(si) = self.set_index(c.set) else { return };
+        let (mut close, mut reload, mut keep, mut discard, mut goto, mut mark_done) = (false, false, false, false, None, None);
+        let mut open_line: Option<(PathBuf, Option<u32>)> = None;
+        let cu = &self.ui;
+        let (text, muted, accent, surface, bg) = (cu.text, cu.muted, cu.accent, cu.surface, cu.bg);
+        let (green, red) = (self.theme.ansi[2], self.theme.ansi[1]);
+        let radius = CornerRadius::same(self.cfg.ui.corner_radius);
+        // ← y → cambian de intento (si no hay un cuadro de texto con foco).
+        let n_att = self.attempts.sets[si].attempts.len();
+        if ui.memory(|m| m.focused().is_none()) {
+            ui.input_mut(|i| {
+                let live: Vec<usize> = (0..n_att).filter(|k| !self.attempts.sets[si].attempts[*k].removed).collect();
+                let pos = live.iter().position(|k| *k == c.tab).unwrap_or(0);
+                if i.consume_key(egui::Modifiers::NONE, Key::ArrowRight) && !live.is_empty() {
+                    c.tab = live[(pos + 1) % live.len()];
+                    c.scroll_to_top = true;
+                }
+                if i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) && !live.is_empty() {
+                    c.tab = live[(pos + live.len() - 1) % live.len()];
+                    c.scroll_to_top = true;
+                }
+            });
+        }
+        let set = &self.attempts.sets[si];
+        let base_branch = attempts::current_branch(&set.repo);
+
+        egui::Panel::top("attempts-head")
+            .exact_size(40.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new(tf("attempts.compare_title", &[("name", &truncate(first_line(&set.prompt), 60))]))
+                            .size(14.0)
+                            .strong()
+                            .color(text),
+                    )
+                    .on_hover_text(&set.prompt);
+                    ui.label(
+                        RichText::new(tf("review.since", &[("base", set.short_base())])).size(11.5).monospace().color(muted),
+                    )
+                    .on_hover_text(short_path(&set.repo));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(RichText::new("✕").size(13.0)).on_hover_text(t("review.close")).clicked() {
+                            close = true;
+                        }
+                        if ui.button(RichText::new("↻").size(13.0)).on_hover_text(t("review.reload")).clicked() {
+                            reload = true;
+                        }
+                    });
+                });
+            });
+
+        // Una «pestaña» por intento, con sus totales: lo que se compara de un vistazo.
+        egui::Panel::top("attempts-tabs")
+            .exact_size(58.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 4)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let w = ((ui.available_width() - 8.0 * (n_att as f32 - 1.0)) / n_att as f32).clamp(150.0, 320.0);
+                    for (k, a) in set.attempts.iter().enumerate() {
+                        let v = &c.views[k];
+                        let sel = k == c.tab;
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(w, 48.0), if a.removed { Sense::hover() } else { Sense::click() });
+                        let painter = ui.painter();
+                        painter.rect_filled(rect, radius, if sel { surface } else { surface.gamma_multiply(0.45) });
+                        if sel {
+                            painter.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.2, accent), egui::StrokeKind::Inside);
+                        }
+                        let dim = |c: Color32| if a.removed { c.gamma_multiply(0.4) } else { c };
+                        painter.text(
+                            rect.left_top() + vec2(10.0, 7.0),
+                            Align2::LEFT_TOP,
+                            format!("#{}  {}", a.n, agent_label(&a.command)),
+                            FontId::proportional(13.0),
+                            dim(text),
+                        );
+                        let (state, color) = if a.removed {
+                            (t("attempts.st_removed").to_string(), muted)
+                        } else if set.kept == Some(k) {
+                            (format!("✓ {}", t("attempts.st_kept")), accent)
+                        } else if a.done {
+                            (t("attempts.st_done").to_string(), green)
+                        } else if !a.sent && a.pane.is_some() {
+                            (t("attempts.st_waiting").to_string(), self.ui.working)
+                        } else if a.pane.is_some_and(|id| self.is_busy(id)) {
+                            (t("attempts.st_working").to_string(), self.ui.working)
+                        } else {
+                            (t("attempts.st_idle").to_string(), muted)
+                        };
+                        painter.text(
+                            rect.right_top() + vec2(-10.0, 8.0),
+                            Align2::RIGHT_TOP,
+                            state,
+                            FontId::proportional(10.5),
+                            color,
+                        );
+                        let totals = if let Some(e) = &v.error {
+                            truncate(e, 40)
+                        } else {
+                            if v.totals.files == 1 {
+                                t("attempts.totals_one").to_string()
+                            } else {
+                                tf("attempts.totals", &[("files", &v.totals.files.to_string())])
+                            }
+                        };
+                        let g = painter.text(
+                            rect.left_top() + vec2(10.0, 27.0),
+                            Align2::LEFT_TOP,
+                            format!("+{} −{}", v.totals.added, v.totals.removed),
+                            FontId::monospace(11.5),
+                            dim(if v.totals.added >= v.totals.removed { green } else { red }),
+                        );
+                        let mut extra = totals;
+                        if v.commits > 0 {
+                            let commits = if v.commits == 1 {
+                                t("attempts.commits_one").to_string()
+                            } else {
+                                tf("attempts.commits", &[("n", &v.commits.to_string())])
+                            };
+                            extra.push_str(&format!(" · {commits}"));
+                        }
+                        if v.dirty {
+                            extra.push_str(&format!(" · {}", t("attempts.uncommitted")));
+                        }
+                        painter.text(
+                            g.right_top() + vec2(10.0, 1.0),
+                            Align2::LEFT_TOP,
+                            extra,
+                            FontId::proportional(10.5),
+                            dim(muted),
+                        );
+                        if resp.clicked() && !sel {
+                            c.tab = k;
+                            c.scroll_to_top = true;
+                        }
+                        resp.on_hover_text(format!("{}\n{}", a.branch, short_path(&a.path)));
+                    }
+                });
+            });
+
+        let a = &set.attempts[c.tab];
+        egui::Panel::bottom("attempts-foot")
+            .exact_size(44.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let into = base_branch.clone().unwrap_or_else(|| "HEAD".into());
+                    ui.label(
+                        RichText::new(tf("attempts.foot", &[("branch", &a.branch), ("into", &into)])).size(11.0).color(muted),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !a.removed {
+                            let has = c.views[c.tab].totals.files > 0 || c.views[c.tab].commits > 0;
+                            let kept = set.kept.is_some();
+                            if !kept {
+                                let btn = egui::Button::new(
+                                    RichText::new(tf("attempts.keep", &[("n", &a.n.to_string())])).size(12.5).color(if has {
+                                        bg
+                                    } else {
+                                        muted
+                                    }),
+                                )
+                                .fill(if has { accent } else { surface });
+                                if ui.add_enabled(has, btn).on_hover_text(tf("attempts.keep_hint", &[("into", &into)])).clicked()
+                                {
+                                    keep = true;
+                                }
+                            }
+                            if ui.button(RichText::new(t("attempts.discard")).size(12.0)).clicked() {
+                                discard = true;
+                            }
+                            if let Some(id) = a.pane.filter(|id| self.panes.contains_key(id))
+                                && ui.button(RichText::new(t("attempts.goto")).size(12.0)).clicked()
+                            {
+                                goto = Some(id);
+                            }
+                            if !a.done
+                                && a.sent
+                                && ui
+                                    .button(RichText::new(t("attempts.mark_done")).size(12.0))
+                                    .on_hover_text(t("attempts.mark_done_hint"))
+                                    .clicked()
+                            {
+                                mark_done = Some(c.tab);
+                            }
+                        }
+                    });
+                });
+            });
+
+        // Lista de archivos del intento elegido.
+        let tab = c.tab;
+        egui::Panel::left("attempts-files")
+            .resizable(true)
+            .default_size(260.0)
+            .size_range(160.0..=480.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(8, 4)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt(("attempts-files", tab)).auto_shrink([false, false]).show(ui, |ui| {
+                    let v = &mut c.views[tab];
+                    for i in 0..v.files.len() {
+                        let resp = self.diff_file_row(ui, &v.files[i], i == v.selected, false, 0);
+                        if resp.clicked() && i != v.selected {
+                            v.selected = i;
+                            c.scroll_to_top = true;
+                        }
+                    }
+                });
+            });
+
+        // El diff del archivo elegido (solo lectura; doble clic lo abre en el editor).
+        let m = self.diff_metrics(ui);
+        let path = a.path.clone();
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg)).show(ui, |ui| {
+            let v = &c.views[tab];
+            let Some(f) = v.files.get(v.selected) else {
+                let msg = v.error.clone().unwrap_or_else(|| t("attempts.no_changes").to_string());
+                ui.centered_and_justified(|ui| ui.label(RichText::new(msg).color(muted)));
+                return;
+            };
+            let mut area = egui::ScrollArea::both().id_salt(("attempts-diff", tab, v.selected)).auto_shrink([false, false]);
+            if std::mem::take(&mut c.scroll_to_top) {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if let FileStatus::Renamed(from) = &f.status {
+                    ui.label(RichText::new(tf("review.renamed", &[("from", from)])).size(11.0).color(muted));
+                }
+                if f.binary {
+                    ui.add_space(20.0);
+                    ui.label(RichText::new(t("review.binary")).color(muted));
+                    return;
+                }
+                let longest = f.lines.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+                let width = (m.gutter + m.cw * (longest as f32 + 4.0)).max(ui.available_width());
+                for l in &f.lines {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(width, m.row_h), Sense::click());
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    let hot = resp.hovered() && l.kind != LineKind::Hunk;
+                    self.diff_line(ui.painter(), rect, l, &m, hot, false);
+                    if resp.double_clicked() && l.kind != LineKind::Hunk && f.status != FileStatus::Deleted {
+                        open_line = Some((path.join(&f.path), l.new.or(l.old)));
+                    }
+                }
+                if f.truncated {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(t("review.truncated")).size(11.0).color(muted));
+                }
+                ui.add_space(24.0);
+            });
+        });
+
+        let set_id = c.set;
+        self.attempts.compare = Some(c);
+        if let Some((p, line)) = open_line {
+            platform::open_at(&p, line, None, self.cfg.terminal.editor.as_deref());
+        }
+        if let Some(k) = mark_done {
+            self.attempts.sets[si].attempts[k].done = true;
+        }
+        if reload {
+            self.reload_compare();
+        }
+        if keep {
+            self.ask_keep(set_id, tab);
+        }
+        if discard {
+            let keep = self.attempts.sets[si].kept.unwrap_or(tab);
+            self.ask_discard(set_id, keep);
+        }
+        if let Some(id) = goto {
+            self.attempts.compare = None;
+            self.focus_pane(id);
+        }
+        if close {
+            self.attempts.compare = None;
+            if let Some(id) = self.focused_id() {
+                self.focus_pane(id);
+            }
+        }
+    }
+
+    /// NICTALOPE_DEMO_ATTEMPTS="paso|paso|…": un paso cada NICTALOPE_DEMO_ATTEMPTS_STEP_MS (1500)
+    /// desde NICTALOPE_DEMO_ATTEMPTS_MS (3000). Pasos: `open:texto` (abre el cuadro con ese prompt),
+    /// `count:N`, `cmd:N:comando` (el comando del intento N), `go` (lanza), `keys:texto` (lo escribe
+    /// en todos los paneles de intentos; `\r` y `\e` como en NICTALOPE_KEYS), `done` (todos
+    /// terminados), `compare`, `tab:N`, `keep` (abre la confirmación del intento mostrado), `ok`
+    /// (confirma lo que esté abierto), `discard`, `force` (marca `--force` en los que lo piden),
+    /// `waitdone` (espera a que todos terminen), `shot:/ruta.bmp` (captura sin cerrar) y `quit`.
+    pub(super) fn dev_attempts(&mut self, elapsed: Duration) {
+        let Ok(spec) = std::env::var("NICTALOPE_DEMO_ATTEMPTS") else { return };
+        let ms = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let (start, step) = (ms("NICTALOPE_DEMO_ATTEMPTS_MS", 3000), ms("NICTALOPE_DEMO_ATTEMPTS_STEP_MS", 1500));
+        let steps: Vec<&str> = spec.split('|').collect();
+        let i = self.attempts.dev_step;
+        let at = Duration::from_millis(start + step * i as u64) + self.attempts.dev_offset;
+        if i >= steps.len() || elapsed < at {
+            if i < steps.len() {
+                self.ctx.request_repaint_after(Duration::from_millis(200));
+            }
+            return;
+        }
+        let s = steps[i];
+        // `waitdone`: no sigue hasta que todos los intentos terminen (y el resto se corre desde ahí).
+        if s == "waitdone" {
+            let all = self.attempts.sets.iter().all(|set| set.live().all(|a| a.done));
+            if !all {
+                self.ctx.request_repaint_after(Duration::from_millis(250));
+                return;
+            }
+            self.attempts.dev_offset += elapsed - at;
+        }
+        self.attempts.dev_step += 1;
+        eprintln!("demo attempts: {s}");
+        let current = self.attempts.compare.as_ref().map(|c| (c.set, c.tab));
+        match s {
+            "go" => {
+                if let Some(d) = self.attempts.dialog.take() {
+                    match self.launch_attempts(&d) {
+                        Ok(()) => {}
+                        Err(e) => eprintln!("demo attempts: {e}"),
+                    }
+                }
+            }
+            "done" => {
+                for a in self.attempts.sets.iter_mut().flat_map(|s| s.attempts.iter_mut()) {
+                    a.done = true;
+                }
+            }
+            "compare" => self.open_compare(None),
+            "quit" => self.ctx.send_viewport_cmd(ViewportCommand::Close),
+            "keep" => {
+                if let Some((set, tab)) = current {
+                    self.ask_keep(set, tab);
+                }
+            }
+            "discard" => {
+                if let Some((set, tab)) = current {
+                    let keep = self.set_index(set).and_then(|si| self.attempts.sets[si].kept).unwrap_or(tab);
+                    self.ask_discard(set, keep);
+                }
+            }
+            "force" => {
+                if let Some(Pending::Discard { items, .. }) = self.attempts.confirm.as_mut() {
+                    for x in items.iter_mut().filter(|x| x.dirty) {
+                        x.force = true;
+                    }
+                }
+            }
+            "ok" => {
+                if let Some(p) = self.attempts.confirm.take() {
+                    self.run_pending(p);
+                }
+            }
+            _ if s.starts_with("open:") => {
+                self.open_attempts();
+                if let Some(d) = self.attempts.dialog.as_mut() {
+                    d.text = s["open:".len()..].replace("\\n", "\n");
+                    let n = d.text.chars().count();
+                    let mut st = TextEditState::load(&self.ctx, Id::unique(TEXT_ID)).unwrap_or_default();
+                    st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(n))));
+                    st.store(&self.ctx, Id::unique(TEXT_ID));
+                }
+            }
+            _ if s.starts_with("count:") => {
+                if let (Some(d), Ok(n)) = (self.attempts.dialog.as_mut(), s["count:".len()..].parse::<usize>()) {
+                    d.count = n.clamp(attempts::MIN, attempts::MAX);
+                }
+            }
+            _ if s.starts_with("cmd:") => {
+                let mut it = s["cmd:".len()..].splitn(2, ':');
+                if let (Some(d), Some(Ok(n)), Some(cmd)) =
+                    (self.attempts.dialog.as_mut(), it.next().map(str::parse::<usize>), it.next())
+                    && let Some(row) = d.rows.get_mut(n.saturating_sub(1))
+                {
+                    row.command = cmd.to_string();
+                }
+            }
+            // `shot:/ruta.bmp`: captura sin cerrar la ventana.
+            _ if s.starts_with("shot:") => {
+                let path = PathBuf::from(&s["shot:".len()..]);
+                self.ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                    let _ = write_bmp(&path, &img);
+                })));
+            }
+            _ if s.starts_with("tab:") => {
+                if let (Some(c), Ok(n)) = (self.attempts.compare.as_mut(), s["tab:".len()..].parse::<usize>()) {
+                    c.tab = n.saturating_sub(1).min(c.views.len().saturating_sub(1));
+                    c.scroll_to_top = true;
+                }
+            }
+            _ if s.starts_with("keys:") => {
+                let bytes = s["keys:".len()..].replace("\\r", "\r").replace("\\e", "\x1b").into_bytes();
+                let ids: Vec<PaneId> = self.attempts.sets.iter().flat_map(|s| s.attempts.iter()).filter_map(|a| a.pane).collect();
+                for id in ids {
+                    if let Some(p) = self.panes.get_mut(&id) {
+                        p.write(bytes.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn load_view(set: &AttemptSet, a: &Attempt) -> View {
+    if a.removed {
+        return View { files: Vec::new(), totals: Totals::default(), dirty: false, commits: 0, error: None, selected: 0 };
+    }
+    let (files, error) = match review::load(&a.path, &set.base, &[]) {
+        Ok(f) => (f, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    View {
+        totals: attempts::totals(&files),
+        dirty: attempts::is_dirty(&a.path),
+        commits: attempts::commits_since(&a.path, &set.base),
+        files,
+        error,
+        selected: 0,
+    }
+}

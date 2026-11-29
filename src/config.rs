@@ -19,16 +19,21 @@ pub struct Config {
     pub pet: PetConfig,
     pub updates: UpdatesConfig,
     pub security: SecurityConfig,
+    pub integrations: IntegrationsConfig,
     pub colors: ColorConfig,
     pub window: WindowConfig,
     pub sidebar: SidebarConfig,
     pub terminal: TerminalConfig,
+    /// Grabación de paneles en asciicast (carpeta y si se graba lo tecleado).
+    pub recording: crate::record::RecordingConfig,
     /// acción -> combinación(es), separadas por coma. Ej: `split_right = "cmd+d"`.
     pub keys: HashMap<String, String>,
     /// Comandos que aparecen en "Nueva sesión" del sidebar.
     pub launchers: Vec<Launcher>,
     /// Perfiles de cuenta (Claude + GitHub + git). Ver profiles.rs.
     pub profiles: Vec<Profile>,
+    /// Panel de métricas: carpetas de Claude que se leen y precios. Ver metrics.rs.
+    pub metrics: crate::metrics::MetricsConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -70,11 +75,85 @@ pub struct UiConfig {
     pub corner_radius: u8,
     /// Tarjetas de sugerencias en el sidebar ("prueba esto").
     pub tips: bool,
+    /// Idioma de la interfaz: "auto" (el del sistema), "es", "en" o "pt".
+    pub language: String,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { animations: true, animation_time: 0.18, corner_radius: 6, tips: true }
+        Self { animations: true, animation_time: 0.18, corner_radius: 6, tips: true, language: "auto".into() }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct IntegrationsConfig {
+    pub cauce: CauceConfig,
+    pub claude: ClaudeIntegration,
+    pub agents: AgentsIntegration,
+    pub push: PushConfig,
+}
+
+/// El mismo puente de estado para los demás agentes abiertos desde nictalope (ver `agent_bridge.rs`).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct AgentsIntegration {
+    /// Codex: hooks por `-c` (no se toca `~/.codex`).
+    pub codex: bool,
+    /// agy: un `hooks.json` propio en una carpeta temporal sumada con `--add-dir` (no se toca `~/.gemini`).
+    pub agy: bool,
+    /// opencode: un plugin propio cargado por `OPENCODE_CONFIG_CONTENT`.
+    pub opencode: bool,
+}
+
+impl Default for AgentsIntegration {
+    fn default() -> Self {
+        Self { codex: true, agy: true, opencode: true }
+    }
+}
+
+/// Hooks y statusLine de Claude Code para el estado exacto, la bandeja de aprobaciones y las cuotas.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct ClaudeIntegration {
+    /// Pasarle a `claude` (abierto desde nictalope) sus hooks y statusLine con `--settings`.
+    pub hooks: bool,
+    /// Mostrar sus pedidos de permiso en el sidebar para aprobarlos desde ahí.
+    pub approvals: bool,
+    /// Listar las sesiones en segundo plano (`claude agents`).
+    pub background: bool,
+    /// Que Claude use nictalope como su IDE: diffs nativos para aceptar o rechazar y contexto.
+    pub ide: bool,
+}
+
+impl Default for ClaudeIntegration {
+    fn default() -> Self {
+        Self { hooks: true, approvals: true, background: true, ide: true }
+    }
+}
+
+/// Avisos al celular (opt-in, la única red además del aviso de versiones). Con ntfy:
+/// `url = "https://ntfy.sh/un-tema-dificil-de-adivinar"` y la app de ntfy en el teléfono.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct PushConfig {
+    pub enabled: bool,
+    pub url: String,
+}
+
+/// [cauce](https://github.com/ingeniomaps/cauce): planificación verificable para agentes.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct CauceConfig {
+    /// Leer las instancias de cauce de los repos abiertos (solo lectura, necesita Node.js).
+    pub enabled: bool,
+    /// Cada cuántos segundos se refresca.
+    pub interval_secs: u64,
+}
+
+impl Default for CauceConfig {
+    fn default() -> Self {
+        Self { enabled: true, interval_secs: 30 }
     }
 }
 
@@ -195,6 +274,11 @@ pub struct TerminalConfig {
     pub close_on_exit: bool,
     /// Al abrir nictalope, recrear las pestañas y retomar las conversaciones de los agentes.
     pub restore_sessions: bool,
+    /// Comando para abrir `archivo:línea` con ⌘ + clic, con `{file}`, `{line}` y `{col}`.
+    /// Vacío = VS Code, Cursor o Zed si están instalados; si no, la app del sistema.
+    pub editor: Option<String>,
+    /// Protocolo de teclado kitty para los programas que lo piden (⇧⏎, Esc y Ctrl+letra sin ambigüedad).
+    pub kitty_keyboard: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -212,12 +296,15 @@ impl Default for Config {
             pet: PetConfig::default(),
             updates: UpdatesConfig::default(),
             security: SecurityConfig::default(),
+            integrations: IntegrationsConfig::default(),
             colors: ColorConfig::default(),
             window: WindowConfig::default(),
             sidebar: SidebarConfig::default(),
             terminal: TerminalConfig::default(),
+            recording: crate::record::RecordingConfig::default(),
             keys: HashMap::new(),
             profiles: Vec::new(),
+            metrics: crate::metrics::MetricsConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -297,6 +384,8 @@ impl Default for TerminalConfig {
             idle_after_ms: 1500,
             close_on_exit: true,
             restore_sessions: true,
+            editor: None,
+            kitty_keyboard: true,
         }
     }
 }
@@ -314,6 +403,25 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("next_tab", "cmd+shift+],ctrl+tab"),
     ("prev_tab", "cmd+shift+[,ctrl+shift+tab"),
     ("next_theme", "cmd+alt+t"),
+    // Barra de búsqueda: Ctrl+Espacio (en macOS ⌃Espacio suele cambiar el teclado, por eso también ⌘P).
+    ("palette", "ctrl+space,cmd+p"),
+    // Buscar en el historial y selección rápida (copiar links, rutas y hashes con una etiqueta).
+    ("search", "cmd+f"),
+    ("quick_select", "cmd+e"),
+    // Revisar lo que cambió el agente del panel y comentarle por línea.
+    ("review", "cmd+shift+r"),
+    // Compositor de prompts: escribir con el ratón, @archivos, biblioteca e historial.
+    ("compose", "cmd+shift+e"),
+    // Lector en markdown de las respuestas del agente (con copiar en cada bloque de código).
+    ("reader", "cmd+shift+m"),
+    // Mandarle a Claude la selección del terminal o la línea abierta en la revisión.
+    ("send_to_claude", "cmd+alt+k"),
+    // Grabar el panel en asciicast (.cast) y detener la grabación.
+    ("record", "cmd+shift+o"),
+    // Panel de métricas: tokens y costo de Claude Code por día, proyecto, modelo, agente y perfil.
+    ("metrics", "cmd+shift+u"),
+    // Mismo prompt a varios agentes, cada uno en su worktree, para comparar y quedarse con uno.
+    ("attempts", "cmd+shift+n"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -392,7 +500,7 @@ pub fn watch(ctx: egui::Context) -> (Option<notify::RecommendedWatcher>, Receive
     let target = path.clone();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res
-            && ev.paths.iter().any(|p| p.file_name() == target.file_name())
+            && ev.paths.iter().any(|p| p.file_name() == target.file_name() || p.file_name().is_some_and(|n| n == "mcp.toml"))
         {
             let _ = tx.send(());
             ctx.request_repaint();
@@ -433,6 +541,7 @@ animations = true               # pulso de estado, transiciones, sidebar desliza
 animation_time = 0.18
 corner_radius = 6
 tips = true                     # tarjetas de sugerencias en el sidebar
+language = "auto"               # idioma: auto (el del sistema), es, en o pt
 
 [pet]
 enabled = true
@@ -463,6 +572,46 @@ check = true                    # avisa si hay versión nueva (GET a la API púb
 confirm_multiline_paste = true  # confirma antes de pegar varias líneas en el shell
 allow_clipboard_write = true    # programas pueden copiar al portapapeles (OSC 52); leerlo nunca
 
+# cauce (https://github.com/ingeniomaps/cauce): si un repo tiene una instancia, el sidebar muestra
+# qué tarea tiene cada agente y lo que espera decisión humana. Solo lectura; necesita Node.js.
+[integrations.cauce]
+enabled = true
+interval_secs = 30
+
+# Claude Code abierto desde nictalope recibe hooks y statusLine por sesión (tu settings.json no se toca):
+# estado exacto, bandeja de aprobaciones, tareas, subagentes y cuotas reales de 5 h y 7 días.
+[integrations.claude]
+hooks = true
+approvals = true
+background = true               # sesiones en segundo plano (claude agents)
+ide = true                      # nictalope como IDE de Claude: diff nativo de cada edición y contexto (⌘⌥K)
+
+# El mismo puente para Codex, agy y opencode abiertos desde nictalope (sin tocar su configuración):
+# trabajando / listo, archivos editados (choques y revisión) y último mensaje. Codex y opencode
+# también mandan sus pedidos de permiso a la bandeja (se responden con `approvals` de arriba).
+[integrations.agents]
+codex = true
+agy = true
+opencode = true
+
+# Avisos al celular cuando un agente termina o pide permiso y la ventana no está al frente (opt-in).
+# Con ntfy: instala la app, suscríbete a un tema difícil de adivinar y ponlo aquí.
+[integrations.push]
+enabled = false
+url = ""                        # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
+
+# Panel de métricas (⌘⇧U): lee los transcripts de Claude Code de ~/.claude y de la carpeta de cada perfil.
+# [metrics]
+# home = true                   # leer ~/.claude además de los perfiles
+# dirs = ["~/otra-cuenta-claude"] # otras carpetas de Claude (CLAUDE_CONFIG_DIR)
+# Precios propios en USD por millón de tokens (prefijo del modelo); la caché sale de input si no la pones.
+# [metrics.prices."claude-opus-5-5"]
+# input = 4.0
+# output = 20.0
+# cache_write = 5.0             # escritura de 5 min (1,25× input)
+# cache_write_1h = 8.0          # escritura de 1 h (2× input)
+# cache_read = 0.2
+
 [window]
 padding = 8.0
 width = 1280.0
@@ -479,6 +628,14 @@ option_as_alt = false           # true = ⌥+letra manda Meta (rompe @ # | en te
 idle_after_ms = 1500            # sin salida durante esto => la sesión pasa a "Waiting"
 close_on_exit = true
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
+kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
+# editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
+
+# Grabar un panel (⌘⇧O): asciicast v2, se reproduce con `asciinema play archivo.cast`.
+[recording]
+# dir = "~/Movies/nictalope"    # vacío = ~/Movies/nictalope (macOS), ~/Videos/nictalope (Linux/Windows)
+input = false                   # true = graba también lo que tecleas (cuidado: contraseñas y tokens)
+# share_dir = "~/Pictures/nictalope"   # tarjetas PNG de «Compartir esta sesión»
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
@@ -510,6 +667,20 @@ restore_sessions = true         # al reabrir, recrea pestañas y retoma las conv
 # next_tab = "cmd+shift+],ctrl+tab"
 # prev_tab = "cmd+shift+[,ctrl+shift+tab"
 # next_theme = "cmd+alt+t"
+# palette = "ctrl+space,cmd+p"
+# search = "cmd+f"               # buscar en el historial (Enter: anterior, ⇧Enter: siguiente)
+# quick_select = "cmd+e"         # etiquetas sobre links, rutas y hashes: la letra copia, en mayúscula pega
+# review = "cmd+shift+r"         # revisar los cambios del agente y comentarle por línea
+# compose = "cmd+shift+e"        # compositor de prompts: @archivos, biblioteca (prompts/*.md) e historial
+# reader = "cmd+shift+m"         # leer las respuestas del agente en markdown
+# broadcast = "cmd+alt+enter"    # sin atajo de fábrica: enviar lo mismo a los paneles elegidos (⌘ + clic en el sidebar)
+# project_layout = "cmd+alt+l"   # sin atajo de fábrica: abrir el layout del proyecto (.nictalope.toml)
+# send_to_claude = "cmd+alt+k"   # mandarle a Claude la selección o la línea de la revisión
+# record = "cmd+shift+o"         # grabar el panel en asciicast / detener la grabación
+# share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
+# metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
+# attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
+# compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
@@ -570,5 +741,6 @@ mod tests {
         assert_eq!(cfg.font.size, d.font.size);
         assert_eq!(cfg.terminal.option_as_alt, d.terminal.option_as_alt);
         assert_eq!(cfg.launchers.len(), d.launchers.len());
+        assert_eq!(cfg.recording.input, d.recording.input);
     }
 }

@@ -61,9 +61,9 @@ pub fn env(p: &Profile) -> HashMap<String, String> {
         env.insert("GIT_AUTHOR_EMAIL".into(), email.clone());
         env.insert("GIT_COMMITTER_EMAIL".into(), email.clone());
     }
-    for (k, v) in &p.env {
-        env.insert(k.clone(), v.clone());
-    }
+    // Los valores `secret:nombre` salen de la bóveda (llavero del sistema).
+    let (resolved, _missing) = crate::secrets::resolve_env(&p.env);
+    env.extend(resolved);
     env
 }
 

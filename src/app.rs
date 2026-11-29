@@ -8,15 +8,19 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
+use alacritty_terminal::term::TermMode;
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent, Key,
-    Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent,
+    Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
 };
 
 use crate::config::{self, Config, DEFAULT_KEYS, hex};
+use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
+use crate::i18n::{self, Lang, t, tf};
 use crate::keys::{Action, Combo, key_to_bytes, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
-use crate::pane::{Pane, Status, Theme};
+use crate::palette::{Choice, Item, Palette};
+use crate::pane::{Mark, Pane, Status, Theme, View};
 use crate::pet::{self, Mood, Pet};
 use crate::platform::{self, IS_MAC};
 use crate::profiles;
@@ -25,6 +29,18 @@ use crate::state::{self, SavedNode, State};
 use crate::themes;
 use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
+
+mod attempts_view;
+mod composer_view;
+mod ide_view;
+mod metrics_view;
+mod orchestrate_view;
+mod plugins_view;
+mod project_view;
+mod reader_view;
+mod review_view;
+mod share_view;
+mod workflow_view;
 
 pub struct Tab {
     pub root: Node,
@@ -121,6 +137,32 @@ pub struct App {
     filter: Filter,
     scroll_acc: HashMap<PaneId, f32>,
     last_click: Option<(Instant, egui::Pos2, u32)>,
+    /// Búsqueda en el historial (⌘F) y el panel donde se abrió.
+    term_search: Search,
+    /// Modo revisión: el diff del agente con comentarios por línea.
+    review: Option<crate::review::Review>,
+    /// Orquestar: envíos pendientes (pegado + Enter aparte), colas, paneles elegidos y layouts del proyecto.
+    orch: orchestrate_view::Orch,
+    /// Mismo prompt a varios agentes en worktrees: los grupos de intentos, su cuadro y la comparación.
+    attempts: attempts_view::Attempts,
+    /// Comentarios sin mandar de la última revisión cerrada (vuelven si se reabre el mismo panel).
+    review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
+    /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
+    composer: Option<crate::composer::Composer>,
+    /// Lector en markdown de las respuestas del agente.
+    reader: Option<crate::reader::Reader>,
+    /// Panel de métricas de uso (ocupa el área del terminal).
+    metrics: Option<crate::metrics::Panel>,
+    /// Flujos guardados: su lista para la barra y los diálogos de parámetros y de guardar.
+    workflows: crate::workflows::State,
+    drafts: HashMap<PaneId, String>,
+    prompt_history: crate::composer::History,
+    search_pane: Option<PaneId>,
+    /// Selección rápida con etiquetas (⌘E).
+    hints: Option<(PaneId, Hints)>,
+    patterns: Patterns,
+    /// Foco de la ventana en el cuadro anterior (para avisar a los programas que lo piden).
+    window_focus: bool,
     /// Tema elegido en el selector (se guarda en state.json).
     theme_override: Option<String>,
     /// Área de terminales del último frame (para abrir paneles con el tamaño correcto).
@@ -148,13 +190,79 @@ pub struct App {
     update: Option<Release>,
     /// Texto de varias líneas esperando confirmación antes de pegarse en un shell.
     pending_paste: Option<(PaneId, String)>,
+    palette: Palette,
+    /// Idioma elegido en la app (se guarda en state.json).
+    lang_override: Option<String>,
+    /// Servidores de mcp.toml.
+    mcp: Vec<crate::mcp::McpServer>,
+    secret_dialog: Option<SecretDialog>,
+    confirm: Option<Confirm>,
+    /// Canal local con los hooks de los agentes.
+    bridge: Option<crate::bridge::Bridge>,
+    bridge_rx: Option<Receiver<crate::bridge::BridgeEvent>>,
+    /// Pedidos de permiso esperando respuesta en el sidebar.
+    approvals: Vec<Approval>,
+    /// Cuotas ya avisadas (ventana, reinicio), para no repetir el aviso.
+    quota_warned: Vec<(&'static str, i64)>,
+    /// Sesiones en segundo plano de Claude (`claude agents --json`).
+    bg_sessions: Arc<std::sync::Mutex<Vec<BgSession>>>,
+    /// Plugins de ~/.config/nictalope/plugins (solo los aprobados aportan algo).
+    plugins: crate::plugins::Runtime,
+    /// nictalope como IDE de Claude Code: servidores por panel y diffs esperando decisión.
+    ide: crate::ide::Hub,
+    /// Tarjeta para compartir en pantalla, esperando su captura.
+    share: Option<crate::share::Job>,
+}
+
+struct Approval {
+    pane: PaneId,
+    tool: String,
+    summary: String,
+    suggestions: serde_json::Value,
+    reply: Sender<String>,
+    at: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub struct BgSession {
+    id: String,
+    name: String,
+    state: String,
+    cwd: String,
+}
+
+#[derive(Default)]
+struct SecretDialog {
+    name: String,
+    value: String,
+    note: String,
+    error: Option<String>,
+}
+
+/// Confirmación de una acción delicada.
+enum Confirm {
+    DeleteSecret(String),
+    AgySync,
+    /// Tomar, soltar o abrir el worktree de una tarea de cauce.
+    Cauce {
+        root: PathBuf,
+        op: crate::cauce::Op,
+        task: String,
+        runner: String,
+    },
 }
 
 #[derive(Default)]
 struct DevHooks {
     started: Option<Instant>,
     typed: bool,
+    keys_sent: bool,
+    enter_at: Option<Instant>,
     arranged: bool,
+    palette: bool,
+    action: bool,
+    injected: bool,
+    review_sent: bool,
     shot: Option<PathBuf>,
 }
 
@@ -170,7 +278,12 @@ impl App {
             Err(e) => (Config::default(), Some(e)),
         };
         let (watcher, cfg_rx) = config::watch(ctx.clone());
-        let (targets, mon_rx) = sessions::spawn(ctx.clone());
+        let cauce_watcher = cfg
+            .integrations
+            .cauce
+            .enabled
+            .then(|| crate::cauce::Watcher::spawn(Duration::from_secs(cfg.integrations.cauce.interval_secs.max(5))));
+        let (targets, mon_rx) = sessions::spawn(ctx.clone(), cauce_watcher);
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             theme: Theme::from_config(&cfg),
@@ -199,6 +312,21 @@ impl App {
             filter: Filter::All,
             scroll_acc: HashMap::new(),
             last_click: None,
+            term_search: Search::default(),
+            attempts: Default::default(),
+            review: None,
+            orch: Default::default(),
+            review_kept: None,
+            composer: None,
+            reader: None,
+            metrics: None,
+            workflows: Default::default(),
+            drafts: HashMap::new(),
+            prompt_history: crate::composer::History::load(),
+            search_pane: None,
+            hints: None,
+            patterns: Patterns::new(),
+            window_focus: true,
             theme_override,
             last_area: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0)),
             last_saved: None,
@@ -222,7 +350,32 @@ impl App {
             update_rx: None,
             update: None,
             pending_paste: None,
+            palette: Palette::default(),
+            lang_override: saved.as_ref().and_then(|s| s.language.clone()),
+            mcp: Vec::new(),
+            secret_dialog: None,
+            confirm: None,
+            bridge: None,
+            bridge_rx: None,
+            approvals: Vec::new(),
+            quota_warned: Vec::new(),
+            bg_sessions: Arc::default(),
+            plugins: crate::plugins::Runtime::new(ctx.clone()),
+            ide: crate::ide::Hub::new({
+                let ctx = ctx.clone();
+                Arc::new(move || ctx.request_repaint())
+            }),
+            share: None,
         };
+        if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
+            app.bridge = Some(b);
+            app.bridge_rx = Some(rx);
+        }
+        if app.cfg.integrations.claude.background {
+            spawn_bg_watcher(app.bg_sessions.clone(), ctx.clone());
+        }
+        app.load_mcp();
+        i18n::set(i18n::resolve(app.lang_override.as_deref().unwrap_or(&app.cfg.ui.language)));
         if app.cfg.updates.check && std::env::var_os("NICTALOPE_SCREENSHOT").is_none() {
             app.update_rx = Some(updates::spawn_check(ctx.clone()));
         }
@@ -284,7 +437,7 @@ impl App {
         }
         self.active = s.active.min(self.tabs.len().saturating_sub(1));
         if restored > 0 {
-            self.toast(format!("Retomadas {restored} conversaciones"));
+            self.toast(tf("toast.restored", &[("n", &restored.to_string())]));
         }
     }
 
@@ -323,6 +476,7 @@ impl App {
             tabs: self.tabs.iter().map(|t| self.save_node(&t.root, t.focused)).collect(),
             pets: self.pet_override.clone(),
             welcomed: self.welcomed,
+            language: self.lang_override.clone(),
         }
     }
 
@@ -381,18 +535,18 @@ impl App {
         let tokens: u64 = self.procs.values().filter_map(|p| p.claude.as_ref()).map(|c| c.total_tokens).sum();
         let mut parts = Vec::new();
         if w > 0 {
-            parts.push(format!("{w} trabajando"));
+            parts.push(tf("pet.working", &[("n", &w.to_string())]));
         }
         if d > 0 {
-            parts.push(format!("{d} listo{}", if d > 1 { "s" } else { "" }));
+            parts.push(tf("pet.done", &[("n", &d.to_string())]));
         }
         if q > 0 {
-            parts.push(format!("{q} esperándote"));
+            parts.push(tf("pet.waiting", &[("n", &q.to_string())]));
         }
         if tokens > 0 {
-            parts.push(format!("{} tokens", fmt_tokens(tokens)));
+            parts.push(tf("pet.tokens", &[("n", &fmt_tokens(tokens))]));
         }
-        if parts.is_empty() { "Todo tranquilo por aquí".into() } else { parts.join(" · ") }
+        if parts.is_empty() { t("pet.calm").into() } else { parts.join(" · ") }
     }
 
     /// Pinta las mascotas en `strip` y devuelve true si alguna fue tocada.
@@ -424,11 +578,17 @@ impl App {
                 if !self.pet_names().iter().any(|n| n == p) {
                     self.toggle_pet(p);
                 }
-                self.toast(format!("Llegó {p}"));
+                self.toast(tf("toast.pet_arrived", &[("p", p)]));
             }
             TipAction::Launch(cmd) => self.new_tab(Some(cmd)),
             TipAction::SplitRight => self.split(Dir::Row),
             TipAction::OpenConfig => self.run_action(Action::OpenConfig),
+            TipAction::Palette => self.palette.toggle(),
+            TipAction::Search => self.run_action(Action::Search),
+            TipAction::QuickSelect => self.run_action(Action::QuickSelect),
+            TipAction::Review => self.run_action(Action::Review),
+            TipAction::Compose => self.run_action(Action::Compose),
+            TipAction::Reader => self.run_action(Action::Reader),
             TipAction::None => {}
         }
     }
@@ -457,7 +617,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(format!("✦ {}", tip.title))
+                            RichText::new(format!("✦ {}", t(tip.title)))
                                 .size(12.0)
                                 .strong()
                                 .color(self.ui.accent.gamma_multiply(fade)),
@@ -471,18 +631,18 @@ impl App {
                             }
                         });
                     });
-                    ui.label(RichText::new(tip.body).size(11.0).color(self.ui.text.gamma_multiply(0.85 * fade)));
+                    ui.label(RichText::new(t(tip.body)).size(11.0).color(self.ui.text.gamma_multiply(0.85 * fade)));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if !tip.button.is_empty()
+                        if let Some(label) = tip.button
                             && ui
-                                .add(egui::Button::new(RichText::new(tip.button).size(11.0)).fill(lift(self.ui.surface, 0.05)))
+                                .add(egui::Button::new(RichText::new(t(label)).size(11.0)).fill(lift(self.ui.surface, 0.05)))
                                 .clicked()
                         {
                             run = Some(tip.action);
                         }
                         if ui
-                            .add(egui::Button::new(RichText::new("Otra ›").size(11.0).color(self.ui.muted)).frame(false))
+                            .add(egui::Button::new(RichText::new(t("tip.next")).size(11.0).color(self.ui.muted)).frame(false))
                             .clicked()
                         {
                             next = true;
@@ -519,15 +679,11 @@ impl App {
         let resp = egui::Modal::new(Id::unique("paste-confirm")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
             ui.label(
-                RichText::new(format!("¿Pegar {} líneas en el shell?", lines.len())).size(15.0).strong().color(self.ui.text),
+                RichText::new(tf("paste.title", &[("n", &lines.len().to_string())])).size(15.0).strong().color(self.ui.text),
             );
-            ui.label(RichText::new("Cada línea se ejecuta apenas se pega.").size(11.5).color(self.ui.muted));
+            ui.label(RichText::new(t("paste.body")).size(11.5).color(self.ui.muted));
             if risky {
-                ui.label(
-                    RichText::new("Ojo: trae comandos delicados (sudo, rm -rf, curl | sh...). Revísalo antes.")
-                        .size(11.5)
-                        .color(danger),
-                );
+                ui.label(RichText::new(t("paste.risky")).size(11.5).color(danger));
             }
             ui.add_space(8.0);
             egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(
@@ -537,16 +693,21 @@ impl App {
                         ui.label(RichText::new(*l).monospace().size(11.5).color(self.theme.fg));
                     }
                     if lines.len() > 8 {
-                        ui.label(RichText::new(format!("… y {} más", lines.len() - 8)).size(11.0).color(self.ui.muted));
+                        ui.label(
+                            RichText::new(tf("paste.more", &[("n", &(lines.len() - 8).to_string())]))
+                                .size(11.0)
+                                .color(self.ui.muted),
+                        );
                     }
                 },
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Pegar").size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked() {
+                if ui.add(egui::Button::new(RichText::new(t("paste.ok")).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked()
+                {
                     choice = Some(true);
                 }
-                if ui.button(RichText::new("Cancelar").size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
                     choice = Some(false);
                 }
             });
@@ -573,26 +734,24 @@ impl App {
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(format!("⬆ nictalope {} disponible", r.version)).size(12.0).strong().color(self.ui.done),
-                    );
-                    ui.label(RichText::new(format!("Tienes la {}.", updates::CURRENT)).size(11.0).color(self.ui.muted));
+                    ui.label(RichText::new(tf("update.available", &[("v", &r.version)])).size(12.0).strong().color(self.ui.done));
+                    ui.label(RichText::new(tf("update.current", &[("v", updates::CURRENT)])).size(11.0).color(self.ui.muted));
                     if !r.notes.is_empty() {
                         ui.label(RichText::new(&r.notes).size(11.0).color(self.ui.text.gamma_multiply(0.85)));
                     }
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui
-                            .add(egui::Button::new(RichText::new("Cómo actualizar").size(11.0)).fill(lift(self.ui.surface, 0.05)))
+                            .add(egui::Button::new(RichText::new(t("update.how")).size(11.0)).fill(lift(self.ui.surface, 0.05)))
                             .clicked()
                         {
                             action = Some(0);
                         }
-                        if ui.add(egui::Button::new(RichText::new("Novedades").size(11.0)).frame(false)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(t("update.notes")).size(11.0)).frame(false)).clicked() {
                             action = Some(1);
                         }
                         if ui
-                            .add(egui::Button::new(RichText::new("Omitir").size(11.0).color(self.ui.muted)).frame(false))
+                            .add(egui::Button::new(RichText::new(t("update.skip")).size(11.0).color(self.ui.muted)).frame(false))
                             .clicked()
                         {
                             action = Some(2);
@@ -604,7 +763,7 @@ impl App {
             Some(0) => {
                 let cmd = platform::update_command(env!("CARGO_MANIFEST_DIR"));
                 self.ctx.copy_text(cmd);
-                self.toast("Comando copiado: pégalo en una pestaña para actualizar");
+                self.toast(t("update.copied"));
             }
             Some(1) => {
                 platform::open(&r.url);
@@ -614,6 +773,360 @@ impl App {
                 self.update = None;
             }
             _ => {}
+        }
+    }
+
+    /// Barra de búsqueda: arma los resultados y ejecuta lo que se elija.
+    fn show_palette(&mut self, ui: &mut egui::Ui) {
+        if !self.palette.visible(ui.ctx()) {
+            return;
+        }
+        let mut items = Vec::new();
+        let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
+        let actions: [(Action, &'static str); 21] = [
+            (Action::Search, "act.search"),
+            (Action::QuickSelect, "act.quick_select"),
+            (Action::Review, "act.review"),
+            (Action::Compose, "act.compose"),
+            (Action::Reader, "act.reader"),
+            (Action::SendToClaude, "act.send_to_claude"),
+            (Action::Record, rec_key),
+            (Action::Share, "act.share"),
+            (Action::Metrics, "act.metrics"),
+            (Action::NewTab, "act.new_tab"),
+            (Action::NewClaude, "act.new_claude"),
+            (Action::SplitRight, "act.split_right"),
+            (Action::SplitDown, "act.split_down"),
+            (Action::ClosePane, "act.close_pane"),
+            (Action::ToggleSidebar, "act.toggle_sidebar"),
+            (Action::NextTheme, "act.next_theme"),
+            (Action::FontBigger, "act.font_bigger"),
+            (Action::FontSmaller, "act.font_smaller"),
+            (Action::FontReset, "act.font_reset"),
+            (Action::Clear, "act.clear"),
+            (Action::OpenConfig, "act.open_config"),
+        ];
+        for (a, key) in actions {
+            items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        }
+        for (a, key) in [(Action::Broadcast, "act.broadcast"), (Action::ProjectLayout, "act.project_layout")] {
+            items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        }
+        for (a, key) in [(Action::Attempts, "act.attempts"), (Action::CompareAttempts, "act.compare_attempts")] {
+            items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        }
+        items.push(Item {
+            choice: Choice::Welcome,
+            title: t("act.show_welcome").into(),
+            detail: String::new(),
+            cat: "cat.action",
+        });
+        // Sesiones abiertas.
+        for tab in &self.tabs {
+            for id in leaves(&tab.root) {
+                let proc = self.procs.get(&id);
+                let where_ = proc.and_then(|x| x.cwd.as_ref()).map(|c| short_path(c)).unwrap_or_default();
+                let agent = proc.and_then(|x| x.agent).unwrap_or("");
+                items.push(Item {
+                    choice: Choice::Session(id),
+                    title: self.display_name(id),
+                    detail: format!("{agent} {where_}").trim().to_string(),
+                    cat: "cat.session",
+                });
+            }
+        }
+        // Lanzadores (con cada perfil, si hay).
+        for l in &self.cfg.launchers {
+            if self.cfg.profiles.is_empty() {
+                items.push(Item {
+                    choice: Choice::Launch { command: l.command.clone(), profile: None },
+                    title: l.name.clone(),
+                    detail: l.command.clone(),
+                    cat: "cat.launch",
+                });
+            }
+            for p in &self.cfg.profiles {
+                items.push(Item {
+                    choice: Choice::Launch { command: l.command.clone(), profile: Some(p.name.clone()) },
+                    title: format!("{} · {}", l.name, p.name),
+                    detail: l.command.clone(),
+                    cat: "cat.launch",
+                });
+            }
+        }
+        self.workflow_items(&mut items);
+        if self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).is_some() {
+            for (cmd, key) in [("/onboard", "cauce.onboard"), ("/flow", "cauce.flow"), ("/autobuild", "cauce.autobuild")] {
+                items.push(Item { choice: Choice::Cauce(cmd), title: cmd.into(), detail: t(key).into(), cat: "cat.cauce" });
+            }
+        }
+        // MCP y secretos.
+        items.push(Item { choice: Choice::OpenMcp, title: t("act.open_mcp").into(), detail: String::new(), cat: "cat.action" });
+        items.push(Item { choice: Choice::AgySync, title: t("act.agy_sync").into(), detail: String::new(), cat: "cat.action" });
+        items.push(Item {
+            choice: Choice::NewSecret,
+            title: t("act.new_secret").into(),
+            detail: String::new(),
+            cat: "cat.action",
+        });
+        for s in &self.mcp {
+            let agents = if s.agents.is_empty() { "claude, codex, agy".to_string() } else { s.agents.join(", ") };
+            items.push(Item { choice: Choice::OpenMcp, title: s.name.clone(), detail: agents, cat: "cat.mcp" });
+        }
+        items.extend(self.plugin_items());
+        for s in crate::secrets::list() {
+            items.push(Item {
+                choice: Choice::Secret(s.name.clone()),
+                title: s.name.clone(),
+                detail: if s.note.is_empty() { tf("secret.use", &[("name", &s.name)]) } else { s.note.clone() },
+                cat: "cat.secret",
+            });
+        }
+        let current_theme = self.theme_override.clone().or_else(|| self.cfg.theme.clone()).unwrap_or_else(|| "nictalope".into());
+        for th in themes::PRESETS {
+            let detail = if *th == current_theme { "✓".to_string() } else { String::new() };
+            items.push(Item { choice: Choice::Theme(th.to_string()), title: th.to_string(), detail, cat: "cat.theme" });
+        }
+        let pets = self.pet_names();
+        for p in pet::BUILTIN.iter().map(|s| s.to_string()).chain(self.cfg.pet.custom.iter().map(|c| c.name.clone())) {
+            let detail = if pets.contains(&p) { "✓".to_string() } else { String::new() };
+            items.push(Item { choice: Choice::Pet(p.clone()), title: p, detail, cat: "cat.pet" });
+        }
+        items.push(Item { choice: Choice::PetOff, title: t("act.pet_off").into(), detail: String::new(), cat: "cat.pet" });
+        for l in Lang::ALL {
+            let detail = if i18n::current() == l { "✓".to_string() } else { String::new() };
+            items.push(Item { choice: Choice::Lang(l), title: l.native_name().into(), detail, cat: "cat.lang" });
+        }
+        // Archivos de la carpeta del panel (solo cuando se escribe algo).
+        let (mode, needle) = self.palette.mode();
+        if (mode == Some('/') || (mode.is_none() && needle.len() >= 2))
+            && let Some(cwd) = self.focused_cwd()
+        {
+            for f in self.palette.files(&cwd) {
+                let rel = f.strip_prefix(&cwd).unwrap_or(&f).to_string_lossy().into_owned();
+                items.push(Item { choice: Choice::File(f), title: rel, detail: short_path(&cwd), cat: "cat.file" });
+            }
+        }
+
+        let colors = crate::palette::Colors {
+            bg: self.ui.bg,
+            surface: self.ui.surface,
+            text: self.ui.text,
+            muted: self.ui.muted,
+            accent: self.ui.accent,
+        };
+        let Some((choice, alt)) = self.palette.show(ui.ctx(), items, &colors) else { return };
+        match choice {
+            Choice::Action(a) => self.run_action(a),
+            Choice::Welcome => self.welcomed = false,
+            Choice::Session(id) => self.focus_pane(id),
+            Choice::Launch { command, profile } => self.new_tab_with(Some(&command), profile),
+            Choice::Theme(name) => self.set_theme(&name),
+            Choice::Pet(name) => self.toggle_pet(&name),
+            Choice::PetOff => {
+                self.pet_override = Some(Vec::new());
+                self.rebuild_pets();
+                self.save_state(true);
+            }
+            Choice::Lang(l) => self.set_language(l),
+            Choice::NewSecret => self.secret_dialog = Some(SecretDialog::default()),
+            Choice::Secret(name) => {
+                if alt {
+                    self.confirm = Some(Confirm::DeleteSecret(name));
+                } else {
+                    self.ctx.copy_text(format!("secret:{name}"));
+                    self.toast(tf("secret.copied", &[("name", &name)]));
+                }
+            }
+            Choice::OpenMcp => {
+                let _ = crate::mcp::load();
+                platform::open_text(&crate::mcp::path());
+            }
+            Choice::AgySync => self.confirm = Some(Confirm::AgySync),
+            Choice::Plugin(pick) => self.plugin_pick(pick),
+            // ⌘⏎ abre el archivo del flujo para editarlo.
+            Choice::Workflow(w) if alt => platform::open_text(&w.path),
+            Choice::Workflow(w) => self.start_workflow(*w),
+            Choice::SaveWorkflow => self.open_save_workflow(),
+            Choice::OpenWorkflows => self.open_workflows_dir(),
+            Choice::Cauce(cmd) => {
+                let repo =
+                    self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).map(|c| c.repo.clone());
+                self.new_tab_in(repo, Some(&format!("claude \"{cmd}\"")), None);
+            }
+            Choice::File(path) => {
+                if alt {
+                    platform::open(&path.to_string_lossy());
+                } else if let Some(id) = self.focused_id() {
+                    // Claude menciona archivos con @ruta; en un shell va la ruta entre comillas.
+                    let cwd = self.focused_cwd();
+                    let rel =
+                        cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).map(|p| p.to_path_buf()).unwrap_or(path.clone());
+                    let is_claude = self.procs.get(&id).and_then(|p| p.agent) == Some("claude");
+                    let text = if is_claude {
+                        format!("@{} ", rel.to_string_lossy())
+                    } else {
+                        format!("'{}' ", rel.to_string_lossy().replace('\'', "'\\''"))
+                    };
+                    if let Some(p) = self.panes.get_mut(&id) {
+                        p.write(text.into_bytes());
+                    }
+                    self.ctx.memory_mut(|m| m.request_focus(Id::unique(TERM_ID)));
+                }
+            }
+        }
+    }
+
+    fn modal_frame(&self, danger: bool) -> egui::Frame {
+        let stroke = if danger { Color32::from_rgb(255, 110, 110) } else { self.ui.accent.gamma_multiply(0.5) };
+        egui::Frame::new()
+            .fill(self.ui.bg)
+            .stroke(Stroke::new(1.0, stroke))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(18))
+    }
+
+    /// Diálogo para guardar un secreto en el llavero del sistema. El valor nunca se muestra.
+    fn secret_modal(&mut self, ui: &mut egui::Ui) {
+        let Some(mut d) = self.secret_dialog.take() else { return };
+        let mut done = None;
+        let frame = self.modal_frame(false);
+        let resp = egui::Modal::new(Id::unique("secret-dialog")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new(format!("🔒 {}", t("secret.title"))).size(15.0).strong().color(self.ui.text));
+            ui.label(RichText::new(t("secret.body")).size(11.5).color(self.ui.muted));
+            ui.add_space(8.0);
+            ui.label(RichText::new(t("secret.name")).size(11.0).color(self.ui.muted));
+            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("bitbucket").desired_width(f32::INFINITY));
+            ui.label(RichText::new(t("secret.value")).size(11.0).color(self.ui.muted));
+            let v = ui.add(egui::TextEdit::singleline(&mut d.value).password(true).desired_width(f32::INFINITY));
+            ui.label(RichText::new(t("secret.note")).size(11.0).color(self.ui.muted));
+            ui.add(egui::TextEdit::singleline(&mut d.note).desired_width(f32::INFINITY));
+            ui.add_space(6.0);
+            ui.label(RichText::new(t("secret.warn")).size(10.5).color(self.ui.working));
+            if let Some(e) = &d.error {
+                ui.label(RichText::new(e).size(11.0).color(Color32::from_rgb(255, 120, 120)));
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let enter = v.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if enter
+                    || ui
+                        .add(egui::Button::new(RichText::new(t("secret.save")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
+                        .clicked()
+                {
+                    done = Some(true);
+                }
+                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+        if resp.should_close() && done.is_none() {
+            done = Some(false);
+        }
+        match done {
+            Some(true) => {
+                let name = d.name.trim().to_lowercase();
+                match crate::secrets::save(&name, &d.value, d.note.trim()) {
+                    Ok(()) => {
+                        // El valor se limpia de la memoria de la UI apenas se guarda.
+                        d.value.clear();
+                        self.toast(tf("secret.saved", &[("name", &name)]));
+                    }
+                    Err(e) => {
+                        d.error = Some(tf("secret.error", &[("e", &e)]));
+                        self.secret_dialog = Some(d);
+                    }
+                }
+            }
+            Some(false) => {}
+            None => self.secret_dialog = Some(d),
+        }
+    }
+
+    /// Confirmaciones: borrar un secreto o escribir en la config global de agy.
+    fn confirm_modal(&mut self, ui: &mut egui::Ui) {
+        let Some(c) = self.confirm.take() else { return };
+        let agy_cmds = matches!(c, Confirm::AgySync).then(|| crate::mcp::agy_sync_commands(&self.mcp, None));
+        let (title, body, ok, danger) = match &c {
+            Confirm::DeleteSecret(name) => {
+                (tf("secret.delete_title", &[("name", name)]), t("secret.delete_body").to_string(), t("common.delete"), true)
+            }
+            Confirm::AgySync => {
+                let cmds = agy_cmds.as_deref().unwrap_or_default();
+                if cmds.is_empty() {
+                    self.toast(t("agy.none"));
+                    return;
+                }
+                let names = cmds.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+                (tf("agy.title", &[("n", &cmds.len().to_string())]), tf("agy.body", &[("names", &names)]), t("agy.ok"), false)
+            }
+            Confirm::Cauce { op, task, runner, .. } => {
+                let args = [("task", task.as_str()), ("runner", runner.as_str())];
+                match op {
+                    crate::cauce::Op::Claim => {
+                        (tf("cauce.claim_title", &args), tf("cauce.claim_body", &args), t("cauce.claim"), false)
+                    }
+                    crate::cauce::Op::Release => {
+                        (tf("cauce.release_title", &args), tf("cauce.release_body", &args), t("cauce.release"), true)
+                    }
+                    crate::cauce::Op::Worktree => {
+                        (tf("cauce.worktree_title", &args), tf("cauce.worktree_body", &args), t("cauce.worktree"), false)
+                    }
+                }
+            }
+        };
+        let mut choice = None;
+        let frame = self.modal_frame(danger);
+        let resp = egui::Modal::new(Id::unique("confirm-dialog")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new(&title).size(15.0).strong().color(self.ui.text));
+            ui.label(RichText::new(&body).size(11.5).color(self.ui.muted));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(ok).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked() {
+                    choice = Some(true);
+                }
+                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if resp.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        match choice {
+            Some(true) => match c {
+                Confirm::DeleteSecret(name) => {
+                    let _ = crate::secrets::delete(&name);
+                }
+                Confirm::Cauce { root, op, task, runner } => match crate::cauce::act(&root, op, &task, &runner) {
+                    Ok(path) if op == crate::cauce::Op::Worktree => {
+                        self.new_tab_in(Some(PathBuf::from(path)), None, None);
+                        self.toast(tf("cauce.worktree_done", &[("task", &task)]));
+                    }
+                    Ok(_) => self.toast(tf("cauce.done", &[("task", &task)])),
+                    Err(e) => self.toast(tf("cauce.failed", &[("e", &e)])),
+                },
+                Confirm::AgySync => {
+                    let cmds = agy_cmds.unwrap_or_default();
+                    let mut failed = Vec::new();
+                    for (name, args) in &cmds {
+                        let ok = std::process::Command::new("agy").args(args).status().map(|s| s.success()).unwrap_or(false);
+                        if !ok {
+                            failed.push(name.clone());
+                        }
+                    }
+                    if failed.is_empty() {
+                        self.toast(tf("agy.done", &[("n", &cmds.len().to_string())]));
+                    } else {
+                        self.toast(tf("agy.failed", &[("names", &failed.join(", "))]));
+                    }
+                }
+            },
+            Some(false) => {}
+            None => self.confirm = Some(c),
         }
     }
 
@@ -637,6 +1150,7 @@ impl App {
         let mut done = false;
         let mut action = None;
         let mut hovered_theme = None;
+        let mut lang_pick = None;
         let frame = egui::Frame::new()
             .fill(self.ui.bg)
             .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(0.5)))
@@ -644,24 +1158,29 @@ impl App {
             .inner_margin(Margin::same(22));
         let resp = egui::Modal::new(Id::unique("welcome")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(440.0);
-            ui.label(RichText::new("Bienvenido a nictalope").size(20.0).strong().color(self.ui.accent));
-            ui.label(
-                RichText::new("La terminal que ve en la oscuridad, hecha para trabajar con agentes.")
-                    .size(12.5)
-                    .color(self.ui.muted),
-            );
+            ui.label(RichText::new(t("welcome.title")).size(20.0).strong().color(self.ui.accent));
+            ui.label(RichText::new(t("welcome.subtitle")).size(12.5).color(self.ui.muted));
             ui.add_space(12.0);
-            for (t, d) in [
-                ("Sesiones de agentes", "El sidebar muestra cada agente con su estado: trabajando, esperándote o listo."),
-                ("Nada se pierde", "Al cerrar, tus conversaciones de Claude se retoman solas al volver."),
-                ("Tokens a la vista", "Contexto y total de la sesión en la barra de abajo."),
+            for (title, body) in [
+                ("welcome.f1.title", "welcome.f1.body"),
+                ("welcome.f2.title", "welcome.f2.body"),
+                ("welcome.f3.title", "welcome.f3.body"),
             ] {
-                ui.label(RichText::new(format!("✦ {t}")).size(12.5).strong().color(self.ui.text));
-                ui.label(RichText::new(d).size(11.5).color(self.ui.muted));
+                ui.label(RichText::new(format!("✦ {}", t(title))).size(12.5).strong().color(self.ui.text));
+                ui.label(RichText::new(t(body)).size(11.5).color(self.ui.muted));
                 ui.add_space(4.0);
             }
             ui.add_space(8.0);
-            ui.label(RichText::new("Elige tu tema (pasa el mouse para verlo)").size(12.0).color(self.ui.text));
+            ui.label(RichText::new(t("welcome.lang")).size(12.0).color(self.ui.text));
+            ui.horizontal_wrapped(|ui| {
+                for l in Lang::ALL {
+                    if ui.selectable_label(i18n::current() == l, RichText::new(l.native_name()).size(11.0)).clicked() {
+                        lang_pick = Some(l);
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new(t("welcome.theme")).size(12.0).color(self.ui.text));
             ui.horizontal_wrapped(|ui| {
                 for t in themes::PRESETS {
                     let r = ui.selectable_label(self.cfg.theme.as_deref() == Some(*t), RichText::new(*t).size(11.0));
@@ -674,7 +1193,7 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            ui.label(RichText::new("Y tu compañero").size(12.0).color(self.ui.text));
+            ui.label(RichText::new(t("welcome.pet")).size(12.0).color(self.ui.text));
             ui.horizontal_wrapped(|ui| {
                 for p in pet::BUILTIN {
                     let on = self.pet_names().iter().any(|n| n == p);
@@ -686,18 +1205,21 @@ impl App {
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add(egui::Button::new(RichText::new("Abrir Claude Code").size(12.0)).fill(lift(self.ui.surface, 0.05)))
+                    .add(egui::Button::new(RichText::new(t("welcome.claude")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
                     .clicked()
                 {
                     action = Some(TipAction::Launch("claude"));
                     done = true;
                 }
-                if ui.button(RichText::new("Empezar").size(12.0)).clicked() {
+                if ui.button(RichText::new(t("welcome.start")).size(12.0)).clicked() {
                     done = true;
                 }
             });
         });
         self.preview_theme(hovered_theme);
+        if let Some(l) = lang_pick {
+            self.set_language(l);
+        }
         if let Some(TipAction::Pet(p)) = action {
             self.toggle_pet(p);
         } else if let Some(a) = action {
@@ -767,13 +1289,43 @@ impl App {
         };
         let id = self.next_id;
         self.next_id += 1;
-        match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), self.tx.clone(), self.ctx.clone()) {
-            Ok(p) => {
+        // Servidores MCP compartidos: se agregan al comando del agente, y sus secretos van al entorno del panel.
+        let inj = command.map(|c| crate::mcp::inject(c, &self.mcp, prof.as_ref().map(|p| p.name.as_str())));
+        if let Some(i) = inj.as_ref().filter(|i| !i.missing_secrets.is_empty()) {
+            self.toast(tf("secret.missing", &[("names", &i.missing_secrets.join(", "))]));
+        }
+        let command = inj.as_ref().map(|i| i.command.as_str()).or(command);
+        let mut extra_env = inj.as_ref().map(|i| i.env.clone()).unwrap_or_default();
+        // Canal de los hooks: cualquier agente del panel puede avisarle a nictalope.
+        if let Some(b) = &self.bridge {
+            extra_env.insert("NICTALOPE_HOOK_ADDR".into(), b.addr.clone());
+            extra_env.insert("NICTALOPE_HOOK_TOKEN".into(), b.token.clone());
+        }
+        // Claude abierto desde nictalope se conecta a nictalope como a su IDE (diffs nativos, contexto).
+        if self.cfg.integrations.claude.ide && command.is_some_and(|c| crate::mcp::agent_of(c) == Some("claude")) {
+            let env = self.ide_env(id, cwd.as_deref(), prof.as_ref());
+            extra_env.extend(env);
+        }
+        // Agente abierto desde nictalope: su puente de estado (hooks de Claude por --settings, de Codex
+        // por -c, de agy por --add-dir, plugin de opencode) sin tocar su configuración.
+        let with_hooks;
+        let command = match command.and_then(|c| crate::agent_bridge::launch(c, &self.cfg.integrations, cwd.as_deref())) {
+            Some(l) => {
+                extra_env.extend(l.env);
+                with_hooks = l.command;
+                Some(with_hooks.as_str())
+            }
+            None => command,
+        };
+        let mcp_servers = inj.as_ref().map(|i| i.servers.clone()).unwrap_or_default();
+        match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), extra_env, self.tx.clone(), self.ctx.clone()) {
+            Ok(mut p) => {
+                p.mcp_servers = mcp_servers;
                 self.panes.insert(id, p);
                 Some(id)
             }
             Err(e) => {
-                self.error = Some(format!("no se pudo abrir el shell: {e}"));
+                self.error = Some(tf("error.shell", &[("e", &e.to_string())]));
                 None
             }
         }
@@ -793,6 +1345,10 @@ impl App {
 
     fn new_tab_with(&mut self, command: Option<&str>, profile: Option<String>) {
         let cwd = self.focused_cwd();
+        self.new_tab_in(cwd, command, profile);
+    }
+
+    fn new_tab_in(&mut self, cwd: Option<PathBuf>, command: Option<&str>, profile: Option<String>) {
         let size = self.grid_size(self.last_area);
         if let Some(id) = self.spawn_pane(cwd, command, size, profile) {
             self.tabs.push(Tab { root: Node::Leaf(id), focused: id });
@@ -821,6 +1377,8 @@ impl App {
     fn close_pane(&mut self, id: PaneId) {
         self.panes.remove(&id);
         self.procs.remove(&id);
+        self.orch_forget(id);
+        self.attempts_forget(id);
         if let Some(ti) = self.tabs.iter().position(|t| leaves(&t.root).contains(&id)) {
             let root = std::mem::replace(&mut self.tabs[ti].root, Node::Leaf(0));
             match root.remove(id) {
@@ -915,7 +1473,7 @@ impl App {
                     self.active -= 1;
                 }
                 self.attach_to_active(moved.root, zone, moved.focused);
-                self.toast("Pestañas en vista dividida");
+                self.toast(t("toast.split_tabs"));
             }
             Arrange::Attach(DragItem::Pane(id), zone) => {
                 // Si es el único panel de la pestaña activa no hay con qué dividir.
@@ -925,7 +1483,7 @@ impl App {
                 }
                 if self.detach_pane(id) {
                     self.attach_to_active(Node::Leaf(id), zone, id);
-                    self.toast("Sesión en vista dividida");
+                    self.toast(t("toast.split_session"));
                 }
             }
             Arrange::Detach(id) => {
@@ -964,7 +1522,26 @@ impl App {
 
     // ---------------------------------------------------------------- config
 
+    fn set_language(&mut self, lang: Lang) {
+        i18n::set(lang);
+        self.lang_override = Some(lang.code().to_string());
+        self.toast(tf("toast.lang", &[("name", lang.native_name())]));
+        self.save_state(true);
+    }
+
+    fn load_mcp(&mut self) {
+        match crate::mcp::load() {
+            Ok(list) => self.mcp = list,
+            Err(e) => self.error = Some(e),
+        }
+        self.reload_plugins();
+    }
+
     fn reload_config(&mut self) {
+        self.load_mcp();
+        if let Some(m) = self.metrics.as_mut() {
+            m.invalidate();
+        }
         let cfg = match config::load(self.theme_override.as_deref()) {
             Ok(c) => c,
             Err(e) => {
@@ -980,6 +1557,9 @@ impl App {
         }
         if cfg.sidebar.visible != self.cfg.sidebar.visible {
             self.sidebar_visible = cfg.sidebar.visible;
+        }
+        if self.lang_override.is_none() {
+            i18n::set(i18n::resolve(&cfg.ui.language));
         }
         self.cfg = cfg;
         self.theme = Theme::from_config(&self.cfg);
@@ -1021,6 +1601,310 @@ impl App {
 
     // ---------------------------------------------------------------- eventos
 
+    fn drain_bridge(&mut self, window_focused: bool) {
+        let Some(rx) = &self.bridge_rx else { return };
+        let events: Vec<_> = rx.try_iter().collect();
+        for ev in events {
+            self.handle_bridge(ev, window_focused);
+        }
+        // Los pedidos que Claude ya dejó de esperar se quitan (Claude muestra su propio prompt).
+        self.approvals.retain(|a| a.at.elapsed() < crate::bridge::PERMISSION_WAIT && self.panes.contains_key(&a.pane));
+    }
+
+    fn handle_bridge(&mut self, ev: crate::bridge::BridgeEvent, window_focused: bool) {
+        self.plugins.on_event(&ev.event, &ev.payload);
+        let pay = &ev.payload;
+        let name = if self.panes.contains_key(&ev.pane) { self.display_name(ev.pane) } else { String::new() };
+        let Some(p) = self.panes.get_mut(&ev.pane) else {
+            if let Some(r) = ev.reply {
+                let _ = r.send(String::new());
+            }
+            return;
+        };
+        let stopped = ev.event == "Stop";
+        let h = p.hook.get_or_insert_with(Default::default);
+        if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
+            h.transcript = Some(PathBuf::from(tp));
+        }
+        match ev.event.as_str() {
+            "SessionStart" => {
+                if let Some(sid) = pay["session_id"].as_str() {
+                    p.session_id = Some(sid.to_string());
+                }
+                h.working = false;
+                // La base de la revisión: el commit que había cuando arrancó (no cambia al retomar).
+                if h.base.is_none()
+                    && let Some(root) = pay["cwd"].as_str().and_then(|c| crate::review::repo_root(std::path::Path::new(c)))
+                {
+                    let sha = crate::review::head(&root);
+                    h.base = Some((root, sha));
+                }
+            }
+            "UserPromptSubmit" => {
+                h.working = true;
+                h.needs_permission = false;
+            }
+            "Stop" => {
+                h.working = false;
+                h.needs_permission = false;
+                h.subagents.clear();
+                h.last_message = pay["last_assistant_message"].as_str().map(str::to_string);
+            }
+            "Notification" => match pay["notification_type"].as_str() {
+                Some("permission_prompt") => h.needs_permission = true,
+                Some("idle_prompt") | Some("agent_completed") => h.working = false,
+                _ => {}
+            },
+            "SubagentStart" => h.subagents.push(pay["agent_type"].as_str().unwrap_or("subagente").to_string()),
+            "SubagentStop" => {
+                let kind = pay["agent_type"].as_str().unwrap_or("");
+                if let Some(i) =
+                    h.subagents.iter().position(|a| a == kind).or(if h.subagents.is_empty() { None } else { Some(0) })
+                {
+                    h.subagents.remove(i);
+                }
+            }
+            "TaskCreated" => {
+                let id = pay["task_id"].as_str().unwrap_or("").to_string();
+                let subject = pay["task_subject"].as_str().unwrap_or("").to_string();
+                h.tasks.retain(|(t, _, _)| *t != id);
+                h.tasks.push((id, subject, false));
+            }
+            "TaskCompleted" => {
+                let id = pay["task_id"].as_str().unwrap_or("");
+                if let Some(t) = h.tasks.iter_mut().find(|(t, _, _)| t == id) {
+                    t.2 = true;
+                }
+            }
+            "PreCompact" => h.compacting = true,
+            "PostCompact" => h.compacting = false,
+            "PostToolUse" => {
+                let file =
+                    pay["tool_input"]["file_path"].as_str().or(pay["tool_input"]["notebook_path"].as_str()).map(str::to_string);
+                if let Some(f) = file {
+                    if !h.files.contains(&f) {
+                        h.files.push(f.clone());
+                        if h.files.len() > 300 {
+                            h.files.remove(0);
+                        }
+                    }
+                    // Choque: otro agente ya editó ese mismo archivo en esta ejecución.
+                    let me = ev.pane;
+                    let other = self
+                        .panes
+                        .iter()
+                        .find(|(id, o)| **id != me && o.hook.as_ref().is_some_and(|oh| oh.files.contains(&f)))
+                        .map(|(id, _)| *id);
+                    if let Some(o) = other {
+                        let other_name = self.display_name(o);
+                        let short =
+                            std::path::Path::new(&f).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(f.clone());
+                        self.toast(tf("clash.toast", &[("a", &name), ("b", &other_name), ("file", &short)]));
+                    }
+                }
+            }
+            "PermissionRequest" => {
+                h.needs_permission = true;
+                let tool = pay["tool_name"].as_str().unwrap_or("?").to_string();
+                let input = &pay["tool_input"];
+                let summary = input["command"]
+                    .as_str()
+                    .or(input["file_path"].as_str())
+                    .or(input["url"].as_str())
+                    .or(input["pattern"].as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| input.to_string());
+                // Rutas cortas: relativas a la carpeta del agente o con ~ (más fáciles de leer).
+                let cwd = pay["cwd"].as_str().map(str::to_string);
+                let summary = match &cwd {
+                    Some(c) if summary.starts_with(&format!("{c}/")) => summary[c.len() + 1..].to_string(),
+                    _ => short_path(std::path::Path::new(&summary)),
+                };
+                let approvals_on = self.cfg.integrations.claude.approvals;
+                match ev.reply {
+                    Some(reply) if approvals_on && !self.ide_takes_edit(ev.pane, &tool) => {
+                        if !window_focused {
+                            let msg = tf("approvals.notify", &[("agent", &name), ("tool", &tool)]);
+                            platform::notify("nictalope", &msg);
+                            if self.cfg.integrations.push.enabled {
+                                platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
+                            }
+                        }
+                        self.approvals.push(Approval {
+                            pane: ev.pane,
+                            tool,
+                            summary: summary.chars().take(300).collect(),
+                            suggestions: pay["permission_suggestions"].clone(),
+                            reply,
+                            at: Instant::now(),
+                        });
+                    }
+                    Some(reply) => {
+                        let _ = reply.send(String::new());
+                    }
+                    None => {}
+                }
+            }
+            "StatusLine" => {
+                let q = &mut h.quota;
+                q.model = pay["model"]["display_name"].as_str().map(str::to_string);
+                q.cost_usd = pay["cost"]["total_cost_usd"].as_f64();
+                q.context_pct = pay["context_window"]["used_percentage"].as_f64();
+                let window = |w: &str| -> Option<(f64, i64)> {
+                    let r = &pay["rate_limits"][w];
+                    Some((r["used_percentage"].as_f64()?, r["resets_at"].as_i64().unwrap_or(0)))
+                };
+                q.five_hour = window("five_hour");
+                q.seven_day = window("seven_day");
+                // Aviso una vez por ventana al pasar el 80 %.
+                for (key, label, value) in [("5h", "quota.window5", q.five_hour), ("7d", "quota.window7", q.seven_day)] {
+                    if let Some((pct, reset)) = value
+                        && pct >= 80.0
+                        && !self.quota_warned.contains(&(key, reset))
+                    {
+                        self.quota_warned.push((key, reset));
+                        let msg = tf("quota.warn", &[("p", &format!("{pct:.0}")), ("w", t(label)), ("t", &until(reset))]);
+                        self.toast(msg.clone());
+                        if !window_focused {
+                            platform::notify("nictalope", &msg);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        // Cola «cuando termines, haz X»: sale lo siguiente.
+        if stopped {
+            self.on_agent_stop(ev.pane);
+            self.attempts_on_stop(ev.pane);
+        }
+    }
+
+    fn answer_approval(&mut self, index: usize, decision: &str) {
+        if index >= self.approvals.len() {
+            return;
+        }
+        let a = self.approvals.remove(index);
+        let json = match decision {
+            "allow" => crate::bridge::allow(),
+            "session" => crate::bridge::allow_for_session(&a.suggestions),
+            _ => crate::bridge::deny(t("approvals.denied_msg")),
+        };
+        let _ = a.reply.send(json);
+        if let Some(h) = self.panes.get_mut(&a.pane).and_then(|p| p.hook.as_mut()) {
+            h.needs_permission = false;
+        }
+    }
+
+    /// Tarjeta «Te necesitan»: los pedidos de permiso de los agentes, para responder sin buscar la pestaña.
+    fn approvals_card(&mut self, ui: &mut egui::Ui) {
+        if self.approvals.is_empty() {
+            return;
+        }
+        let mut answer = None;
+        let mut jump = None;
+        egui::Frame::new()
+            .fill(self.ui.surface)
+            .stroke(Stroke::new(1.0, self.ui.working.gamma_multiply(0.7)))
+            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("⚠ {}", tf("approvals.title", &[("n", &self.approvals.len().to_string())])))
+                        .size(12.0)
+                        .strong()
+                        .color(self.ui.working),
+                );
+                for (i, a) in self.approvals.iter().enumerate() {
+                    ui.add_space(6.0);
+                    let who = self.panes.get(&a.pane).map(|_| self.display_name(a.pane)).unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::Label::new(RichText::new(truncate(&who, 34)).size(10.5).color(self.ui.muted))
+                                .sense(Sense::click()),
+                        )
+                        .clicked()
+                    {
+                        jump = Some(a.pane);
+                    }
+                    ui.label(
+                        RichText::new(format!("{} · {}", a.tool, truncate(&a.summary, 70)))
+                            .monospace()
+                            .size(11.0)
+                            .color(self.ui.text),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(t("approvals.allow")).size(11.0))
+                                    .fill(lift(self.ui.surface, 0.06)),
+                            )
+                            .clicked()
+                        {
+                            answer = Some((i, "allow"));
+                        }
+                        if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
+                            answer = Some((i, "session"));
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(t("approvals.deny")).size(11.0).color(Color32::from_rgb(255, 120, 120)),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            answer = Some((i, "deny"));
+                        }
+                    });
+                }
+            });
+        ui.add_space(8.0);
+        if let Some((i, d)) = answer {
+            self.answer_approval(i, d);
+        }
+        if let Some(id) = jump {
+            self.focus_pane(id);
+        }
+    }
+
+    /// Sesiones en segundo plano de Claude, con un clic para abrirlas en una pestaña.
+    fn background_section(&mut self, ui: &mut egui::Ui) {
+        let list = self.bg_sessions.lock().map(|l| l.clone()).unwrap_or_default();
+        if list.is_empty() {
+            return;
+        }
+        ui.label(RichText::new(t("bg.title")).size(11.0).color(self.ui.muted));
+        let mut open = None;
+        for s in &list {
+            ui.horizontal(|ui| {
+                let color = match s.state.as_str() {
+                    "working" => self.ui.working,
+                    "blocked" => Color32::from_rgb(255, 160, 90),
+                    "done" => self.ui.done,
+                    _ => self.ui.muted,
+                };
+                ui.label(RichText::new("●").size(10.0).color(color));
+                ui.label(
+                    RichText::new(truncate(if s.name.is_empty() { &s.id } else { &s.name }, 22)).size(11.5).color(self.ui.text),
+                )
+                .on_hover_text(format!("{} · {}", s.state, s.cwd));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new(t("bg.attach")).size(10.5)).frame(false)).clicked() {
+                        open = Some(s.clone());
+                    }
+                });
+            });
+        }
+        ui.add_space(8.0);
+        if let Some(s) = open {
+            let cwd = Some(PathBuf::from(&s.cwd)).filter(|p| p.is_dir());
+            self.new_tab_in(cwd, Some(&format!("claude attach {}", s.id)), None);
+        }
+    }
+
     fn drain_events(&mut self) {
         let mut exited = Vec::new();
         let mut notes: Vec<String> = Vec::new();
@@ -1036,9 +1920,9 @@ impl App {
                 TermEvent::ClipboardStore(_, s) => {
                     if self.cfg.security.allow_clipboard_write {
                         self.ctx.copy_text(s);
-                        notes.push("Un programa copió texto a tu portapapeles".to_string());
+                        notes.push(t("toast.clip_wrote").to_string());
                     } else {
-                        notes.push("Bloqueado: un programa intentó escribir en tu portapapeles".to_string());
+                        notes.push(t("toast.clip_blocked").to_string());
                     }
                 }
                 TermEvent::PtyWrite(s) => p.write_raw(s.into_bytes()),
@@ -1061,7 +1945,7 @@ impl App {
             self.toast(n);
         }
         if let Some(r) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.toast(format!("Nueva versión de nictalope: {}", r.version));
+            self.toast(tf("toast.update", &[("v", &r.version)]));
             self.update = Some(r);
         }
         if self.cfg.terminal.close_on_exit {
@@ -1082,10 +1966,17 @@ impl App {
         let mut any_working = false;
         for (id, p) in self.panes.iter_mut() {
             let agent = self.procs.get(id).and_then(|x| x.agent);
-            let active = p.last_activity.is_some_and(|t| t.elapsed() < idle);
+            // Con hooks, el estado es el que avisa el agente; si no, se deduce de la salida reciente.
+            let active = match &p.hook {
+                Some(h) => h.working && !h.needs_permission,
+                None => p.last_activity.is_some_and(|t| t.elapsed() < idle),
+            };
             let seen = window_focused && (Some(*id) == focused || visible.contains(id));
             let prev = p.status;
+            let asking = p.hook.as_ref().is_some_and(|h| h.needs_permission);
             p.status = match (agent, active) {
+                // Pidiendo permiso no terminó: espera tu respuesta.
+                _ if asking => Status::Waiting,
                 (_, true) => Status::Working,
                 (Some(_), false) if !seen && matches!(prev, Status::Working | Status::Done) => Status::Done,
                 (Some(_), false) => Status::Waiting,
@@ -1093,6 +1984,10 @@ impl App {
             };
             if prev == Status::Working && p.status == Status::Done && !window_focused {
                 notify_done(agent.unwrap_or("agente"), &p.title);
+                if self.cfg.integrations.push.enabled {
+                    let msg = tf("notify.done", &[("agent", agent.unwrap_or("agente"))]);
+                    platform::push(&self.cfg.integrations.push.url, "nictalope", &format!("{msg} · {}", clean_title(&p.title)));
+                }
             }
             any_working |= p.status == Status::Working;
         }
@@ -1141,6 +2036,71 @@ impl App {
                 let i = themes::PRESETS.iter().position(|t| *t == current).map(|i| (i + 1) % themes::PRESETS.len()).unwrap_or(0);
                 self.set_theme(themes::PRESETS[i]);
             }
+            Action::Palette => self.palette.toggle(),
+            Action::Search => {
+                self.hints = None;
+                self.search_pane = self.focused_id();
+                self.term_search.open();
+                if let Some(p) = self.search_pane.and_then(|id| self.panes.get(&id)) {
+                    // Si había texto seleccionado, se busca eso.
+                    if let Some(sel) = p.selection_text().filter(|s| !s.contains('\n') && s.len() < 200) {
+                        self.term_search.query = sel;
+                    }
+                    let term = p.term.lock();
+                    self.term_search.refresh(&term);
+                    drop(term);
+                    if let Some(m) = self.term_search.current.clone() {
+                        p.scroll_to(*m.start());
+                    }
+                }
+            }
+            Action::QuickSelect => {
+                self.term_search.close();
+                let Some(id) = self.focused_id() else { return };
+                let Some(p) = self.panes.get(&id) else { return };
+                let found = self.patterns.visible(&p.term.lock());
+                if found.is_empty() {
+                    self.hints = None;
+                    self.toast(t("hints.none"));
+                } else {
+                    self.hints = Some((id, Hints::new(found)));
+                    self.toast(t("hints.help"));
+                }
+            }
+            Action::Compose => self.toggle_composer(),
+            Action::SendToClaude => self.ide_send_selection(),
+            Action::Reader => {
+                if self.reader.is_some() {
+                    self.reader = None;
+                } else if let Some(id) = self.focused_id() {
+                    self.open_reader(id);
+                }
+            }
+            Action::Metrics => self.toggle_metrics(),
+            Action::Review => {
+                if self.review.is_some() {
+                    self.review = None;
+                } else if let Some(id) = self.focused_id() {
+                    self.open_review(id);
+                }
+            }
+            Action::Broadcast => self.open_broadcast(String::new()),
+            Action::Attempts => self.open_attempts(),
+            Action::CompareAttempts => self.open_compare(None),
+            Action::ProjectLayout => {
+                let cwd = self.focused_cwd();
+                self.open_project_layout(cwd);
+            }
+            Action::Record => {
+                if let Some(id) = self.focused_id() {
+                    self.toggle_recording(id);
+                }
+            }
+            Action::Share => {
+                if let Some(id) = self.focused_id() {
+                    self.share_session(id);
+                }
+            }
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -1153,7 +2113,7 @@ impl App {
         self.theme_preview = None;
         self.theme_override = Some(name.to_string());
         self.reload_config();
-        self.toast(format!("Tema: {name}"));
+        self.toast(tf("toast.theme", &[("name", name)]));
         self.save_state(true);
     }
 
@@ -1212,7 +2172,7 @@ impl App {
         ui.add_space(if IS_MAC { 30.0 } else { 6.0 });
         let mut launch: Option<(String, Option<String>)> = None;
         ui.horizontal(|ui| {
-            ui.menu_button(RichText::new("＋  Nueva sesión").color(self.ui.text), |ui| {
+            ui.menu_button(RichText::new(t("side.new")).color(self.ui.text), |ui| {
                 for l in &self.cfg.launchers {
                     if self.cfg.profiles.is_empty() {
                         if ui.button(&l.name).clicked() {
@@ -1232,11 +2192,30 @@ impl App {
                 }
             });
         });
+        // Si el panel enfocado está en un repo con cauce, sus recorridos se abren en la raíz del repo.
+        let cauce_here = self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.clone());
+        if let Some(c) = cauce_here {
+            let mut flow = None;
+            ui.horizontal(|ui| {
+                ui.menu_button(RichText::new("◆  cauce").size(12.0).color(self.ui.muted), |ui| {
+                    for (cmd, what) in [("/onboard", "cauce.onboard"), ("/flow", "cauce.flow"), ("/autobuild", "cauce.autobuild")]
+                    {
+                        if ui.button(format!("{cmd}  ·  {}", t(what))).clicked() {
+                            flow = Some(cmd);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if let Some(cmd) = flow {
+                self.new_tab_in(Some(c.repo.clone()), Some(&format!("claude \"{cmd}\"")), None);
+            }
+        }
         if let Some((cmd, profile)) = launch {
             self.new_tab_with(Some(&cmd), profile);
         }
         ui.add_space(6.0);
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar agentes").desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(t("side.search")).desired_width(f32::INFINITY));
         ui.add_space(6.0);
 
         // Entradas: todos los paneles de todas las pestañas.
@@ -1255,23 +2234,60 @@ impl App {
             for id in leaves(&tab.root) {
                 let Some(p) = self.panes.get(&id) else { continue };
                 let proc = self.procs.get(&id);
+                // Con cauce se agrupa por el repo de la instancia, no por la subcarpeta del panel.
                 let group = proc
-                    .and_then(|x| x.cwd.as_ref())
-                    .and_then(|c| c.file_name())
+                    .and_then(|x| x.cauce.as_ref())
+                    .and_then(|c| c.repo.file_name())
                     .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "~".into());
+                    .unwrap_or_else(|| {
+                        proc.and_then(|x| x.cwd.as_ref())
+                            .and_then(|c| c.file_name())
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "~".into())
+                    });
                 let agent = proc.and_then(|x| x.agent);
                 let sub = match (p.status, agent) {
-                    (Status::Working, _) => "Working".to_string(),
-                    (Status::Done, _) => "Done".to_string(),
-                    (Status::Waiting, _) => "Waiting".to_string(),
-                    (Status::Idle, _) => {
-                        proc.and_then(|x| x.foreground.clone()).filter(|f| !is_shell(f)).unwrap_or_else(|| "idle".into())
-                    }
+                    (Status::Working, _) => t("status.working").to_string(),
+                    (Status::Done, _) => t("status.done").to_string(),
+                    (Status::Waiting, _) => t("status.waiting").to_string(),
+                    (Status::Idle, _) => proc
+                        .and_then(|x| x.foreground.clone())
+                        .filter(|f| !is_shell(f))
+                        .unwrap_or_else(|| t("status.idle").into()),
                 };
-                let sub = match agent {
-                    Some(a) => format!("{a} · {sub}"),
+                // Con cauce, la tarea que tiene tomada el runner de este agente.
+                let task =
+                    agent.and_then(|a| proc.and_then(|x| x.cauce.as_ref()).and_then(|c| c.task_for(a)).map(str::to_string));
+                let sub = match &p.hook {
+                    Some(h) if h.needs_permission => t("status.permission").to_string(),
+                    Some(h) => {
+                        let mut s = sub;
+                        let done = h.tasks.iter().filter(|x| x.2).count();
+                        if !h.tasks.is_empty() {
+                            s = format!(
+                                "{s} · {}",
+                                tf("status.tasks", &[("done", &done.to_string()), ("all", &h.tasks.len().to_string())])
+                            );
+                        }
+                        if !h.subagents.is_empty() {
+                            s = format!("{s} · {}", tf("status.subagents", &[("n", &h.subagents.len().to_string())]));
+                        }
+                        if h.compacting {
+                            s = format!("{s} · {}", t("status.compacting"));
+                        }
+                        s
+                    }
                     None => sub,
+                };
+                let sub = match self.queued(id) {
+                    0 => sub,
+                    n => format!("{sub} · {}", tf("queue.count", &[("n", &n.to_string())])),
+                };
+                let sub = if self.ide_pending(id) { t("ide.pending_sub").to_string() } else { sub };
+                let sub = match (agent, &task) {
+                    (Some(a), Some(t)) => format!("{a} · {sub} · {t}"),
+                    (Some(a), None) => format!("{a} · {sub}"),
+                    (None, _) => sub,
                 };
                 let profile = p.profile.as_ref().map(|name| {
                     let color =
@@ -1294,9 +2310,9 @@ impl App {
         let waiting = entries.iter().filter(|e| matches!(e.status, Status::Waiting | Status::Done)).count();
         ui.horizontal(|ui| {
             for (f, label) in [
-                (Filter::All, format!("Todos {}", entries.len())),
-                (Filter::Waiting, format!("Waiting {waiting}")),
-                (Filter::Working, format!("Working {working}")),
+                (Filter::All, tf("filter.all", &[("n", &entries.len().to_string())])),
+                (Filter::Waiting, tf("filter.waiting", &[("n", &waiting.to_string())])),
+                (Filter::Working, tf("filter.working", &[("n", &working.to_string())])),
             ] {
                 if ui.selectable_label(self.filter == f, RichText::new(label).size(11.5)).clicked() {
                     self.filter = f;
@@ -1304,6 +2320,13 @@ impl App {
             }
         });
         ui.add_space(8.0);
+
+        self.approvals_card(ui);
+        self.ide_card(ui);
+        self.background_section(ui);
+        self.layout_card(ui);
+        self.attempts_card(ui);
+        self.picked_bar(ui);
 
         let q = self.search.to_lowercase();
         entries.retain(|e| {
@@ -1326,12 +2349,94 @@ impl App {
         let focused = self.focused_id();
         let mut clicked = None;
         let mut side_action: Option<Arrange> = None;
+        let mut review_pane = None;
+        let mut reader_pane = None;
+        let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
+        let mut orch_act = None;
+        let mut extra = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
             .show(ui, |ui| {
                 for (group, items) in &groups {
-                    ui.label(RichText::new(group).size(11.0).color(self.ui.muted));
+                    let cauce = items.iter().find_map(|e| self.procs.get(&e.id).and_then(|p| p.cauce.clone()));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(group).size(11.0).color(self.ui.muted));
+                        if let Some(c) = &cauce {
+                            let mut parts = Vec::new();
+                            if c.human_pending > 0 {
+                                parts.push(tf("cauce.decide", &[("n", &c.human_pending.to_string())]));
+                            }
+                            if c.inbox > 0 {
+                                parts.push(tf("cauce.inbox", &[("n", &c.inbox.to_string())]));
+                            }
+                            if c.recurring_due > 0 {
+                                parts.push(tf("cauce.due", &[("n", &c.recurring_due.to_string())]));
+                            }
+                            if !c.queued.is_empty() {
+                                parts.push(tf("cauce.queued", &[("n", &c.queued.len().to_string())]));
+                            }
+                            let color = if c.error.is_some() { self.ui.muted } else { self.ui.accent };
+                            // Clic: lo tomado y lo que está en cola, con acciones que se confirman antes.
+                            let agent = items
+                                .iter()
+                                .find(|e| Some(e.id) == focused)
+                                .or(items.first())
+                                .and_then(|e| self.procs.get(&e.id))
+                                .and_then(|p| p.agent);
+                            let runner = crate::cauce::runner_for(agent);
+                            let r = ui
+                                .menu_button(RichText::new("◆ cauce").size(10.5).color(color), |ui| {
+                                    ui.set_min_width(240.0);
+                                    if !c.claims.is_empty() {
+                                        ui.label(RichText::new(t("cauce.claims")).size(10.5).color(self.ui.muted));
+                                    }
+                                    for (who, task) in &c.claims {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(format!("{task} · {who}")).size(11.5));
+                                            if ui.small_button(t("cauce.worktree")).clicked() {
+                                                cauce_req =
+                                                    Some((c.root.clone(), crate::cauce::Op::Worktree, task.clone(), who.clone()));
+                                                ui.close();
+                                            }
+                                            if ui.small_button(t("cauce.release")).clicked() {
+                                                cauce_req =
+                                                    Some((c.root.clone(), crate::cauce::Op::Release, task.clone(), who.clone()));
+                                                ui.close();
+                                            }
+                                        });
+                                    }
+                                    ui.label(
+                                        RichText::new(tf("cauce.queue", &[("runner", &runner)])).size(10.5).color(self.ui.muted),
+                                    );
+                                    if c.queued.is_empty() {
+                                        ui.label(RichText::new(t("cauce.queue_empty")).size(11.0).color(self.ui.muted));
+                                    }
+                                    for task in c.queued.iter().take(12) {
+                                        if ui.button(RichText::new(format!("＋ {task}")).size(11.5)).clicked() {
+                                            cauce_req =
+                                                Some((c.root.clone(), crate::cauce::Op::Claim, task.clone(), runner.clone()));
+                                            ui.close();
+                                        }
+                                    }
+                                })
+                                .response;
+                            if !parts.is_empty() {
+                                ui.label(RichText::new(parts.join(" · ")).size(10.5).color(self.ui.working));
+                            }
+                            let claims = c.claims.iter().map(|(r, t)| format!("{r}: {t}")).collect::<Vec<_>>().join("\n");
+                            let detail = match &c.error {
+                                Some(e) => format!("{}\n{e}", tf("cauce.at", &[("p", &short_path(&c.root))])),
+                                None if claims.is_empty() => {
+                                    format!("{}\n{}", tf("cauce.at", &[("p", &short_path(&c.root))]), t("cauce.none"))
+                                }
+                                None => {
+                                    format!("{}\n{}\n{claims}", tf("cauce.at", &[("p", &short_path(&c.root))]), t("cauce.claims"))
+                                }
+                            };
+                            r.on_hover_text(detail);
+                        }
+                    });
                     ui.add_space(2.0);
                     for e in items {
                         let selected = Some(e.id) == focused;
@@ -1340,7 +2445,7 @@ impl App {
                         resp.dnd_set_drag_payload(DragItem::Pane(e.id));
                         let eid = e.id;
                         resp.context_menu(|ui| {
-                            ui.label(RichText::new("Ver en vista dividida").size(11.0).color(self.ui.muted));
+                            ui.label(RichText::new(t("menu.split_view")).size(11.0).color(self.ui.muted));
                             for (label, z) in [("a la derecha", Zone::Right), ("abajo", Zone::Bottom)] {
                                 if ui.button(label).clicked() {
                                     side_action = Some(Arrange::Attach(DragItem::Pane(eid), z));
@@ -1348,10 +2453,22 @@ impl App {
                                 }
                             }
                             ui.separator();
-                            if ui.button("Mover a pestaña nueva").clicked() {
+                            if ui.button(t("menu.to_new_tab")).clicked() {
                                 side_action = Some(Arrange::Detach(eid));
                                 ui.close();
                             }
+                            if ui.button(t("menu.review")).clicked() {
+                                review_pane = Some(eid);
+                                ui.close();
+                            }
+                            if ui.button(t("menu.reader")).clicked() {
+                                reader_pane = Some(eid);
+                                ui.close();
+                            }
+                            if let Some(a) = self.orch_menu(ui, eid) {
+                                orch_act = Some(a);
+                            }
+                            self.pane_menu_extras(ui, eid, &mut extra);
                         });
                         let hover = ui.ctx().animate_bool(Id::unique(("entry-hover", e.id)), resp.hovered() || selected);
                         let painter = ui.painter();
@@ -1385,6 +2502,9 @@ impl App {
                         if e.status == Status::Done {
                             painter.circle_filled(rect.right_top() + vec2(-10.0, 26.0), 3.0, self.ui.done);
                         }
+                        if self.is_recording(e.id) {
+                            self.paint_rec_dot(painter, rect.left_top() + vec2(12.0, 28.0), 3.0);
+                        }
                         if let Some((pname, pcolor)) = &e.profile {
                             let x = if e.status == Status::Done { -20.0 } else { -8.0 };
                             painter.text(
@@ -1403,10 +2523,13 @@ impl App {
                             FontId::proportional(12.5),
                             self.ui.text,
                         );
+                        // El subtítulo se corta antes de la etiqueta del perfil para no encimarse.
+                        let reserve = if e.profile.is_some() { 78.0 } else { 16.0 };
+                        let sub = truncate(&e.sub, ((rect.width() - 24.0 - reserve) / 5.6).max(8.0) as usize);
                         painter.text(
                             rect.left_top() + vec2(24.0, 22.0),
                             egui::Align2::LEFT_TOP,
-                            &e.sub,
+                            sub,
                             FontId::proportional(10.5),
                             color,
                         );
@@ -1417,8 +2540,16 @@ impl App {
                             FontId::proportional(10.5),
                             self.ui.muted,
                         );
+                        if self.is_picked(e.id) {
+                            self.paint_picked(painter, rect);
+                        }
+                        // ⌘ + clic (Ctrl + clic fuera de macOS) elige el panel para la difusión.
                         if resp.clicked() {
-                            clicked = Some(e.id);
+                            if ui.input(|i| i.modifiers.command) {
+                                orch_act = Some(orchestrate_view::OrchAct::Toggle(e.id));
+                            } else {
+                                clicked = Some(e.id);
+                            }
                         }
                     }
                     ui.add_space(10.0);
@@ -1429,6 +2560,21 @@ impl App {
         }
         if let Some(a) = side_action {
             self.apply_arrange(a);
+        }
+        if let Some(id) = review_pane {
+            self.open_review(id);
+        }
+        if let Some(id) = reader_pane {
+            self.open_reader(id);
+        }
+        if let Some((root, op, task, runner)) = cauce_req {
+            self.confirm = Some(Confirm::Cauce { root, op, task, runner });
+        }
+        if let Some(a) = orch_act {
+            self.apply_orch(a);
+        }
+        if let Some(e) = extra {
+            self.apply_pane_extra(e);
         }
 
         let mut pick = None;
@@ -1460,7 +2606,7 @@ impl App {
                         }
                     });
                     let names = self.pet_names();
-                    ui.menu_button(RichText::new("mascota").size(10.5).color(self.ui.muted), |ui| {
+                    ui.menu_button(RichText::new(t("footer.pet")).size(10.5).color(self.ui.muted), |ui| {
                         let custom: Vec<String> = self.cfg.pet.custom.iter().map(|c| c.name.clone()).collect();
                         for p in pet::BUILTIN.iter().map(|s| s.to_string()).chain(custom) {
                             if ui.selectable_label(names.contains(&p), &p).clicked() {
@@ -1540,6 +2686,11 @@ impl App {
                         ui.horizontal(|ui| {
                             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                             ui.painter().circle_filled(dot.center(), 3.0, self.status_color(status));
+                            if leaves(&tab.root).iter().any(|id| self.is_recording(*id)) {
+                                let (rec, r) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                self.paint_rec_dot(ui.painter(), rec.center(), 3.5);
+                                r.on_hover_text(t("rec.active"));
+                            }
                             ui.label(RichText::new(name).size(12.0).color(if active { self.ui.text } else { self.ui.muted }));
                             if ui
                                 .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
@@ -1561,25 +2712,25 @@ impl App {
                 let focused_pane = tab.focused;
                 resp.context_menu(|ui| {
                     if !is_active {
-                        ui.label(RichText::new("Ver junto a la pestaña actual").size(11.0).color(self.ui.muted));
+                        ui.label(RichText::new(t("menu.beside")).size(11.0).color(self.ui.muted));
                         for (label, z) in [
-                            ("a la derecha", Zone::Right),
-                            ("a la izquierda", Zone::Left),
-                            ("abajo", Zone::Bottom),
-                            ("arriba", Zone::Top),
+                            ("menu.right", Zone::Right),
+                            ("menu.left", Zone::Left),
+                            ("menu.down", Zone::Bottom),
+                            ("menu.up", Zone::Top),
                         ] {
-                            if ui.button(label).clicked() {
+                            if ui.button(t(label)).clicked() {
                                 arrange = Some(Arrange::Attach(DragItem::Tab(i), z));
                                 ui.close();
                             }
                         }
                         ui.separator();
                     }
-                    if many && ui.button("Mover panel enfocado a pestaña nueva").clicked() {
+                    if many && ui.button(t("menu.pane_to_tab")).clicked() {
                         arrange = Some(Arrange::Detach(focused_pane));
                         ui.close();
                     }
-                    if ui.button("Cerrar pestaña").clicked() {
+                    if ui.button(t("menu.close_tab")).clicked() {
                         arrange = Some(Arrange::CloseTab(i));
                         ui.close();
                     }
@@ -1615,6 +2766,17 @@ impl App {
         ui.horizontal_centered(|ui| {
             let muted = self.ui.muted;
             let small = |t: String| RichText::new(t).size(11.0).color(muted);
+            if let (Some(agent), Some(c)) = (proc.and_then(|x| x.agent), proc.and_then(|x| x.cauce.as_ref()))
+                && let Some(task) = c.task_for(agent)
+            {
+                ui.label(RichText::new(format!("◆ {task}")).size(11.0).color(self.ui.accent));
+            }
+            if !p.mcp_servers.is_empty() {
+                ui.label(
+                    RichText::new(tf("status.mcp", &[("n", &p.mcp_servers.len().to_string())])).size(11.0).color(self.ui.muted),
+                )
+                .on_hover_text(p.mcp_servers.join(", "));
+            }
             if let Some(name) = &p.profile {
                 let prof = profiles::by_name(&self.cfg, name);
                 let color = prof.and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.accent);
@@ -1627,14 +2789,30 @@ impl App {
             if let Some(fg) = proc.and_then(|x| x.foreground.clone()) {
                 ui.label(small(format!("· {fg}")));
             }
+            self.plugin_segments(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(small(format!("{}×{}", p.cols, p.rows)));
+                if let Some(q) = p.hook.as_ref().map(|h| &h.quota) {
+                    let warn = Color32::from_rgb(255, 170, 90);
+                    for (key, value) in [("quota.seven", q.seven_day), ("quota.five", q.five_hour)] {
+                        if let Some((pct, reset)) = value {
+                            let color = if pct >= 80.0 { warn } else { muted };
+                            ui.label(
+                                RichText::new(format!("{} ·", tf(key, &[("p", &format!("{pct:.0}"))]))).size(11.0).color(color),
+                            )
+                            .on_hover_text(tf("quota.resets", &[("t", &until(reset))]));
+                        }
+                    }
+                    if let Some(c) = q.cost_usd {
+                        ui.label(small(format!("${c:.2} ·")));
+                    }
+                }
                 if let Some(c) = proc.and_then(|x| x.claude.as_ref()) {
                     if c.total_tokens > 0 {
                         ui.label(small(format!("Σ {} tokens ·", fmt_tokens(c.total_tokens))));
                     }
                     if let Some(t) = c.context_tokens {
-                        ui.label(RichText::new(format!("contexto {} ·", fmt_tokens(t))).size(11.0).color(self.ui.accent));
+                        ui.label(RichText::new(tf("status.context", &[("n", &fmt_tokens(t))])).size(11.0).color(self.ui.accent));
                     }
                     if let Some(m) = &c.model {
                         ui.label(small(format!("{m} ·")));
@@ -1661,8 +2839,37 @@ impl App {
         let font = FontId::monospace(self.font_size);
         let pad = self.cfg.window.padding;
 
-        // Paneles.
         let mut focus_to = None;
+        // Archivos arrastrados desde el sistema: su ruta se pega en el panel de abajo (o el enfocado).
+        let (files_hovering, dropped) = ui.input(|i| {
+            (
+                !i.raw.hovered_files.is_empty(),
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let drop_target = if files_hovering || !dropped.is_empty() {
+            let pos = ui.ctx().pointer_hover_pos();
+            pos.and_then(|pos| rects.iter().find(|(_, r)| r.contains(pos)).map(|(id, _)| *id)).or(Some(focused))
+        } else {
+            None
+        };
+        if !dropped.is_empty()
+            && let Some(id) = drop_target
+            && let Some(p) = self.panes.get_mut(&id)
+        {
+            p.paste(&finder::quote_dropped(&dropped));
+            focus_to = Some(id);
+        }
+        let link_mod = ui.input(|i| if IS_MAC { i.modifiers.mac_cmd } else { i.modifiers.ctrl });
+        let mut open_link: Option<(PaneId, Found)> = None;
+        let mut search_rect = None;
+
+        // Paneles.
         for (id, rect) in &rects {
             let inner = rect.shrink(pad);
             let resp = ui.interact(*rect, Id::unique(("pane", *id)), Sense::click_and_drag());
@@ -1671,10 +2878,84 @@ impl App {
             let rows = (inner.height() / self.cell.y).floor() as usize;
             p.resize(cols, rows, self.cell);
 
-            // Ratón: selección y scroll.
+            // Ratón: selección y scroll. Con ⌘ (Ctrl fuera de macOS) los links y rutas se abren.
             let pointer = ui.input(|i| i.pointer.interact_pos());
-            if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-                if let Some(pos) = pointer {
+            let mut marks: Vec<Mark> = Vec::new();
+            let link = match (resp.hovered() && link_mod, ui.ctx().pointer_hover_pos()) {
+                (true, Some(pos)) => {
+                    let (point, _) = p.point_at(inner, self.cell, pos);
+                    let term = p.term.lock();
+                    hyperlink_at(&term, point).or_else(|| self.patterns.at(&term, point))
+                }
+                _ => None,
+            };
+            if let Some(f) = &link {
+                marks.push(Mark { range: f.range.clone(), bg: None, fg: Some(self.ui.accent), underline: true });
+            }
+            // El programa pidió el ratón (vim, htop, lazygit...): se le reportan clics, arrastre y
+            // rueda. Con ⇧ se selecciona texto como siempre, igual que en las demás terminales.
+            let mode = p.mode();
+            let mods = ui.input(|i| i.modifiers);
+            let mouse_mode = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift && link.is_none();
+            if mouse_mode {
+                for ev in ui.input(|i| i.events.clone()) {
+                    match ev {
+                        egui::Event::PointerButton { pos, button, pressed, .. }
+                            if inner.contains(pos) || (!pressed && p.mouse_held.is_some()) =>
+                        {
+                            let code = match button {
+                                egui::PointerButton::Primary => 0,
+                                egui::PointerButton::Middle => 1,
+                                egui::PointerButton::Secondary => 2,
+                                _ => continue,
+                            };
+                            let at = p.mouse_cell(inner, self.cell, pos);
+                            p.mouse_report(code, at, pressed, mods);
+                            p.mouse_held = pressed.then_some(code);
+                            if pressed {
+                                focus_to = Some(*id);
+                            }
+                        }
+                        egui::Event::PointerMoved(pos) if inner.contains(pos) => {
+                            let at = p.mouse_cell(inner, self.cell, pos);
+                            if p.mouse_last != Some(at) {
+                                p.mouse_last = Some(at);
+                                match p.mouse_held {
+                                    Some(b) if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => {
+                                        p.mouse_report(b + 32, at, true, mods)
+                                    }
+                                    None if mode.contains(TermMode::MOUSE_MOTION) => p.mouse_report(3 + 32, at, true, mods),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if resp.hovered()
+                    && let Some(pos) = ui.ctx().pointer_hover_pos()
+                {
+                    let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                    let acc = self.scroll_acc.entry(*id).or_default();
+                    *acc += dy;
+                    let lines = (*acc / self.cell.y).trunc() as i32;
+                    if lines != 0 {
+                        *acc -= lines as f32 * self.cell.y;
+                        let at = p.mouse_cell(inner, self.cell, pos);
+                        let wheel = if lines > 0 { 64 } else { 65 };
+                        for _ in 0..lines.unsigned_abs().min(10) {
+                            p.mouse_report(wheel, at, true, mods);
+                        }
+                    }
+                    ui.ctx().set_cursor_icon(CursorIcon::Default);
+                }
+            }
+            if mouse_mode {
+                // Ya lo manejó el programa.
+            } else if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+                if let Some(f) = link.clone() {
+                    open_link = Some((*id, f));
+                } else if let Some(pos) = pointer {
                     let now = Instant::now();
                     let clicks = match self.last_click {
                         Some((t, p0, n)) if now - t < Duration::from_millis(400) && p0.distance(pos) < 4.0 => (n % 3) + 1,
@@ -1685,7 +2966,8 @@ impl App {
                 }
                 focus_to = Some(*id);
             }
-            if resp.dragged()
+            if !mouse_mode
+                && resp.dragged()
                 && let Some(pos) = pointer
             {
                 p.mouse_drag(inner, self.cell, pos);
@@ -1693,7 +2975,7 @@ impl App {
             if ui.input(|i| i.pointer.primary_released()) {
                 p.mouse_up();
             }
-            if resp.hovered() {
+            if resp.hovered() && !mouse_mode {
                 let dy = ui.input(|i| i.smooth_scroll_delta.y);
                 if dy != 0.0 {
                     let acc = self.scroll_acc.entry(*id).or_default();
@@ -1704,13 +2986,69 @@ impl App {
                         p.scroll(lines);
                     }
                 }
-                ui.ctx().set_cursor_icon(CursorIcon::Text);
+                ui.ctx().set_cursor_icon(if link.is_some() { CursorIcon::PointingHand } else { CursorIcon::Text });
+            }
+
+            // Coincidencias de la búsqueda: todas suaves y la actual con el acento.
+            if self.term_search.open && self.search_pane == Some(*id) {
+                search_rect = Some(*rect);
+                let current = self.term_search.current.clone();
+                for m in self.term_search.visible(&p.term.lock()) {
+                    let is_current = current.as_ref().is_some_and(|c| c.start() == m.start());
+                    let (bg, fg) = if is_current {
+                        (self.ui.accent, Some(self.theme.bg))
+                    } else {
+                        (self.ui.accent.gamma_multiply(0.30), None)
+                    };
+                    marks.push(Mark { range: m, bg: Some(bg), fg, underline: false });
+                }
+            }
+            let hints = self.hints.as_ref().filter(|(hid, _)| hid == id).map(|(_, h)| h);
+            if let Some(h) = hints {
+                for (label, f) in &h.items {
+                    if label.starts_with(&h.typed) {
+                        marks.push(Mark {
+                            range: f.range.clone(),
+                            bg: Some(self.ui.accent.gamma_multiply(0.18)),
+                            fg: None,
+                            underline: true,
+                        });
+                    }
+                }
             }
 
             let is_focused = *id == focused && has_focus;
             let painter = ui.painter_at(*rect);
             painter.rect_filled(*rect, 0.0, self.theme.bg);
-            p.paint(&painter, inner, self.cell, &font, self.glyph_h, &self.theme, is_focused);
+            p.paint(&painter, inner, self.cell, &font, self.glyph_h, &self.theme, View { focused: is_focused, marks: &marks });
+            if let Some(h) = hints {
+                let offset = p.display_offset();
+                // La etiqueta tapa las primeras celdas del texto (como en kitty o WezTerm): ocupa la
+                // celda entera para que se lea igual que el resto de la terminal.
+                for (label, f) in h.items.iter().filter(|(l, _)| l.starts_with(&h.typed)) {
+                    let start = f.range.start();
+                    let at = egui::pos2(
+                        inner.left() + start.column.0 as f32 * self.cell.x,
+                        inner.top() + (start.line.0 + offset) as f32 * self.cell.y,
+                    );
+                    let w = label.chars().count() as f32 * self.cell.x;
+                    let r = Rect::from_min_size(at, vec2(w, self.cell.y)).expand2(vec2(2.0, 0.0)).intersect(inner);
+                    painter.rect_filled(r, CornerRadius::same(3), self.ui.accent);
+                    let rest = &label[h.typed.len()..];
+                    let text = format!("{}{rest}", " ".repeat(h.typed.len()));
+                    painter.text(r.center(), Align2::CENTER_CENTER, text, font.clone(), self.theme.bg);
+                }
+            }
+            if files_hovering && drop_target == Some(*id) {
+                painter.rect_filled(rect.shrink(4.0), CornerRadius::same(10), self.ui.accent.gamma_multiply(0.10));
+                painter.rect_stroke(
+                    rect.shrink(4.0),
+                    CornerRadius::same(10),
+                    Stroke::new(1.5, self.ui.accent),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(rect.center(), Align2::CENTER_CENTER, t("drop.files"), FontId::proportional(15.0), self.ui.text);
+            }
             let dim = ui.ctx().animate_bool(Id::unique(("pane-dim", *id)), multi && *id != focused);
             if dim > 0.0 {
                 painter.rect_filled(*rect, 0.0, Color32::from_black_alpha((50.0 * dim) as u8));
@@ -1785,18 +3123,22 @@ impl App {
                 Stroke::new(1.5, self.ui.accent.gamma_multiply(0.7)),
                 egui::StrokeKind::Inside,
             );
-            painter.text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                "Soltar para ver en vista dividida",
-                FontId::proportional(13.0),
-                self.ui.text,
-            );
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, t("drop.hint"), FontId::proportional(13.0), self.ui.text);
             if ui.input(|i| i.pointer.any_released()) {
                 egui::DragAndDrop::clear_payload(ui.ctx());
                 self.apply_arrange(Arrange::Attach(*item, zone));
                 return;
             }
+        }
+
+        if let Some((id, f)) = open_link {
+            self.open_found(id, &f);
+        }
+        if let Some(rect) = search_rect {
+            self.search_bar(ui, rect);
+        } else if self.term_search.open && !self.search_pane.is_some_and(|id| rects.iter().any(|(r, _)| *r == id)) {
+            // El panel de la búsqueda ya no está a la vista (otra pestaña, se cerró).
+            self.term_search.close();
         }
 
         if let Some(id) = focus_to {
@@ -1820,24 +3162,270 @@ impl App {
         }
     }
 
+    /// NICTALOPE_DEMO_INPUT="shift+enter,ctrl+c,escape,a,click:3:1" a los NICTALOPE_DEMO_INPUT_MS:
+    /// eventos de teclado y ratón como si vinieran del sistema (prueban todo el camino, no solo los bytes).
+    fn dev_inject(&mut self, ui: &egui::Ui) {
+        let Some(started) = self.dev.started else { return };
+        let ms = std::env::var("NICTALOPE_DEMO_INPUT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(4000);
+        if self.dev.injected || started.elapsed() < Duration::from_millis(ms) {
+            return;
+        }
+        self.dev.injected = true;
+        let Ok(spec) = std::env::var("NICTALOPE_DEMO_INPUT") else { return };
+        let inner = self.last_area.shrink(self.cfg.window.padding);
+        let mut events = Vec::new();
+        for item in spec.split(',') {
+            if let Some(rest) = item.strip_prefix("click:") {
+                let mut it = rest.split(':').filter_map(|n| n.parse::<f32>().ok());
+                let (Some(col), Some(row)) = (it.next(), it.next()) else { continue };
+                let pos = inner.min + vec2((col + 0.5) * self.cell.x, (row + 0.5) * self.cell.y);
+                events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                }
+                continue;
+            }
+            let mut m = egui::Modifiers::default();
+            let mut key = None;
+            for part in item.split('+') {
+                match part {
+                    "shift" => m.shift = true,
+                    "ctrl" => m.ctrl = true,
+                    "alt" => m.alt = true,
+                    "cmd" => {
+                        m.command = true;
+                        m.mac_cmd = IS_MAC;
+                        m.ctrl |= !IS_MAC;
+                    }
+                    k => key = crate::keys::parse_key_name(k),
+                }
+            }
+            if let Some(key) = key {
+                events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: m });
+                if item.len() == 1 {
+                    events.push(egui::Event::Text(item.to_string()));
+                }
+            }
+        }
+        ui.ctx().input_mut(|i| i.events.extend(events));
+    }
+
     fn dev_hooks(&mut self) {
         let started = *self.dev.started.get_or_insert_with(Instant::now);
         let t = started.elapsed();
+        self.dev_orchestrate(t);
+        self.dev_attempts(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
+        // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
+        // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
+        if let Ok(decision) = std::env::var("NICTALOPE_DEMO_APPROVE")
+            && !self.approvals.is_empty()
+            && t > ms("NICTALOPE_DEMO_APPROVE_MS", 15000)
+        {
+            self.answer_approval(0, &decision);
+        }
+        self.ide_dev_hooks(t);
+        // NICTALOPE_DEMO_PALETTE="texto": abre la barra de búsqueda con esa consulta.
+        if !self.dev.palette && t > Duration::from_millis(1200) {
+            self.dev.palette = true;
+            if let Ok(q) = std::env::var("NICTALOPE_DEMO_PALETTE") {
+                self.palette.toggle();
+                self.palette.query = q;
+            }
+        }
         // NICTALOPE_DEMO_ARRANGE=1: abre una segunda pestaña y la pone en vista dividida con la primera.
         if !self.dev.arranged && t > Duration::from_millis(800) && std::env::var_os("NICTALOPE_DEMO_ARRANGE").is_some() {
             self.dev.arranged = true;
-            self.new_tab(Some("echo 'pestaña 2: llegó arrastrada a la vista dividida'"));
+            let second = std::env::var("NICTALOPE_DEMO_SECOND")
+                .unwrap_or_else(|_| "echo 'pestaña 2: llegó arrastrada a la vista dividida'".into());
+            let cwd = std::env::var_os("NICTALOPE_CWD").map(PathBuf::from);
+            self.new_tab_in(cwd, Some(&second), None);
             self.active = 0;
             self.apply_arrange(Arrange::Attach(DragItem::Tab(1), Zone::Right));
+            // El foco vuelve al primer panel (donde se teclea la demo).
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.focused = leaves(&tab.root)[0];
+            }
+        }
+        // NICTALOPE_KEYS: teclas crudas antes del texto (\\e = Esc, \\r = Enter), p. ej. para aceptar un diálogo.
+        if !self.dev.keys_sent && t > ms("NICTALOPE_KEYS_MS", 6000) {
+            self.dev.keys_sent = true;
+            if let Ok(k) = std::env::var("NICTALOPE_KEYS")
+                && let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id))
+            {
+                p.write(k.replace("\\e", "\x1b").replace("\\r", "\r").into_bytes());
+            }
         }
         if !self.dev.typed && t > ms("NICTALOPE_TYPE_DELAY_MS", 1500) {
             self.dev.typed = true;
             if let Ok(text) = std::env::var("NICTALOPE_TYPE")
                 && let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id))
             {
-                p.write(text.replace("\\n", "\r").into_bytes());
+                // Un Enter final se manda aparte: las TUIs toman un texto largo como pegado y el Enter
+                // pegado sería un salto de línea, no «enviar».
+                let (body, enter) = match text.strip_suffix("\\n") {
+                    Some(b) => (b.to_string(), true),
+                    None => (text.clone(), false),
+                };
+                p.write(body.replace("\\n", "\r").into_bytes());
+                self.dev.enter_at = enter.then(|| Instant::now() + Duration::from_millis(900));
             }
+        }
+        if let Some(at) = self.dev.enter_at
+            && Instant::now() >= at
+        {
+            self.dev.enter_at = None;
+            if let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id)) {
+                p.write(vec![b'\r']);
+            }
+        }
+        // NICTALOPE_DEMO_ACTION="search:texto" o "hints": abre la búsqueda o la selección rápida
+        // a los NICTALOPE_DEMO_ACTION_MS (para las capturas).
+        if !self.dev.action && t > ms("NICTALOPE_DEMO_ACTION_MS", 3500) {
+            self.dev.action = true;
+            match std::env::var("NICTALOPE_DEMO_ACTION").ok().as_deref() {
+                Some("hints") => self.run_action(Action::QuickSelect),
+                // "click:línea:columna": lo mismo que ⌘ + clic en esa celda de la pantalla.
+                Some(a) if a.starts_with("click:") => {
+                    let mut it = a["click:".len()..].split(':').filter_map(|n| n.parse::<usize>().ok());
+                    if let (Some(line), Some(col), Some(id)) = (it.next(), it.next(), self.focused_id())
+                        && let Some(p) = self.panes.get(&id)
+                    {
+                        let term = p.term.lock();
+                        let offset = term.grid().display_offset() as i32;
+                        let point = alacritty_terminal::index::Point::new(
+                            alacritty_terminal::index::Line(line as i32 - offset),
+                            alacritty_terminal::index::Column(col),
+                        );
+                        let found = hyperlink_at(&term, point).or_else(|| self.patterns.at(&term, point));
+                        drop(term);
+                        eprintln!("demo click {line}:{col} -> {found:?}");
+                        if let Some(f) = found.filter(|f| f.kind != Kind::Url) {
+                            self.open_found(id, &f);
+                        }
+                    }
+                }
+                // "drop:ruta|ruta": lo mismo que soltar esos archivos sobre el panel enfocado.
+                Some(a) if a.starts_with("drop:") => {
+                    let paths: Vec<PathBuf> = a["drop:".len()..].split('|').map(PathBuf::from).collect();
+                    if let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id)) {
+                        p.paste(&finder::quote_dropped(&paths));
+                    }
+                }
+                // "review" o "review:archivo:línea:texto|…": abre la revisión del panel enfocado con esos
+                // comentarios; NICTALOPE_DEMO_REVIEW_DRAFT="índice:texto" deja uno a medio escribir.
+                Some(a) if a.starts_with("review") => {
+                    if let Some(id) = self.focused_id() {
+                        self.open_review(id);
+                    }
+                    if let Some(r) = self.review.as_mut() {
+                        for spec in a.strip_prefix("review:").unwrap_or("").split('|').filter(|s| !s.is_empty()) {
+                            let mut it = spec.splitn(3, ':');
+                            if let (Some(file), Some(Ok(line)), Some(text)) = (it.next(), it.next().map(str::parse), it.next()) {
+                                let code = r
+                                    .files
+                                    .iter()
+                                    .find(|f| f.path == file)
+                                    .and_then(|f| f.lines.iter().find(|l| l.new == Some(line)))
+                                    .map(|l| l.text.clone())
+                                    .unwrap_or_default();
+                                r.comments.push(crate::review::Comment {
+                                    file: file.into(),
+                                    line,
+                                    removed: false,
+                                    code,
+                                    text: text.into(),
+                                });
+                            }
+                        }
+                        if let Some(i) = r.comments.first().and_then(|c| r.files.iter().position(|f| f.path == c.file)) {
+                            r.selected = i;
+                        }
+                        if let Ok(d) = std::env::var("NICTALOPE_DEMO_REVIEW_DRAFT")
+                            && let Some((i, text)) = d.split_once(':')
+                            && let Ok(i) = i.parse()
+                        {
+                            r.draft = Some((r.selected, i, text.to_string()));
+                        }
+                    }
+                }
+                // "compose:texto": abre el compositor con ese texto (\\n = salto de línea).
+                Some(a) if a.starts_with("compose") => {
+                    self.toggle_composer();
+                    if let Some(c) = self.composer.as_mut() {
+                        c.text = a.strip_prefix("compose:").unwrap_or("").replace("\\n", "\n");
+                        c.set_cursor = Some(c.text.chars().count());
+                    }
+                }
+                Some("reader") => self.run_action(Action::Reader),
+                // "cauce:claim|release|worktree:tarea:runner": abre la confirmación de esa acción de cauce.
+                Some(a) if a.starts_with("cauce:") => {
+                    let mut it = a["cauce:".len()..].splitn(3, ':');
+                    let op = match it.next() {
+                        Some("release") => crate::cauce::Op::Release,
+                        Some("worktree") => crate::cauce::Op::Worktree,
+                        _ => crate::cauce::Op::Claim,
+                    };
+                    let (task, runner) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("nictalope").to_string());
+                    let cwd = self.focused_cwd().unwrap_or_default();
+                    if let Some((root, _)) = crate::cauce::find_root(&cwd) {
+                        self.confirm = Some(Confirm::Cauce { root, op, task, runner });
+                    }
+                }
+                // "record": empieza a grabar el panel enfocado; "share": la tarjeta de su sesión.
+                Some("record") => self.run_action(Action::Record),
+                Some("share") => self.run_action(Action::Share),
+                // "metrics" o "metrics:project|model|agent|profile": abre el panel por esa dimensión.
+                Some(a) if a.starts_with("metrics") => {
+                    self.run_action(Action::Metrics);
+                    if let Some(m) = self.metrics.as_mut() {
+                        m.dim = match a.strip_prefix("metrics:") {
+                            Some("project") => crate::metrics::Dim::Project,
+                            Some("model") => crate::metrics::Dim::Model,
+                            Some("agent") => crate::metrics::Dim::Agent,
+                            Some("profile") => crate::metrics::Dim::Profile,
+                            _ => crate::metrics::Dim::Day,
+                        };
+                    }
+                }
+                // "workflow:Nombre|param=valor|…": abre el flujo con esos valores (Enter lo escribe).
+                Some(a) if a.starts_with("workflow:") => {
+                    let mut parts = a["workflow:".len()..].split('|');
+                    let name = parts.next().unwrap_or("").to_string();
+                    let cwd = self.focused_cwd();
+                    if let Some(w) = self.workflows.list(cwd.as_deref()).iter().find(|w| w.name == name).cloned() {
+                        self.start_workflow(w);
+                    }
+                    if let Some(d) = self.workflows.run.as_mut() {
+                        for kv in parts {
+                            if let Some((k, v)) = kv.split_once('=')
+                                && let Some(slot) = d.values.iter_mut().find(|(p, _)| p.name == k)
+                            {
+                                slot.1 = v.to_string();
+                            }
+                        }
+                    }
+                }
+                Some(a) if a.starts_with("search:") => {
+                    self.term_search.query = a["search:".len()..].to_string();
+                    self.run_action(Action::Search);
+                }
+                _ => {}
+            }
+        }
+        // NICTALOPE_DEMO_REVIEW_SEND_MS: manda los comentarios de la revisión abierta al agente.
+        if !self.dev.review_sent
+            && let Some(at) = std::env::var("NICTALOPE_DEMO_REVIEW_SEND_MS").ok().and_then(|v| v.parse::<u64>().ok())
+            && t > Duration::from_millis(at)
+            && let Some(mut r) = self.review.take()
+        {
+            self.dev.review_sent = true;
+            self.send_review(&mut r);
         }
         if self.dev.shot.is_some() {
             if t > ms("NICTALOPE_SHOT_DELAY_MS", 4500) {
@@ -1881,6 +3469,103 @@ impl App {
         ui.ctx().request_repaint();
     }
 
+    /// Abre un link en el navegador o un `archivo:línea` en el editor.
+    fn open_found(&mut self, id: PaneId, f: &Found) {
+        match f.kind {
+            Kind::Url => platform::open(&f.text),
+            _ => {
+                let cwd = self.procs.get(&id).and_then(|x| x.cwd.clone());
+                let (path, line, col) = finder::split_location(&f.text, cwd.as_deref());
+                if path.exists() {
+                    platform::open_at(&path, line, col, self.cfg.terminal.editor.as_deref());
+                } else {
+                    self.toast(tf("link.missing", &[("p", &f.text)]));
+                }
+            }
+        }
+    }
+
+    /// Barra flotante de búsqueda arriba a la derecha del panel.
+    fn search_bar(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let Some(id) = self.search_pane else { return };
+        let width = 360.0_f32.min(rect.width() - 16.0);
+        let pos = egui::pos2(rect.right() - width - 8.0, rect.top() + 8.0);
+        let (accent, muted, surface, text) = (self.ui.accent, self.ui.muted, self.ui.surface, self.ui.text);
+        let mut close = false;
+        let mut step: Option<bool> = None;
+        let mut changed = false;
+        let focus = std::mem::take(&mut self.term_search.focus);
+        let count = match (self.term_search.query.is_empty(), self.term_search.total, self.term_search.index) {
+            (true, _, _) => String::new(),
+            (false, 0, _) => t("search.none").to_string(),
+            (false, n, Some(i)) => format!("{i}/{n}"),
+            (false, n, None) => n.to_string(),
+        };
+        egui::Area::new(Id::unique("search-bar")).fixed_pos(pos).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(surface)
+                .stroke(Stroke::new(1.0, accent.gamma_multiply(0.5)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.set_width(width - 16.0);
+                    ui.horizontal(|ui| {
+                        let edit = egui::TextEdit::singleline(&mut self.term_search.query)
+                            .id(Id::unique("search-input"))
+                            .hint_text(t("search.hint"))
+                            .frame(egui::Frame::NONE)
+                            .text_color(text)
+                            .desired_width(width - 150.0);
+                        let resp = ui.add(edit);
+                        if focus {
+                            resp.request_focus();
+                        }
+                        changed = resp.changed();
+                        let (enter, shift, esc) =
+                            ui.input(|i| (i.key_pressed(Key::Enter), i.modifiers.shift, i.key_pressed(Key::Escape)));
+                        if resp.lost_focus() && enter {
+                            step = Some(!shift);
+                            resp.request_focus();
+                        }
+                        if esc && (resp.has_focus() || resp.lost_focus()) {
+                            close = true;
+                        }
+                        ui.label(RichText::new(count).size(11.0).color(muted)).on_hover_text(t("search.help"));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let small = |s: &str| egui::Button::new(RichText::new(s).size(12.0).color(muted)).frame(false);
+                            if ui.add(small("✕")).clicked() {
+                                close = true;
+                            }
+                            if ui.add(small("↓")).on_hover_text(t("search.newer")).clicked() {
+                                step = Some(false);
+                            }
+                            if ui.add(small("↑")).on_hover_text(t("search.older")).clicked() {
+                                step = Some(true);
+                            }
+                        });
+                    });
+                });
+        });
+        if close {
+            self.term_search.close();
+            ui.memory_mut(|m| m.request_focus(Id::unique(TERM_ID)));
+            return;
+        }
+        let Some(p) = self.panes.get(&id) else { return };
+        if changed || step.is_some() {
+            let term = p.term.lock();
+            if changed {
+                self.term_search.refresh(&term);
+            } else if let Some(older) = step {
+                self.term_search.step(&term, older);
+            }
+            drop(term);
+            if let Some(m) = self.term_search.current.clone() {
+                p.scroll_to(*m.start());
+            }
+        }
+    }
+
     fn keyboard(&mut self, ui: &mut egui::Ui) {
         let term_id = Id::unique(TERM_ID);
         let events = ui.input(|i| i.events.clone());
@@ -1898,6 +3583,29 @@ impl App {
             }
         }
 
+        // Con el compositor abierto, el teclado es suyo (Esc lo cierra y guarda el borrador).
+        if self.composer.is_some() && !self.palette.open {
+            if ui.memory(|m| m.focused().is_none())
+                && let Some(c) = self.composer.as_mut()
+            {
+                c.focus = true;
+            }
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc {
+                self.close_composer();
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
+        // Intentos: con su cuadro, la comparación o una confirmación abiertos, el teclado es suyo.
+        if self.review.is_none() && self.attempts_own_keyboard(&events) {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         let nothing_focused = ui.memory(|m| m.focused().is_none());
         if nothing_focused {
             ui.memory_mut(|m| m.request_focus(term_id));
@@ -1912,6 +3620,96 @@ impl App {
             });
         }
 
+        // Selección rápida: las letras eligen una etiqueta en vez de ir al programa.
+        if let Some((hid, hints)) = self.hints.as_mut() {
+            let hid = *hid;
+            let mut picked = None;
+            let mut cancel = false;
+            for ev in &events {
+                match ev {
+                    egui::Event::Key { key: Key::Escape, pressed: true, .. } => cancel = true,
+                    egui::Event::Text(t) => match hints.push(t) {
+                        HintResult::Pending => {}
+                        HintResult::Picked(text, paste) => picked = Some((text, paste)),
+                        HintResult::Cancel => cancel = true,
+                    },
+                    _ => {}
+                }
+            }
+            if let Some((text, paste)) = picked {
+                self.hints = None;
+                if paste {
+                    if let Some(p) = self.panes.get_mut(&hid) {
+                        p.paste(&text);
+                    }
+                } else {
+                    let short: String = text.chars().take(48).collect();
+                    self.ctx.copy_text(text);
+                    self.toast(tf("hints.copied", &[("t", &short)]));
+                }
+            } else if cancel {
+                self.hints = None;
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
+
+        // Con el diff de Claude a la vista, el teclado es del diff.
+        if self.ide_keys(&events) {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
+        // En el lector, Esc lo cierra (← y → los maneja la vista).
+        if self.reader.is_some() && self.review.is_none() {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open {
+                self.reader = None;
+                if let Some(id) = self.focused_id() {
+                    self.focus_pane(id);
+                }
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
+        // En modo revisión el teclado es de la revisión (Esc la cierra si no hay un comentario abierto).
+        if let Some(r) = &mut self.review {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open {
+                if r.draft.is_some() {
+                    r.draft = None;
+                } else {
+                    self.review = None;
+                }
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
+        // En el panel de métricas no se escribe en el terminal; Esc lo cierra.
+        if self.metrics.is_some() {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open && self.workflows.run.is_none() && self.workflows.save.is_none() {
+                self.close_metrics();
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
+        // Con la barra de búsqueda abierta, el teclado es de ella.
+        if self.palette.open {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         if term_focused
             && actions.is_empty()
             && let Some(id) = self.focused_id()
@@ -1942,14 +3740,20 @@ impl App {
                             }
                         }
                         egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                            // Solo se descarta el texto de esta misma tecla, no el que venga después en el cuadro.
+                            suppress_text = false;
                             if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
                                 p.write(bytes);
-                                if (modifiers.alt && opt_alt) || modifiers.ctrl {
-                                    suppress_text = true;
-                                }
+                                // Con el protocolo kitty en «todas las teclas», la letra ya fue como escape.
+                                let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+                                suppress_text = (modifiers.alt && opt_alt) || modifiers.ctrl || all_keys;
                             }
                         }
-                        egui::Event::Text(t) if !suppress_text && !had_ime => p.write(t.into_bytes()),
+                        egui::Event::Text(t) => {
+                            if !std::mem::take(&mut suppress_text) && !had_ime {
+                                p.write(t.into_bytes());
+                            }
+                        }
                         egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
                         egui::Event::Paste(t) => {
                             let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
@@ -1968,7 +3772,7 @@ impl App {
                                 self.ctx.copy_text(s);
                                 p.clear_selection();
                             }
-                            (false, None) => p.write(vec![0x03]),
+                            (false, None) => p.write(ctrl_letter(mode, b'c')),
                         },
                         egui::Event::Cut => {
                             if IS_MAC {
@@ -1976,7 +3780,7 @@ impl App {
                                     self.ctx.copy_text(s);
                                 }
                             } else {
-                                p.write(vec![0x18]);
+                                p.write(ctrl_letter(mode, b'x'));
                             }
                         }
                         _ => {}
@@ -2001,6 +3805,21 @@ impl eframe::App for App {
             self.reload_config();
         }
         self.drain_events();
+        self.dev_inject(ui);
+        let focused_now = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
+        if focused_now != self.window_focus {
+            self.window_focus = focused_now;
+            // Modo 1004: el programa quiere saber cuándo la ventana gana o pierde el foco.
+            if let Some(p) = self.focused_id().and_then(|id| self.panes.get(&id))
+                && p.mode().contains(TermMode::FOCUS_IN_OUT)
+            {
+                p.write_raw(if focused_now { &b"\x1b[I"[..] } else { &b"\x1b[O"[..] });
+            }
+        }
+        self.drain_bridge(focused_now);
+        self.tick_outbox();
+        self.ide_tick(focused_now);
+        self.tick_attempts();
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
 
@@ -2031,11 +3850,36 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 2)))
             .show(ui, |ui| self.status_bar(ui));
         let term_bg = self.theme.bg;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| self.terminals(ui));
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| {
+            if self.ide_diff_visible() {
+                self.ide_diff_ui(ui)
+            } else if self.review.is_some() {
+                self.review_ui(ui)
+            } else if self.comparing() {
+                self.compare_ui(ui)
+            } else if self.reader.is_some() {
+                self.reader_ui(ui)
+            } else if self.metrics.is_some() {
+                self.metrics_ui(ui)
+            } else {
+                self.terminals(ui)
+            }
+        });
 
         self.first_frame();
+        self.show_palette(ui);
+        let ctx = ui.ctx().clone();
+        self.composer_ui(&ctx);
         self.welcome(ui);
         self.paste_confirm(ui);
+        self.secret_modal(ui);
+        self.confirm_modal(ui);
+        self.plugins_frame(ui);
+        self.broadcast_ui(ui);
+        self.attempts_ui(ui);
+        self.layout_trust_ui(ui);
+        self.share_ui(ui);
+        self.workflow_modals(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.paint_toast(ui);
@@ -2043,7 +3887,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_recordings();
         self.save_state(true);
+        self.ide.shutdown();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -2052,6 +3898,36 @@ impl eframe::App for App {
 }
 
 // -------------------------------------------------------------------- utilidades
+
+/// Ctrl + letra para el programa: `^C` de siempre o `CSI 99;5u` si pidió el protocolo kitty.
+fn ctrl_letter(mode: alacritty_terminal::term::TermMode, letter: u8) -> Vec<u8> {
+    if mode.intersects(alacritty_terminal::term::TermMode::KITTY_KEYBOARD_PROTOCOL) {
+        format!("\x1b[{};5u", letter).into_bytes()
+    } else {
+        vec![letter & 0x1f]
+    }
+}
+
+/// Link OSC 8 (los que imprimen `ls --hyperlink`, gh, los agentes...) bajo un punto, con su tramo en la línea.
+fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal::index::Point) -> Option<Found> {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Point};
+    let grid = term.grid();
+    let uri = grid[point].hyperlink()?.uri().to_string();
+    let same = |c: usize| grid[Point::new(point.line, Column(c))].hyperlink().is_some_and(|h| h.uri() == uri);
+    let mut start = point.column.0;
+    while start > 0 && same(start - 1) {
+        start -= 1;
+    }
+    let mut end = point.column.0;
+    while end + 1 < term.columns() && same(end + 1) {
+        end += 1;
+    }
+    let kind = if uri.starts_with("file://") { Kind::Path } else { Kind::Url };
+    let text =
+        uri.strip_prefix("file://").map(|rest| rest.find('/').map(|i| rest[i..].to_string()).unwrap_or_default()).unwrap_or(uri);
+    Some(Found { range: Point::new(point.line, Column(start))..=Point::new(point.line, Column(end)), text, kind })
+}
 
 fn leaves(node: &Node) -> Vec<PaneId> {
     let mut v = Vec::new();
@@ -2167,7 +4043,7 @@ pub fn fmt_tokens(n: u64) -> String {
 }
 
 fn notify_done(agent: &str, title: &str) {
-    let msg = if title.is_empty() { format!("{agent} terminó") } else { format!("{agent}: {}", clean_title(title)) };
+    let msg = if title.is_empty() { tf("notify.done", &[("agent", agent)]) } else { format!("{agent}: {}", clean_title(title)) };
     platform::notify("nictalope", &msg);
 }
 
@@ -2191,4 +4067,59 @@ pub fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Res
         out.extend_from_slice(&[px.b(), px.g(), px.r(), px.a()]);
     }
     std::fs::write(path, out)
+}
+
+/// Lista las sesiones en segundo plano de Claude cada 15 s (si `claude` está instalado).
+fn spawn_bg_watcher(out: Arc<std::sync::Mutex<Vec<BgSession>>>, ctx: egui::Context) {
+    let _ = std::thread::Builder::new().name("nictalope-bg".into()).spawn(move || {
+        let Some(claude) = platform::which("claude") else { return };
+        loop {
+            let list = std::process::Command::new(&claude)
+                .args(["agents", "--json", "--all"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+                .map(|v| {
+                    v.as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| s["kind"].as_str() == Some("background"))
+                        .filter_map(|s| {
+                            Some(BgSession {
+                                id: s["id"].as_str()?.to_string(),
+                                name: s["name"].as_str().unwrap_or("").to_string(),
+                                state: s["state"].as_str().unwrap_or("").to_string(),
+                                cwd: s["cwd"].as_str().unwrap_or("").to_string(),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if let Ok(mut l) = out.lock() {
+                if *l.iter().map(|s| (&s.id, &s.state)).collect::<Vec<_>>()
+                    != list.iter().map(|s| (&s.id, &s.state)).collect::<Vec<_>>()
+                {
+                    ctx.request_repaint();
+                }
+                *l = list;
+            }
+            std::thread::sleep(Duration::from_secs(15));
+        }
+    });
+}
+
+/// "2 h 10 min" hasta un instante Unix.
+fn until(epoch: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let s = (epoch - now).max(0);
+    let (h, m) = (s / 3600, (s % 3600) / 60);
+    if h >= 24 {
+        format!("{} d {} h", h / 24, h % 24)
+    } else if h > 0 {
+        format!("{h} h {m} min")
+    } else {
+        format!("{m} min")
+    }
 }

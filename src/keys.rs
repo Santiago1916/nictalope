@@ -22,6 +22,20 @@ pub enum Action {
     Clear,
     OpenConfig,
     NextTheme,
+    Palette,
+    Search,
+    QuickSelect,
+    Review,
+    Compose,
+    Reader,
+    Broadcast,
+    ProjectLayout,
+    SendToClaude,
+    Record,
+    Share,
+    Metrics,
+    Attempts,
+    CompareAttempts,
     GotoTab(usize),
 }
 
@@ -44,6 +58,20 @@ impl Action {
             "clear" => Self::Clear,
             "open_config" => Self::OpenConfig,
             "next_theme" => Self::NextTheme,
+            "palette" => Self::Palette,
+            "search" => Self::Search,
+            "quick_select" => Self::QuickSelect,
+            "review" => Self::Review,
+            "compose" => Self::Compose,
+            "reader" => Self::Reader,
+            "broadcast" => Self::Broadcast,
+            "project_layout" => Self::ProjectLayout,
+            "send_to_claude" => Self::SendToClaude,
+            "record" => Self::Record,
+            "share" => Self::Share,
+            "metrics" => Self::Metrics,
+            "attempts" => Self::Attempts,
+            "compare_attempts" => Self::CompareAttempts,
             _ => return None,
         })
     }
@@ -113,6 +141,11 @@ pub fn parse_list(s: &str) -> Vec<Combo> {
     out
 }
 
+/// Nombre de tecla del config ("enter", "a", "f5") a la tecla de egui.
+pub fn parse_key_name(k: &str) -> Option<Key> {
+    parse_key(k)
+}
+
 fn parse_key(k: &str) -> Option<Key> {
     let k = k.trim();
     if let Some(key) = Key::from_name(k) {
@@ -144,6 +177,14 @@ pub fn key_to_bytes(key: Key, m: &Modifiers, mode: TermMode, option_as_alt: bool
             Key::ArrowRight => Some(vec![0x05]), // fin de línea (Ctrl-E)
             _ => None,
         };
+    }
+
+    // Protocolo de teclado kitty: lo pide el programa (Claude Code, neovim, helix...) y así puede
+    // distinguir ⇧⏎ de ⏎, Esc de Alt, Ctrl+I de Tab. Lo que no cambia sigue por el camino de siempre.
+    if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL)
+        && let Some(bytes) = kitty(key, m, mode, option_as_alt)
+    {
+        return Some(bytes);
     }
 
     let cursor = |c: char| -> Option<Vec<u8>> {
@@ -230,6 +271,32 @@ pub fn key_to_bytes(key: Key, m: &Modifiers, mode: TermMode, option_as_alt: bool
     Some(bytes)
 }
 
+/// Teclas en el formato `CSI código ; modificadores u` del protocolo de kitty.
+/// Devuelve `None` cuando la tecla va igual que sin el protocolo (texto sin Ctrl, flechas, F5...).
+fn kitty(key: Key, m: &Modifiers, mode: TermMode, option_as_alt: bool) -> Option<Vec<u8>> {
+    let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+    let mods = |alt: bool| 1 + m.shift as u8 + (alt as u8) * 2 + (m.ctrl as u8) * 4;
+    let csi_u =
+        |code: u32, mods: u8| if mods > 1 { format!("\x1b[{code};{mods}u") } else { format!("\x1b[{code}u") }.into_bytes();
+    let special = match key {
+        Key::Enter => Some(13),
+        Key::Tab => Some(9),
+        Key::Backspace => Some(127),
+        Key::Escape => Some(27),
+        _ => None,
+    };
+    if let Some(code) = special {
+        // ⌥ siempre es modificador en estas teclas.
+        let md = mods(m.alt);
+        // Esc va siempre como CSI 27 u: así el programa no lo confunde con el inicio de una secuencia.
+        return (code == 27 || md > 1 || all_keys).then(|| csi_u(code, md));
+    }
+    let c = if key == Key::Space { ' ' } else { key_char(key)? };
+    // En letras ⌥ solo es modificador con option_as_alt (si no, escribe @ # | en teclado español).
+    let alt = m.alt && option_as_alt;
+    (all_keys || m.ctrl || alt).then(|| csi_u(c as u32, mods(alt)))
+}
+
 fn key_char(key: Key) -> Option<char> {
     let name = key.symbol_or_name();
     let mut chars = name.chars();
@@ -277,5 +344,30 @@ mod tests {
         let alt = Modifiers { alt: true, ..Default::default() };
         assert_eq!(key_to_bytes(Key::Num2, &alt, TermMode::empty(), false), None);
         assert_eq!(key_to_bytes(Key::ArrowLeft, &alt, TermMode::empty(), false), Some(b"\x1bb".to_vec()));
+    }
+
+    #[test]
+    fn kitty_protocol_disambiguates_keys() {
+        let k = TermMode::DISAMBIGUATE_ESC_CODES;
+        let none = Modifiers::default();
+        let shift = Modifiers { shift: true, ..Default::default() };
+        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        let alt = Modifiers { alt: true, ..Default::default() };
+        // ⇧⏎ por fin distinto de ⏎ (salto de línea en Claude Code).
+        assert_eq!(key_to_bytes(Key::Enter, &shift, k, false), Some(b"\x1b[13;2u".to_vec()));
+        assert_eq!(key_to_bytes(Key::Enter, &none, k, false), Some(b"\r".to_vec()));
+        assert_eq!(key_to_bytes(Key::Escape, &none, k, false), Some(b"\x1b[27u".to_vec()));
+        assert_eq!(key_to_bytes(Key::C, &ctrl, k, false), Some(b"\x1b[99;5u".to_vec()));
+        assert_eq!(key_to_bytes(Key::Tab, &ctrl, k, false), Some(b"\x1b[9;5u".to_vec()));
+        // El texto normal y las flechas no cambian; ⌥+2 sigue escribiendo @ en teclado español.
+        assert_eq!(key_to_bytes(Key::A, &shift, k, false), None);
+        assert_eq!(key_to_bytes(Key::Num2, &alt, k, false), None);
+        assert_eq!(key_to_bytes(Key::ArrowUp, &none, k, false), Some(b"\x1b[A".to_vec()));
+        // Con «todas las teclas como escape», también las letras.
+        let all = k | TermMode::REPORT_ALL_KEYS_AS_ESC;
+        assert_eq!(key_to_bytes(Key::A, &none, all, false), Some(b"\x1b[97u".to_vec()));
+        assert_eq!(key_to_bytes(Key::Enter, &none, all, false), Some(b"\x1b[13u".to_vec()));
+        // Sin el protocolo, ⇧⏎ sigue como antes.
+        assert_eq!(key_to_bytes(Key::Enter, &shift, TermMode::empty(), false), Some(b"\x1b\r".to_vec()));
     }
 }

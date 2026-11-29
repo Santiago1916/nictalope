@@ -20,6 +20,8 @@ pub struct PaneProc {
     /// Agente de IA detectado ("claude", "codex", "gemini", "agy"...).
     pub agent: Option<&'static str>,
     pub claude: Option<ClaudeInfo>,
+    /// Estado de cauce si la carpeta del panel tiene una instancia.
+    pub cauce: Option<crate::cauce::CauceInfo>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,7 +54,7 @@ pub struct Target {
 
 pub type Targets = Arc<Mutex<Vec<Target>>>;
 
-pub fn spawn(ctx: egui::Context) -> (Targets, Receiver<Snapshot>) {
+pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targets, Receiver<Snapshot>) {
     let targets: Targets = Arc::default();
     let (tx, rx) = mpsc::channel();
     let t = targets.clone();
@@ -64,7 +66,12 @@ pub fn spawn(ctx: egui::Context) -> (Targets, Receiver<Snapshot>) {
             let Ok(mut sys) = System::new() else { return };
             loop {
                 let list = t.lock().map(|l| l.clone()).unwrap_or_default();
-                let snap = scan(&mut sys, &list, &mut usage);
+                let mut snap = scan(&mut sys, &list, &mut usage);
+                if let Some(w) = &cauce {
+                    for p in snap.panes.values_mut() {
+                        p.cauce = p.cwd.as_deref().and_then(|c| w.info_for(c));
+                    }
+                }
                 if tx.send(snap).is_err() {
                     break;
                 }
@@ -149,7 +156,7 @@ fn scan(sys: &mut System, targets: &[Target], usage: &mut UsageCache) -> Snapsho
         let cwd = sys.process(cwd_pid).and_then(|p| p.cwd()).map(Path::to_path_buf);
         let claude =
             (agent == Some("claude")).then(|| usage.claude(t.claude_dir.as_deref(), cwd.as_deref(), t.session_id.as_deref()));
-        snap.panes.insert(t.pane, PaneProc { cwd, foreground, agent, claude });
+        snap.panes.insert(t.pane, PaneProc { cwd, foreground, agent, claude, cauce: None });
     }
     snap
 }
@@ -177,7 +184,8 @@ fn agent_kind(args: &str) -> Option<&'static str> {
     }
     let name = program_name(args);
     let script = program_name(arg(args, 1));
-    let runtime = matches!(name.as_str(), "node" | "bun" | "python" | "python3");
+    // Agentes lanzados por un runtime o por un script envoltorio (`sh ~/bin/claude`).
+    let runtime = matches!(name.as_str(), "node" | "bun" | "deno" | "python" | "python3" | "sh" | "bash" | "zsh");
     AGENTS.iter().find(|(bin, _)| name == *bin || (runtime && script == *bin)).map(|(_, kind)| *kind)
 }
 
@@ -236,6 +244,19 @@ impl UsageCache {
             total_tokens: u.total,
         }
     }
+}
+
+/// El transcript de una conversación de Claude (para el lector).
+pub fn transcript_path(claude_dir: Option<&Path>, cwd: Option<&Path>, session_id: &str) -> Option<PathBuf> {
+    let root = claude_dir.map(Path::to_path_buf).or_else(|| dirs::home_dir().map(|h| h.join(".claude")))?;
+    let projects = root.join("projects");
+    if let Some(cwd) = cwd {
+        let f = projects.join(slug(cwd)).join(format!("{session_id}.jsonl"));
+        if f.exists() {
+            return Some(f);
+        }
+    }
+    find_session(&projects, session_id)
 }
 
 pub fn slug(cwd: &Path) -> String {
@@ -342,6 +363,8 @@ mod tests {
         assert_eq!(agent_kind(&claude_win), Some("claude"));
         assert_eq!(agent_kind("Claude.exe"), Some("claude"));
         assert_eq!(agent_kind("-zsh"), None);
+        assert_eq!(agent_kind(&["/bin/sh", "/Users/x/bin/claude"].join(&SEP.to_string())), Some("claude"));
+        assert_eq!(agent_kind(&["zsh", "-l", "-i", "-c", "claude; exec zsh -l"].join(&SEP.to_string())), None);
         assert_eq!(program_name("-zsh"), "zsh");
     }
 

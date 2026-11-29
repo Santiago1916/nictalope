@@ -1,4 +1,5 @@
 //! Sugerencias "prueba esto": tarjetas en el sidebar con un botón que lo aplica en el momento.
+//! Los textos viven en i18n.rs (tip.<id>.title / .body / .button).
 
 #[derive(Clone, Copy, Debug)]
 pub enum TipAction {
@@ -7,75 +8,70 @@ pub enum TipAction {
     Launch(&'static str),
     SplitRight,
     OpenConfig,
+    Palette,
+    Search,
+    QuickSelect,
+    Review,
+    Compose,
+    Reader,
     None,
 }
 
 pub struct Tip {
     pub title: &'static str,
     pub body: &'static str,
+    /// Clave del texto del botón (si la sugerencia tiene una acción).
+    pub button: Option<&'static str>,
     pub action: TipAction,
-    pub button: &'static str,
+}
+
+macro_rules! tip {
+    ($id:literal, $action:expr) => {
+        Tip {
+            title: concat!("tip.", $id, ".title"),
+            body: concat!("tip.", $id, ".body"),
+            button: Some(concat!("tip.", $id, ".button")),
+            action: $action,
+        }
+    };
+    ($id:literal) => {
+        Tip { title: concat!("tip.", $id, ".title"), body: concat!("tip.", $id, ".body"), button: None, action: TipAction::None }
+    };
 }
 
 pub const TIPS: &[Tip] = &[
-    Tip {
-        title: "Adopta otra mascota",
-        body: "El gato también reacciona a tus agentes: camina cuando trabajan y celebra cuando terminan.",
-        action: TipAction::Pet("gato"),
-        button: "Traer al gato",
-    },
-    Tip {
-        title: "Temas en vivo",
-        body: "Pasa el mouse por los temas del selector para verlos antes de elegir. ⌘⌥T salta al siguiente.",
-        action: TipAction::Theme("tokyo-night"),
-        button: "Probar tokyo-night",
-    },
-    Tip {
-        title: "Claude en una pestaña",
-        body: "⌘⇧T abre Claude Code. Si cierras nictalope, la conversación vuelve sola al reabrir.",
-        action: TipAction::Launch("claude"),
-        button: "Abrir Claude",
-    },
-    Tip {
-        title: "Un agente a cada lado",
-        body: "⌘D divide a la derecha y ⌘⇧D abajo. ⌘⌥← y ⌘⌥→ te mueven entre paneles.",
-        action: TipAction::SplitRight,
-        button: "Dividir ahora",
-    },
-    Tip {
-        title: "Pestañas lado a lado",
-        body: "Arrastra una pestaña (o una sesión del sidebar) sobre el terminal y suéltala: queda en vista dividida.",
-        action: TipAction::None,
-        button: "",
-    },
-    Tip {
-        title: "Dibuja tu propia mascota",
-        body: "En [[pet.custom]] cada letra es un pixel. Guarda y aparece al instante.",
-        action: TipAction::OpenConfig,
-        button: "Abrir config",
-    },
-    Tip {
-        title: "Tokens a la vista",
-        body: "La barra de abajo muestra el contexto y el total de tokens de la sesión de Claude enfocada.",
-        action: TipAction::None,
-        button: "",
-    },
-    Tip {
-        title: "Otros agentes",
-        body: "Desde «Nueva sesión» lanzas Codex, Antigravity (agy) o Gemini. Agrega los tuyos en [[launchers]].",
-        action: TipAction::Launch("codex"),
-        button: "Abrir Codex",
-    },
-    Tip {
-        title: "Edita como en macOS",
-        body: "⌥← y ⌥→ saltan palabras, ⌘← y ⌘→ van al inicio y al final, ⌘⌫ borra la línea.",
-        action: TipAction::None,
-        button: "",
-    },
-    Tip {
-        title: "Modo fantasma",
-        body: "Un fantasma que pasea por abajo del terminal: cambia place = \"terminal\" en [pet].",
-        action: TipAction::Pet("fantasma"),
-        button: "Traer al fantasma",
-    },
+    tip!("palette", TipAction::Palette),
+    tip!("pet", TipAction::Pet("gato")),
+    tip!("theme", TipAction::Theme("tokyo-night")),
+    tip!("claude", TipAction::Launch("claude")),
+    tip!("split", TipAction::SplitRight),
+    tip!("search", TipAction::Search),
+    tip!("links"),
+    tip!("hints", TipAction::QuickSelect),
+    tip!("review", TipAction::Review),
+    tip!("compose", TipAction::Compose),
+    tip!("reader", TipAction::Reader),
+    tip!("drop_files"),
+    tip!("drag"),
+    tip!("cauce"),
+    tip!("custom_pet", TipAction::OpenConfig),
+    tip!("tokens"),
+    tip!("agents", TipAction::Launch("codex")),
+    tip!("edit"),
+    tip!("ghost", TipAction::Pet("fantasma")),
+    tip!("orchestrate"),
+    tip!("layouts"),
 ];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_tip_text_exists() {
+        crate::i18n::set(crate::i18n::Lang::Es);
+        for tip in super::TIPS {
+            for key in [Some(tip.title), Some(tip.body), tip.button].into_iter().flatten() {
+                assert_ne!(crate::i18n::t(key), key, "falta la traducción {key}");
+            }
+        }
+    }
+}
