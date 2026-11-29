@@ -6,7 +6,13 @@
 //!   `pmset -g assertions`.
 //! - Windows: `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` en un hilo propio que
 //!   vive lo que la app (el estado es del hilo y se va con el proceso).
-//! - Linux: `systemd-inhibit --what=idle … tail --pid=<nictalope>`: el hijo muere con la app.
+//! - Linux: `systemd-inhibit --what=idle:sleep --mode=block … sh -c 'read _'`, con la entrada del
+//!   `sh` por una tubería de nictalope: al soltar el bloqueo (o si la app muere) se cierra la tubería,
+//!   el `read` termina y `systemd-inhibit` con él; no queda nada huérfano. `idle` frena el reposo por
+//!   inactividad de logind y `sleep` el reposo en sí, venga de donde venga (GNOME/KDE lo piden por
+//!   logind): el menú de suspender avisa que nictalope lo impide (se puede forzar). Si logind no deja
+//!   bloquear `sleep` (polkit), se cae a solo `idle`. Si `systemd-inhibit` muere al arrancar (sin
+//!   logind, busybox) o después, el indicador no se muestra activo y se ve el error.
 //!
 //! Con la tapa cerrada, un portátil macOS duerme igual (salvo con corriente y monitor externo), y
 //! despertar del reposo a una hora (`sudo pmset repeat wakeorpoweron …`) pide sudo: nictalope no lo hace.
@@ -96,7 +102,78 @@ pub struct Inhibitor {
     #[cfg(target_os = "macos")]
     ids: Vec<u32>,
     #[cfg(target_os = "linux")]
-    child: std::process::Child,
+    holder: holder::Holder,
+}
+
+/// Un proceso que vive mientras nictalope le tenga abierta la entrada (una tubería): al cerrarla, o
+/// si nictalope muere, el proceso lee el fin de archivo y termina. Lo usa el inhibidor de Linux.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod holder {
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// Cuánto se mira, al arrancar, que no muera de una (sin logind, sin permiso).
+    const STARTUP_CHECK: Duration = Duration::from_millis(300);
+
+    pub struct Holder {
+        child: Child,
+        stdin: Option<ChildStdin>,
+    }
+
+    pub fn spawn(program: &str, args: &[String]) -> Result<Holder, String> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{program}: {e}"))?;
+        let stdin = child.stdin.take();
+        let until = Instant::now() + STARTUP_CHECK;
+        while Instant::now() < until {
+            if let Ok(Some(status)) = child.try_wait() {
+                let mut err = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = e.read_to_string(&mut err);
+                }
+                let err = err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+                return Err(format!("{program} terminó al arrancar ({status}) {err}").trim().to_string());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Lo que escriba después no se lee: se cierra para que no se llene la tubería.
+        drop(child.stderr.take());
+        Ok(Holder { child, stdin })
+    }
+
+    impl Holder {
+        pub fn alive(&mut self) -> bool {
+            matches!(self.child.try_wait(), Ok(None))
+        }
+
+        #[cfg(test)]
+        pub fn id(&self) -> u32 {
+            self.child.id()
+        }
+    }
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            // Fin de archivo: el `read` termina y el proceso sale solo.
+            drop(self.stdin.take());
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until {
+                if !matches!(self.child.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -187,18 +264,18 @@ impl Inhibitor {
         }
         #[cfg(target_os = "linux")]
         {
-            // `idle` cubre el reposo automático (y en la mayoría de los escritorios, el apagado de pantalla).
+            // `idle` cubre el reposo automático (y en la mayoría de los escritorios, el apagado de
+            // pantalla); `sleep`, el reposo pedido por el escritorio. Ver la nota del módulo.
             let _ = display;
-            let pid = std::process::id().to_string();
-            let child = std::process::Command::new("systemd-inhibit")
-                .args(["--what=idle", "--who=nictalope", &format!("--why={WHY}"), "--mode=block"])
-                .args(["tail", &format!("--pid={pid}"), "-f", "/dev/null"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(|e| format!("systemd-inhibit: {e}"))?;
-            Ok(Inhibitor { child })
+            let args = |what: &str| -> Vec<String> {
+                [&format!("--what={what}"), "--who=nictalope", &format!("--why={WHY}"), "--mode=block", "sh", "-c", "read _"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            };
+            let holder = holder::spawn("systemd-inhibit", &args("idle:sleep"))
+                .or_else(|_| holder::spawn("systemd-inhibit", &args("idle")))?;
+            Ok(Inhibitor { holder })
         }
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         {
@@ -217,10 +294,20 @@ impl Drop for Inhibitor {
         unsafe {
             win::SetThreadExecutionState(win::ES_CONTINUOUS);
         }
+        // Linux: soltar el `Holder` cierra la tubería y espera al proceso.
+    }
+}
+
+impl Inhibitor {
+    /// Sigue en pie (en Linux, `systemd-inhibit` puede morir: logind reiniciado, alguien lo mató).
+    pub fn alive(&mut self) -> bool {
         #[cfg(target_os = "linux")]
         {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            self.holder.alive()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
         }
     }
 }
@@ -337,6 +424,11 @@ fn run(inner: Arc<Inner>, upcoming: Arc<AtomicBool>) {
         if !want {
             failed_for = None;
         }
+        if held.as_mut().is_some_and(|(i, _)| !i.alive()) {
+            held = None;
+            failed_for = Some((c.mode, display));
+            *inner.error.lock().unwrap_or_else(|e| e.into_inner()) = Some("el bloqueo del reposo se cerró solo".into());
+        }
         inner.active.store(held.is_some(), Ordering::Relaxed);
         // Cada 20 s vuelve a mirar si hay activadores cerca; los cambios de modo lo despiertan antes.
         c = inner.wake.wait_timeout(c, Duration::from_secs(20)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
@@ -361,6 +453,23 @@ mod tests {
         assert_eq!(reason(Mode::Auto, true, true), Some(Reason::Agents));
         assert_eq!(reason(Mode::Auto, false, true), Some(Reason::Schedule));
         assert_eq!(reason(Mode::On, false, false), Some(Reason::Always));
+    }
+
+    /// El mecanismo del inhibidor de Linux: vive mientras la tubería esté abierta, muere al soltarlo
+    /// (sin huérfanos) y, si muere al arrancar, es un error (el indicador no se muestra activo).
+    #[cfg(unix)]
+    #[test]
+    fn holder_lives_while_the_pipe_is_open() {
+        let args = |s: &str| vec!["-c".to_string(), s.to_string()];
+        let mut h = holder::spawn("sh", &args("read _")).unwrap();
+        assert!(h.alive());
+        let pid = h.id() as i32;
+        drop(h);
+        // Seguro: solo pregunta si el proceso existe.
+        let gone = unsafe { libc::kill(pid, 0) } != 0;
+        assert!(gone, "el proceso sigue vivo tras soltar el bloqueo");
+        let err = holder::spawn("sh", &args("echo 'sin logind' >&2; exit 3")).err().unwrap();
+        assert!(err.contains("sin logind"), "{err}");
     }
 
     #[test]
