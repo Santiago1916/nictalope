@@ -19,6 +19,7 @@ mod image;
 mod keys;
 mod layout;
 mod mcp;
+mod metrics;
 mod orchestrate;
 mod palette;
 mod pane;

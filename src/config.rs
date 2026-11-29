@@ -32,6 +32,8 @@ pub struct Config {
     pub launchers: Vec<Launcher>,
     /// Perfiles de cuenta (Claude + GitHub + git). Ver profiles.rs.
     pub profiles: Vec<Profile>,
+    /// Panel de métricas: carpetas de Claude que se leen y precios. Ver metrics.rs.
+    pub metrics: crate::metrics::MetricsConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -302,6 +304,7 @@ impl Default for Config {
             recording: crate::record::RecordingConfig::default(),
             keys: HashMap::new(),
             profiles: Vec::new(),
+            metrics: crate::metrics::MetricsConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -415,6 +418,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("send_to_claude", "cmd+alt+k"),
     // Grabar el panel en asciicast (.cast) y detener la grabación.
     ("record", "cmd+shift+o"),
+    // Panel de métricas: tokens y costo de Claude Code por día, proyecto, modelo, agente y perfil.
+    ("metrics", "cmd+shift+u"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -593,6 +598,18 @@ opencode = true
 enabled = false
 url = ""                        # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
 
+# Panel de métricas (⌘⇧U): lee los transcripts de Claude Code de ~/.claude y de la carpeta de cada perfil.
+# [metrics]
+# home = true                   # leer ~/.claude además de los perfiles
+# dirs = ["~/otra-cuenta-claude"] # otras carpetas de Claude (CLAUDE_CONFIG_DIR)
+# Precios propios en USD por millón de tokens (prefijo del modelo); la caché sale de input si no la pones.
+# [metrics.prices."claude-opus-5-5"]
+# input = 4.0
+# output = 20.0
+# cache_write = 5.0             # escritura de 5 min (1,25× input)
+# cache_write_1h = 8.0          # escritura de 1 h (2× input)
+# cache_read = 0.2
+
 [window]
 padding = 8.0
 width = 1280.0
@@ -659,6 +676,7 @@ input = false                   # true = graba también lo que tecleas (cuidado:
 # send_to_claude = "cmd+alt+k"   # mandarle a Claude la selección o la línea de la revisión
 # record = "cmd+shift+o"         # grabar el panel en asciicast / detener la grabación
 # share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
+# metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"

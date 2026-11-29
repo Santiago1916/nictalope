@@ -48,7 +48,7 @@ impl App {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         p.paste(text);
         if !confirm {
-            self.pending_enter = Some((pane, Instant::now() + Duration::from_millis(150)));
+            self.orch.outbox.enter_at(pane, Instant::now() + Duration::from_millis(150));
         }
         self.focus_pane(pane);
     }

@@ -32,6 +32,7 @@ use crate::updates::{self, Release};
 
 mod composer_view;
 mod ide_view;
+mod metrics_view;
 mod orchestrate_view;
 mod plugins_view;
 mod project_view;
@@ -147,6 +148,8 @@ pub struct App {
     composer: Option<crate::composer::Composer>,
     /// Lector en markdown de las respuestas del agente.
     reader: Option<crate::reader::Reader>,
+    /// Panel de métricas de uso (ocupa el área del terminal).
+    metrics: Option<crate::metrics::Panel>,
     /// Flujos guardados: su lista para la barra y los diálogos de parámetros y de guardar.
     workflows: crate::workflows::State,
     drafts: HashMap<PaneId, String>,
@@ -312,6 +315,7 @@ impl App {
             review_kept: None,
             composer: None,
             reader: None,
+            metrics: None,
             workflows: Default::default(),
             drafts: HashMap::new(),
             prompt_history: crate::composer::History::load(),
@@ -775,7 +779,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 20] = [
+        let actions: [(Action, &'static str); 21] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -784,6 +788,7 @@ impl App {
             (Action::SendToClaude, "act.send_to_claude"),
             (Action::Record, rec_key),
             (Action::Share, "act.share"),
+            (Action::Metrics, "act.metrics"),
             (Action::NewTab, "act.new_tab"),
             (Action::NewClaude, "act.new_claude"),
             (Action::SplitRight, "act.split_right"),
@@ -1526,6 +1531,9 @@ impl App {
 
     fn reload_config(&mut self) {
         self.load_mcp();
+        if let Some(m) = self.metrics.as_mut() {
+            m.invalidate();
+        }
         let cfg = match config::load(self.theme_override.as_deref()) {
             Ok(c) => c,
             Err(e) => {
@@ -2059,6 +2067,7 @@ impl App {
                     self.open_reader(id);
                 }
             }
+            Action::Metrics => self.toggle_metrics(),
             Action::Review => {
                 if self.review.is_some() {
                     self.review = None;
@@ -3358,6 +3367,19 @@ impl App {
                 // "record": empieza a grabar el panel enfocado; "share": la tarjeta de su sesión.
                 Some("record") => self.run_action(Action::Record),
                 Some("share") => self.run_action(Action::Share),
+                // "metrics" o "metrics:project|model|agent|profile": abre el panel por esa dimensión.
+                Some(a) if a.starts_with("metrics") => {
+                    self.run_action(Action::Metrics);
+                    if let Some(m) = self.metrics.as_mut() {
+                        m.dim = match a.strip_prefix("metrics:") {
+                            Some("project") => crate::metrics::Dim::Project,
+                            Some("model") => crate::metrics::Dim::Model,
+                            Some("agent") => crate::metrics::Dim::Agent,
+                            Some("profile") => crate::metrics::Dim::Profile,
+                            _ => crate::metrics::Dim::Day,
+                        };
+                    }
+                }
                 // "workflow:Nombre|param=valor|…": abre el flujo con esos valores (Enter lo escribe).
                 Some(a) if a.starts_with("workflow:") => {
                     let mut parts = a["workflow:".len()..].split('|');
@@ -3650,6 +3672,17 @@ impl App {
             }
             return;
         }
+        // En el panel de métricas no se escribe en el terminal; Esc lo cierra.
+        if self.metrics.is_some() {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open && self.workflows.run.is_none() && self.workflows.save.is_none() {
+                self.close_metrics();
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // Con la barra de búsqueda abierta, el teclado es de ella.
         if self.palette.open {
             for a in actions {
@@ -3803,6 +3836,8 @@ impl eframe::App for App {
                 self.review_ui(ui)
             } else if self.reader.is_some() {
                 self.reader_ui(ui)
+            } else if self.metrics.is_some() {
+                self.metrics_ui(ui)
             } else {
                 self.terminals(ui)
             }
