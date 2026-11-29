@@ -9,16 +9,17 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent, Key,
-    Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent,
+    Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
 };
 
 use crate::config::{self, Config, DEFAULT_KEYS, hex};
+use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
 use crate::keys::{Action, Combo, key_to_bytes, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
 use crate::palette::{Choice, Item, Palette};
-use crate::pane::{Pane, Status, Theme};
+use crate::pane::{Mark, Pane, Status, Theme, View};
 use crate::pet::{self, Mood, Pet};
 use crate::platform::{self, IS_MAC};
 use crate::profiles;
@@ -123,6 +124,12 @@ pub struct App {
     filter: Filter,
     scroll_acc: HashMap<PaneId, f32>,
     last_click: Option<(Instant, egui::Pos2, u32)>,
+    /// Búsqueda en el historial (⌘F) y el panel donde se abrió.
+    term_search: Search,
+    search_pane: Option<PaneId>,
+    /// Selección rápida con etiquetas (⌘E).
+    hints: Option<(PaneId, Hints)>,
+    patterns: Patterns,
     /// Tema elegido en el selector (se guarda en state.json).
     theme_override: Option<String>,
     /// Área de terminales del último frame (para abrir paneles con el tamaño correcto).
@@ -207,6 +214,7 @@ struct DevHooks {
     enter_at: Option<Instant>,
     arranged: bool,
     palette: bool,
+    action: bool,
     shot: Option<PathBuf>,
 }
 
@@ -256,6 +264,10 @@ impl App {
             filter: Filter::All,
             scroll_acc: HashMap::new(),
             last_click: None,
+            term_search: Search::default(),
+            search_pane: None,
+            hints: None,
+            patterns: Patterns::new(),
             theme_override,
             last_area: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0)),
             last_saved: None,
@@ -507,6 +519,8 @@ impl App {
             TipAction::SplitRight => self.split(Dir::Row),
             TipAction::OpenConfig => self.run_action(Action::OpenConfig),
             TipAction::Palette => self.palette.toggle(),
+            TipAction::Search => self.run_action(Action::Search),
+            TipAction::QuickSelect => self.run_action(Action::QuickSelect),
             TipAction::None => {}
         }
     }
@@ -700,7 +714,9 @@ impl App {
             return;
         }
         let mut items = Vec::new();
-        let actions: [(Action, &'static str); 12] = [
+        let actions: [(Action, &'static str); 14] = [
+            (Action::Search, "act.search"),
+            (Action::QuickSelect, "act.quick_select"),
             (Action::NewTab, "act.new_tab"),
             (Action::NewClaude, "act.new_claude"),
             (Action::SplitRight, "act.split_right"),
@@ -1884,6 +1900,36 @@ impl App {
                 self.set_theme(themes::PRESETS[i]);
             }
             Action::Palette => self.palette.toggle(),
+            Action::Search => {
+                self.hints = None;
+                self.search_pane = self.focused_id();
+                self.term_search.open();
+                if let Some(p) = self.search_pane.and_then(|id| self.panes.get(&id)) {
+                    // Si había texto seleccionado, se busca eso.
+                    if let Some(sel) = p.selection_text().filter(|s| !s.contains('\n') && s.len() < 200) {
+                        self.term_search.query = sel;
+                    }
+                    let term = p.term.lock();
+                    self.term_search.refresh(&term);
+                    drop(term);
+                    if let Some(m) = self.term_search.current.clone() {
+                        p.scroll_to(*m.start());
+                    }
+                }
+            }
+            Action::QuickSelect => {
+                self.term_search.close();
+                let Some(id) = self.focused_id() else { return };
+                let Some(p) = self.panes.get(&id) else { return };
+                let found = self.patterns.visible(&p.term.lock());
+                if found.is_empty() {
+                    self.hints = None;
+                    self.toast(t("hints.none"));
+                } else {
+                    self.hints = Some((id, Hints::new(found)));
+                    self.toast(t("hints.help"));
+                }
+            }
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -2518,8 +2564,37 @@ impl App {
         let font = FontId::monospace(self.font_size);
         let pad = self.cfg.window.padding;
 
-        // Paneles.
         let mut focus_to = None;
+        // Archivos arrastrados desde el sistema: su ruta se pega en el panel de abajo (o el enfocado).
+        let (files_hovering, dropped) = ui.input(|i| {
+            (
+                !i.raw.hovered_files.is_empty(),
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let drop_target = if files_hovering || !dropped.is_empty() {
+            let pos = ui.ctx().pointer_hover_pos();
+            pos.and_then(|pos| rects.iter().find(|(_, r)| r.contains(pos)).map(|(id, _)| *id)).or(Some(focused))
+        } else {
+            None
+        };
+        if !dropped.is_empty()
+            && let Some(id) = drop_target
+            && let Some(p) = self.panes.get_mut(&id)
+        {
+            p.paste(&finder::quote_dropped(&dropped));
+            focus_to = Some(id);
+        }
+        let link_mod = ui.input(|i| if IS_MAC { i.modifiers.mac_cmd } else { i.modifiers.ctrl });
+        let mut open_link: Option<(PaneId, Found)> = None;
+        let mut search_rect = None;
+
+        // Paneles.
         for (id, rect) in &rects {
             let inner = rect.shrink(pad);
             let resp = ui.interact(*rect, Id::unique(("pane", *id)), Sense::click_and_drag());
@@ -2528,10 +2603,24 @@ impl App {
             let rows = (inner.height() / self.cell.y).floor() as usize;
             p.resize(cols, rows, self.cell);
 
-            // Ratón: selección y scroll.
+            // Ratón: selección y scroll. Con ⌘ (Ctrl fuera de macOS) los links y rutas se abren.
             let pointer = ui.input(|i| i.pointer.interact_pos());
+            let mut marks: Vec<Mark> = Vec::new();
+            let link = match (resp.hovered() && link_mod, ui.ctx().pointer_hover_pos()) {
+                (true, Some(pos)) => {
+                    let (point, _) = p.point_at(inner, self.cell, pos);
+                    let term = p.term.lock();
+                    hyperlink_at(&term, point).or_else(|| self.patterns.at(&term, point))
+                }
+                _ => None,
+            };
+            if let Some(f) = &link {
+                marks.push(Mark { range: f.range.clone(), bg: None, fg: Some(self.ui.accent), underline: true });
+            }
             if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-                if let Some(pos) = pointer {
+                if let Some(f) = link.clone() {
+                    open_link = Some((*id, f));
+                } else if let Some(pos) = pointer {
                     let now = Instant::now();
                     let clicks = match self.last_click {
                         Some((t, p0, n)) if now - t < Duration::from_millis(400) && p0.distance(pos) < 4.0 => (n % 3) + 1,
@@ -2561,13 +2650,69 @@ impl App {
                         p.scroll(lines);
                     }
                 }
-                ui.ctx().set_cursor_icon(CursorIcon::Text);
+                ui.ctx().set_cursor_icon(if link.is_some() { CursorIcon::PointingHand } else { CursorIcon::Text });
+            }
+
+            // Coincidencias de la búsqueda: todas suaves y la actual con el acento.
+            if self.term_search.open && self.search_pane == Some(*id) {
+                search_rect = Some(*rect);
+                let current = self.term_search.current.clone();
+                for m in self.term_search.visible(&p.term.lock()) {
+                    let is_current = current.as_ref().is_some_and(|c| c.start() == m.start());
+                    let (bg, fg) = if is_current {
+                        (self.ui.accent, Some(self.theme.bg))
+                    } else {
+                        (self.ui.accent.gamma_multiply(0.30), None)
+                    };
+                    marks.push(Mark { range: m, bg: Some(bg), fg, underline: false });
+                }
+            }
+            let hints = self.hints.as_ref().filter(|(hid, _)| hid == id).map(|(_, h)| h);
+            if let Some(h) = hints {
+                for (label, f) in &h.items {
+                    if label.starts_with(&h.typed) {
+                        marks.push(Mark {
+                            range: f.range.clone(),
+                            bg: Some(self.ui.accent.gamma_multiply(0.18)),
+                            fg: None,
+                            underline: true,
+                        });
+                    }
+                }
             }
 
             let is_focused = *id == focused && has_focus;
             let painter = ui.painter_at(*rect);
             painter.rect_filled(*rect, 0.0, self.theme.bg);
-            p.paint(&painter, inner, self.cell, &font, self.glyph_h, &self.theme, is_focused);
+            p.paint(&painter, inner, self.cell, &font, self.glyph_h, &self.theme, View { focused: is_focused, marks: &marks });
+            if let Some(h) = hints {
+                let offset = p.display_offset();
+                // La etiqueta tapa las primeras celdas del texto (como en kitty o WezTerm): ocupa la
+                // celda entera para que se lea igual que el resto de la terminal.
+                for (label, f) in h.items.iter().filter(|(l, _)| l.starts_with(&h.typed)) {
+                    let start = f.range.start();
+                    let at = egui::pos2(
+                        inner.left() + start.column.0 as f32 * self.cell.x,
+                        inner.top() + (start.line.0 + offset) as f32 * self.cell.y,
+                    );
+                    let w = label.chars().count() as f32 * self.cell.x;
+                    let r = Rect::from_min_size(at, vec2(w, self.cell.y)).expand2(vec2(2.0, 0.0)).intersect(inner);
+                    painter.rect_filled(r, CornerRadius::same(3), self.ui.accent);
+                    let rest = &label[h.typed.len()..];
+                    let text = format!("{}{rest}", " ".repeat(h.typed.len()));
+                    painter.text(r.center(), Align2::CENTER_CENTER, text, font.clone(), self.theme.bg);
+                }
+            }
+            if files_hovering && drop_target == Some(*id) {
+                painter.rect_filled(rect.shrink(4.0), CornerRadius::same(10), self.ui.accent.gamma_multiply(0.10));
+                painter.rect_stroke(
+                    rect.shrink(4.0),
+                    CornerRadius::same(10),
+                    Stroke::new(1.5, self.ui.accent),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(rect.center(), Align2::CENTER_CENTER, t("drop.files"), FontId::proportional(15.0), self.ui.text);
+            }
             let dim = ui.ctx().animate_bool(Id::unique(("pane-dim", *id)), multi && *id != focused);
             if dim > 0.0 {
                 painter.rect_filled(*rect, 0.0, Color32::from_black_alpha((50.0 * dim) as u8));
@@ -2648,6 +2793,16 @@ impl App {
                 self.apply_arrange(Arrange::Attach(*item, zone));
                 return;
             }
+        }
+
+        if let Some((id, f)) = open_link {
+            self.open_found(id, &f);
+        }
+        if let Some(rect) = search_rect {
+            self.search_bar(ui, rect);
+        } else if self.term_search.open && !self.search_pane.is_some_and(|id| rects.iter().any(|(r, _)| *r == id)) {
+            // El panel de la búsqueda ya no está a la vista (otra pestaña, se cerró).
+            self.term_search.close();
         }
 
         if let Some(id) = focus_to {
@@ -2737,6 +2892,46 @@ impl App {
                 p.write(vec![b'\r']);
             }
         }
+        // NICTALOPE_DEMO_ACTION="search:texto" o "hints": abre la búsqueda o la selección rápida
+        // a los NICTALOPE_DEMO_ACTION_MS (para las capturas).
+        if !self.dev.action && t > ms("NICTALOPE_DEMO_ACTION_MS", 3500) {
+            self.dev.action = true;
+            match std::env::var("NICTALOPE_DEMO_ACTION").ok().as_deref() {
+                Some("hints") => self.run_action(Action::QuickSelect),
+                // "click:línea:columna": lo mismo que ⌘ + clic en esa celda de la pantalla.
+                Some(a) if a.starts_with("click:") => {
+                    let mut it = a["click:".len()..].split(':').filter_map(|n| n.parse::<usize>().ok());
+                    if let (Some(line), Some(col), Some(id)) = (it.next(), it.next(), self.focused_id())
+                        && let Some(p) = self.panes.get(&id)
+                    {
+                        let term = p.term.lock();
+                        let offset = term.grid().display_offset() as i32;
+                        let point = alacritty_terminal::index::Point::new(
+                            alacritty_terminal::index::Line(line as i32 - offset),
+                            alacritty_terminal::index::Column(col),
+                        );
+                        let found = hyperlink_at(&term, point).or_else(|| self.patterns.at(&term, point));
+                        drop(term);
+                        eprintln!("demo click {line}:{col} -> {found:?}");
+                        if let Some(f) = found.filter(|f| f.kind != Kind::Url) {
+                            self.open_found(id, &f);
+                        }
+                    }
+                }
+                // "drop:ruta|ruta": lo mismo que soltar esos archivos sobre el panel enfocado.
+                Some(a) if a.starts_with("drop:") => {
+                    let paths: Vec<PathBuf> = a["drop:".len()..].split('|').map(PathBuf::from).collect();
+                    if let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id)) {
+                        p.paste(&finder::quote_dropped(&paths));
+                    }
+                }
+                Some(a) if a.starts_with("search:") => {
+                    self.term_search.query = a["search:".len()..].to_string();
+                    self.run_action(Action::Search);
+                }
+                _ => {}
+            }
+        }
         if self.dev.shot.is_some() {
             if t > ms("NICTALOPE_SHOT_DELAY_MS", 4500) {
                 let path = self.dev.shot.take().unwrap_or_default();
@@ -2779,6 +2974,103 @@ impl App {
         ui.ctx().request_repaint();
     }
 
+    /// Abre un link en el navegador o un `archivo:línea` en el editor.
+    fn open_found(&mut self, id: PaneId, f: &Found) {
+        match f.kind {
+            Kind::Url => platform::open(&f.text),
+            _ => {
+                let cwd = self.procs.get(&id).and_then(|x| x.cwd.clone());
+                let (path, line, col) = finder::split_location(&f.text, cwd.as_deref());
+                if path.exists() {
+                    platform::open_at(&path, line, col, self.cfg.terminal.editor.as_deref());
+                } else {
+                    self.toast(tf("link.missing", &[("p", &f.text)]));
+                }
+            }
+        }
+    }
+
+    /// Barra flotante de búsqueda arriba a la derecha del panel.
+    fn search_bar(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let Some(id) = self.search_pane else { return };
+        let width = 360.0_f32.min(rect.width() - 16.0);
+        let pos = egui::pos2(rect.right() - width - 8.0, rect.top() + 8.0);
+        let (accent, muted, surface, text) = (self.ui.accent, self.ui.muted, self.ui.surface, self.ui.text);
+        let mut close = false;
+        let mut step: Option<bool> = None;
+        let mut changed = false;
+        let focus = std::mem::take(&mut self.term_search.focus);
+        let count = match (self.term_search.query.is_empty(), self.term_search.total, self.term_search.index) {
+            (true, _, _) => String::new(),
+            (false, 0, _) => t("search.none").to_string(),
+            (false, n, Some(i)) => format!("{i}/{n}"),
+            (false, n, None) => n.to_string(),
+        };
+        egui::Area::new(Id::unique("search-bar")).fixed_pos(pos).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(surface)
+                .stroke(Stroke::new(1.0, accent.gamma_multiply(0.5)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.set_width(width - 16.0);
+                    ui.horizontal(|ui| {
+                        let edit = egui::TextEdit::singleline(&mut self.term_search.query)
+                            .id(Id::unique("search-input"))
+                            .hint_text(t("search.hint"))
+                            .frame(egui::Frame::NONE)
+                            .text_color(text)
+                            .desired_width(width - 150.0);
+                        let resp = ui.add(edit);
+                        if focus {
+                            resp.request_focus();
+                        }
+                        changed = resp.changed();
+                        let (enter, shift, esc) =
+                            ui.input(|i| (i.key_pressed(Key::Enter), i.modifiers.shift, i.key_pressed(Key::Escape)));
+                        if resp.lost_focus() && enter {
+                            step = Some(!shift);
+                            resp.request_focus();
+                        }
+                        if esc && (resp.has_focus() || resp.lost_focus()) {
+                            close = true;
+                        }
+                        ui.label(RichText::new(count).size(11.0).color(muted)).on_hover_text(t("search.help"));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let small = |s: &str| egui::Button::new(RichText::new(s).size(12.0).color(muted)).frame(false);
+                            if ui.add(small("✕")).clicked() {
+                                close = true;
+                            }
+                            if ui.add(small("↓")).on_hover_text(t("search.newer")).clicked() {
+                                step = Some(false);
+                            }
+                            if ui.add(small("↑")).on_hover_text(t("search.older")).clicked() {
+                                step = Some(true);
+                            }
+                        });
+                    });
+                });
+        });
+        if close {
+            self.term_search.close();
+            ui.memory_mut(|m| m.request_focus(Id::unique(TERM_ID)));
+            return;
+        }
+        let Some(p) = self.panes.get(&id) else { return };
+        if changed || step.is_some() {
+            let term = p.term.lock();
+            if changed {
+                self.term_search.refresh(&term);
+            } else if let Some(older) = step {
+                self.term_search.step(&term, older);
+            }
+            drop(term);
+            if let Some(m) = self.term_search.current.clone() {
+                p.scroll_to(*m.start());
+            }
+        }
+    }
+
     fn keyboard(&mut self, ui: &mut egui::Ui) {
         let term_id = Id::unique(TERM_ID);
         let events = ui.input(|i| i.events.clone());
@@ -2808,6 +3100,42 @@ impl App {
                     EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true },
                 )
             });
+        }
+
+        // Selección rápida: las letras eligen una etiqueta en vez de ir al programa.
+        if let Some((hid, hints)) = self.hints.as_mut() {
+            let hid = *hid;
+            let mut picked = None;
+            let mut cancel = false;
+            for ev in &events {
+                match ev {
+                    egui::Event::Key { key: Key::Escape, pressed: true, .. } => cancel = true,
+                    egui::Event::Text(t) => match hints.push(t) {
+                        HintResult::Pending => {}
+                        HintResult::Picked(text, paste) => picked = Some((text, paste)),
+                        HintResult::Cancel => cancel = true,
+                    },
+                    _ => {}
+                }
+            }
+            if let Some((text, paste)) = picked {
+                self.hints = None;
+                if paste {
+                    if let Some(p) = self.panes.get_mut(&hid) {
+                        p.paste(&text);
+                    }
+                } else {
+                    let short: String = text.chars().take(48).collect();
+                    self.ctx.copy_text(text);
+                    self.toast(tf("hints.copied", &[("t", &short)]));
+                }
+            } else if cancel {
+                self.hints = None;
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
         }
 
         // Con la barra de búsqueda abierta, el teclado es de ella.
@@ -2962,6 +3290,27 @@ impl eframe::App for App {
 }
 
 // -------------------------------------------------------------------- utilidades
+
+/// Link OSC 8 (los que imprimen `ls --hyperlink`, gh, los agentes...) bajo un punto, con su tramo en la línea.
+fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal::index::Point) -> Option<Found> {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Point};
+    let grid = term.grid();
+    let uri = grid[point].hyperlink()?.uri().to_string();
+    let same = |c: usize| grid[Point::new(point.line, Column(c))].hyperlink().is_some_and(|h| h.uri() == uri);
+    let mut start = point.column.0;
+    while start > 0 && same(start - 1) {
+        start -= 1;
+    }
+    let mut end = point.column.0;
+    while end + 1 < term.columns() && same(end + 1) {
+        end += 1;
+    }
+    let kind = if uri.starts_with("file://") { Kind::Path } else { Kind::Url };
+    let text =
+        uri.strip_prefix("file://").map(|rest| rest.find('/').map(|i| rest[i..].to_string()).unwrap_or_default()).unwrap_or(uri);
+    Some(Found { range: Point::new(point.line, Column(start))..=Point::new(point.line, Column(end)), text, kind })
+}
 
 fn leaves(node: &Node) -> Vec<PaneId> {
     let mut v = Vec::new();

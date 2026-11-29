@@ -7,6 +7,7 @@ mod app;
 mod bridge;
 mod cauce;
 mod config;
+mod finder;
 mod i18n;
 mod image;
 mod keys;
@@ -65,6 +66,7 @@ fn main() -> eframe::Result {
         .with_title("nictalope")
         .with_app_id("nictalope")
         .with_inner_size([cfg.window.width, cfg.window.height])
+        .with_drag_and_drop(true)
         .with_min_inner_size([480.0, 320.0]);
     if platform::IS_MAC {
         // macOS: contenido debajo de la barra de título transparente (los botones quedan sobre el sidebar).
@@ -82,6 +84,12 @@ fn main() -> eframe::Result {
 /// hijas": no guardan transcript (sin tokens ni retomado) y no ponen título. Se limpian antes
 /// de abrir cualquier shell. Lo que tengas en tu .zshrc se vuelve a cargar en cada panel.
 fn scrub_host_agent_env() {
+    // Las marcas de «estoy dentro de una sesión de Claude» nunca deben llegar a los paneles: con
+    // ellas el Claude de adentro se cree un subproceso y no guarda su conversación.
+    for k in ["CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"] {
+        // Seguro: corre al inicio de main, antes de crear cualquier hilo.
+        unsafe { std::env::remove_var(k) };
+    }
     if std::env::var_os("CLAUDECODE").is_none() {
         return;
     }

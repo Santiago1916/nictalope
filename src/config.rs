@@ -249,6 +249,9 @@ pub struct TerminalConfig {
     pub close_on_exit: bool,
     /// Al abrir nictalope, recrear las pestañas y retomar las conversaciones de los agentes.
     pub restore_sessions: bool,
+    /// Comando para abrir `archivo:línea` con ⌘ + clic, con `{file}`, `{line}` y `{col}`.
+    /// Vacío = VS Code, Cursor o Zed si están instalados; si no, la app del sistema.
+    pub editor: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -352,6 +355,7 @@ impl Default for TerminalConfig {
             idle_after_ms: 1500,
             close_on_exit: true,
             restore_sessions: true,
+            editor: None,
         }
     }
 }
@@ -371,6 +375,9 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("next_theme", "cmd+alt+t"),
     // Barra de búsqueda: Ctrl+Espacio (en macOS ⌃Espacio suele cambiar el teclado, por eso también ⌘P).
     ("palette", "ctrl+space,cmd+p"),
+    // Buscar en el historial y selección rápida (copiar links, rutas y hashes con una etiqueta).
+    ("search", "cmd+f"),
+    ("quick_select", "cmd+e"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -556,6 +563,7 @@ option_as_alt = false           # true = ⌥+letra manda Meta (rompe @ # | en te
 idle_after_ms = 1500            # sin salida durante esto => la sesión pasa a "Waiting"
 close_on_exit = true
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
+# editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
@@ -588,6 +596,8 @@ restore_sessions = true         # al reabrir, recrea pestañas y retoma las conv
 # prev_tab = "cmd+shift+[,ctrl+shift+tab"
 # next_theme = "cmd+alt+t"
 # palette = "ctrl+space,cmd+p"
+# search = "cmd+f"               # buscar en el historial (Enter: anterior, ⇧Enter: siguiente)
+# quick_select = "cmd+e"         # etiquetas sobre links, rutas y hashes: la letra copia, en mayúscula pega
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"

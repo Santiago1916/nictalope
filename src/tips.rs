@@ -9,6 +9,8 @@ pub enum TipAction {
     SplitRight,
     OpenConfig,
     Palette,
+    Search,
+    QuickSelect,
     None,
 }
 
@@ -40,6 +42,10 @@ pub const TIPS: &[Tip] = &[
     tip!("theme", TipAction::Theme("tokyo-night")),
     tip!("claude", TipAction::Launch("claude")),
     tip!("split", TipAction::SplitRight),
+    tip!("search", TipAction::Search),
+    tip!("links"),
+    tip!("hints", TipAction::QuickSelect),
+    tip!("drop_files"),
     tip!("drag"),
     tip!("cauce"),
     tip!("custom_pet", TipAction::OpenConfig),

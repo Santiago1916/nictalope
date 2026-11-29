@@ -50,6 +50,59 @@ pub fn open(target: &str) {
     };
 }
 
+/// Abre `archivo:línea:columna`: con el comando de `[terminal] editor` si hay uno, si no con
+/// VS Code, Cursor o Zed (que saben saltar a la línea), y si no con la app del sistema.
+pub fn open_at(path: &Path, line: Option<u32>, col: Option<u32>, editor: Option<&str>) {
+    let file = path.to_string_lossy().to_string();
+    let (l, c) = (line.unwrap_or(1).to_string(), col.unwrap_or(1).to_string());
+    if let Some(tpl) = editor.map(str::trim).filter(|e| !e.is_empty()) {
+        let mut parts = tpl.split_whitespace().map(|p| p.replace("{file}", &file).replace("{line}", &l).replace("{col}", &c));
+        if let Some(prog) = parts.next() {
+            let prog = which(&prog).map(|p| p.to_string_lossy().to_string()).unwrap_or(prog);
+            let _ = Command::new(prog).args(parts).spawn();
+            return;
+        }
+    }
+    if line.is_some() && path.is_file() {
+        for (bin, goto) in [("code", true), ("cursor", true), ("zed", false)] {
+            if let Some(exe) = editor_cli(bin) {
+                let target = format!("{file}:{l}:{c}");
+                let mut cmd = Command::new(exe);
+                if goto {
+                    cmd.arg("-g");
+                }
+                let _ = cmd.arg(target).spawn();
+                return;
+            }
+        }
+    }
+    open(&file);
+}
+
+/// El comando de un editor aunque no esté en el PATH: VS Code y Cursor no instalan `code` / `cursor`
+/// solos, pero lo traen dentro de la app.
+fn editor_cli(bin: &str) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(p) = which(bin) {
+        return Some(p);
+    }
+    let home = dirs::home_dir().unwrap_or_default();
+    let inside: &[&str] = match bin {
+        "code" if cfg!(target_os = "macos") => &["Visual Studio Code.app/Contents/Resources/app/bin/code"],
+        "cursor" if cfg!(target_os = "macos") => &["Cursor.app/Contents/Resources/app/bin/cursor"],
+        "zed" if cfg!(target_os = "macos") => &["Zed.app/Contents/MacOS/cli"],
+        "code" if cfg!(windows) => &["Microsoft VS Code/bin/code.cmd"],
+        "cursor" if cfg!(windows) => &["cursor/resources/app/bin/cursor.cmd"],
+        _ => &[],
+    };
+    let roots: Vec<PathBuf> = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs")).into_iter().collect()
+    } else {
+        vec![PathBuf::from("/Applications"), home.join("Applications")]
+    };
+    roots.iter().flat_map(|r| inside.iter().map(move |i| r.join(i))).find(|p| p.is_file())
+}
+
 /// Abre un archivo de texto en el editor del sistema.
 pub fn open_text(path: &Path) {
     let _ = if cfg!(target_os = "macos") {
