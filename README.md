@@ -71,6 +71,28 @@ La TUI corta los bloques de código y no deja copiarlos enteros. **⌘⇧M** (o 
 
 ![Lector en markdown con tabla y bloque de código](docs/img/reader.png)
 
+### Plugins: suma lo que quieras sin que pese
+Lo opcional no vive en el binario. Un plugin es una carpeta con un `plugin.toml` en `~/.config/nictalope/plugins/` que puede sumar:
+- acciones a ⌘P;
+- servidores MCP para tus agentes;
+- prompts para el compositor;
+- comandos que corren cuando un agente termina, edita un archivo o pide permiso;
+- textos en la barra de estado.
+
+No hay motor de scripts: todo son comandos externos. Ninguno corre hasta que apruebas el plugin viendo exactamente qué puede ejecutar, y si el plugin cambia, te pregunta otra vez.
+
+```bash
+nictalope plugin add plugins/playwright
+```
+
+```bash
+nictalope plugin list
+```
+
+El de Playwright trae los tests con UI, `codegen`, el último reporte y el MCP de Playwright para que Claude maneje el navegador. El formato está en [docs/PLUGINS.md](docs/PLUGINS.md).
+
+![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
+
 ### Temas con vista previa en vivo
 Ocho temas incluidos, con el negro minimalista por defecto. Pasas el mouse por uno y lo ves al instante. Aquí, tokyo-night, catppuccin-mocha, dracula y github-light:
 
@@ -109,6 +131,7 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Revisión de cambios** (⌘⇧R): el diff de la sesión del agente, con comentarios por línea que vuelven a él como un prompt.
 - **Compositor de prompts** (⌘⇧E): varias líneas, `@archivos`, biblioteca de prompts y `/comandos`, e historial.
 - **Lector en markdown** (⌘⇧M): las respuestas de Claude con formato y un botón para copiar cada bloque de código.
+- **Plugins declarativos**: acciones en ⌘P, MCP para los agentes, prompts, comandos ante eventos y segmentos en la barra de estado; nada corre hasta que lo apruebas. Viene uno de Playwright.
 - **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
   - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.
   - Al elegir un archivo con Claude en el panel, inserta `@ruta`; en un shell pega la ruta.
