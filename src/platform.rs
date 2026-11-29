@@ -144,3 +144,55 @@ pub fn node() -> Option<std::path::PathBuf> {
     }
     found.into_iter().next()
 }
+
+/// Busca un ejecutable (p. ej. `claude`) en el PATH y en las carpetas habituales de nvm, Volta,
+/// Homebrew y `~/.local/bin`, porque desde el Dock o el menú de apps no siempre está el PATH del shell.
+pub fn which(name: &str) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let cmd = if cfg!(windows) { format!("{name}.cmd") } else { String::new() };
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            for candidate in [&exe, &cmd] {
+                let p = dir.join(candidate);
+                if !candidate.is_empty() && p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    let home = dirs::home_dir()?;
+    let mut found: Vec<PathBuf> = [
+        home.join(".local/bin").join(&exe),
+        home.join(".volta/bin").join(&exe),
+        PathBuf::from("/opt/homebrew/bin").join(&exe),
+        PathBuf::from("/usr/local/bin").join(&exe),
+    ]
+    .into_iter()
+    .filter(|p| p.is_file())
+    .collect();
+    if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+        let mut v: Vec<PathBuf> =
+            rd.filter_map(|e| e.ok()).map(|e| e.path().join("bin").join(&exe)).filter(|p| p.is_file()).collect();
+        v.sort();
+        found.extend(v.pop());
+    }
+    found.into_iter().next()
+}
+
+/// Aviso al celular por HTTP (ntfy u otro servicio que acepte un POST con texto). Opt-in.
+pub fn push(url: &str, title: &str, body: &str) {
+    if url.is_empty() || !url.starts_with("https://") {
+        return;
+    }
+    let (url, title, body) = (url.to_string(), title.to_string(), body.to_string());
+    std::thread::spawn(move || {
+        let _ = Command::new(curl())
+            .args(["-fsS", "-m", "8", "-H"])
+            .arg(format!("Title: {title}"))
+            .arg("-d")
+            .arg(body)
+            .arg(url)
+            .output();
+    });
+}

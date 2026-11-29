@@ -185,6 +185,20 @@ paths = ["~/Documents/Working"]
 
 «Nueva sesión» pregunta con qué perfil abrir, y los paneles en esas carpetas lo eligen solos. El sidebar y la barra de estado muestran el perfil y la cuenta de GitHub de cada panel.
 
+## Puente con Claude Code: estado exacto, aprobaciones y cuotas
+
+Al abrir Claude desde nictalope (Nueva sesión, ⌘⇧T, la barra de búsqueda o al retomar), nictalope le pasa sus hooks y su statusLine con `--settings`. Tu `settings.json` no se toca, y tus hooks y plugins siguen funcionando porque los hooks se suman.
+
+- **Estado exacto:** trabajando, esperando, pide permiso o listo, avisado por Claude y no deducido de la salida.
+- **Bandeja «Te necesitan»:** cuando Claude pide permiso, aparece en el sidebar con **Permitir**, **En la sesión** y **Denegar**, sin buscar la pestaña. Si no contestas, Claude muestra su prompt de siempre.
+- **Cuotas reales:** 5 h y 7 días, más el costo de la sesión en la barra de estado, con aviso al pasar el 80 %.
+- **Tareas y subagentes:** «tareas 3/7 · subagentes 2» debajo de cada sesión, y aviso cuando compacta.
+- **Choques:** si dos agentes editan el mismo archivo, te avisa.
+- **Sesiones en segundo plano** (`claude --bg`): aparecen en el sidebar con un botón para abrirlas (`claude attach`).
+- **Avisos al celular (opcional):** con [ntfy](https://ntfy.sh), en `[integrations.push]`, cuando un agente termina o pide permiso y la ventana no está al frente.
+
+El canal es local (`127.0.0.1` con un token secreto por ejecución). Se apaga con `[integrations.claude] hooks = false`. Si escribes `claude` a mano en un shell, esa sesión no tiene hooks; ábrela desde nictalope para tener todo esto.
+
 ## MCP compartido entre agentes
 
 Declara tus servidores MCP una sola vez en `~/.config/nictalope/mcp.toml` (en Windows, `%APPDATA%\nictalope\mcp.toml`). nictalope se los pasa a cada agente al abrirlo, sin tocar la configuración de cada uno:

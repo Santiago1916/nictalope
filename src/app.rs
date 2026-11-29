@@ -157,6 +157,32 @@ pub struct App {
     mcp: Vec<crate::mcp::McpServer>,
     secret_dialog: Option<SecretDialog>,
     confirm: Option<Confirm>,
+    /// Canal local con los hooks de los agentes.
+    bridge: Option<crate::bridge::Bridge>,
+    bridge_rx: Option<Receiver<crate::bridge::BridgeEvent>>,
+    /// Pedidos de permiso esperando respuesta en el sidebar.
+    approvals: Vec<Approval>,
+    /// Cuotas ya avisadas (ventana, reinicio), para no repetir el aviso.
+    quota_warned: Vec<(&'static str, i64)>,
+    /// Sesiones en segundo plano de Claude (`claude agents --json`).
+    bg_sessions: Arc<std::sync::Mutex<Vec<BgSession>>>,
+}
+
+struct Approval {
+    pane: PaneId,
+    tool: String,
+    summary: String,
+    suggestions: serde_json::Value,
+    reply: Sender<String>,
+    at: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub struct BgSession {
+    id: String,
+    name: String,
+    state: String,
+    cwd: String,
 }
 
 #[derive(Default)]
@@ -177,6 +203,7 @@ enum Confirm {
 struct DevHooks {
     started: Option<Instant>,
     typed: bool,
+    enter_at: Option<Instant>,
     arranged: bool,
     palette: bool,
     shot: Option<PathBuf>,
@@ -256,7 +283,19 @@ impl App {
             mcp: Vec::new(),
             secret_dialog: None,
             confirm: None,
+            bridge: None,
+            bridge_rx: None,
+            approvals: Vec::new(),
+            quota_warned: Vec::new(),
+            bg_sessions: Arc::default(),
         };
+        if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
+            app.bridge = Some(b);
+            app.bridge_rx = Some(rx);
+        }
+        if app.cfg.integrations.claude.background {
+            spawn_bg_watcher(app.bg_sessions.clone(), ctx.clone());
+        }
         app.load_mcp();
         i18n::set(i18n::resolve(app.lang_override.as_deref().unwrap_or(&app.cfg.ui.language)));
         if app.cfg.updates.check && std::env::var_os("NICTALOPE_SCREENSHOT").is_none() {
@@ -1127,7 +1166,26 @@ impl App {
             self.toast(tf("secret.missing", &[("names", &i.missing_secrets.join(", "))]));
         }
         let command = inj.as_ref().map(|i| i.command.as_str()).or(command);
-        let extra_env = inj.as_ref().map(|i| i.env.clone()).unwrap_or_default();
+        let mut extra_env = inj.as_ref().map(|i| i.env.clone()).unwrap_or_default();
+        // Canal de los hooks: cualquier agente del panel puede avisarle a nictalope.
+        if let Some(b) = &self.bridge {
+            extra_env.insert("NICTALOPE_HOOK_ADDR".into(), b.addr.clone());
+            extra_env.insert("NICTALOPE_HOOK_TOKEN".into(), b.token.clone());
+        }
+        // Claude abierto desde nictalope: sus hooks y statusLine van por --settings (tu settings.json no se toca).
+        let with_hooks;
+        let command = match command {
+            Some(c) if self.cfg.integrations.claude.hooks && crate::mcp::agent_of(c) == Some("claude") => {
+                match claude_settings_file() {
+                    Some(path) => {
+                        with_hooks = format!("{c} --settings {}", crate::mcp::shell_quote(&path.to_string_lossy()));
+                        Some(with_hooks.as_str())
+                    }
+                    None => Some(c),
+                }
+            }
+            other => other,
+        };
         let mcp_servers = inj.as_ref().map(|i| i.servers.clone()).unwrap_or_default();
         match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), extra_env, self.tx.clone(), self.ctx.clone()) {
             Ok(mut p) => {
@@ -1406,6 +1464,287 @@ impl App {
 
     // ---------------------------------------------------------------- eventos
 
+    fn drain_bridge(&mut self, window_focused: bool) {
+        let Some(rx) = &self.bridge_rx else { return };
+        let events: Vec<_> = rx.try_iter().collect();
+        for ev in events {
+            self.handle_bridge(ev, window_focused);
+        }
+        // Los pedidos que Claude ya dejó de esperar se quitan (Claude muestra su propio prompt).
+        self.approvals.retain(|a| a.at.elapsed() < crate::bridge::PERMISSION_WAIT && self.panes.contains_key(&a.pane));
+    }
+
+    fn handle_bridge(&mut self, ev: crate::bridge::BridgeEvent, window_focused: bool) {
+        let pay = &ev.payload;
+        let name = if self.panes.contains_key(&ev.pane) { self.display_name(ev.pane) } else { String::new() };
+        let Some(p) = self.panes.get_mut(&ev.pane) else {
+            if let Some(r) = ev.reply {
+                let _ = r.send(String::new());
+            }
+            return;
+        };
+        let h = p.hook.get_or_insert_with(Default::default);
+        match ev.event.as_str() {
+            "SessionStart" => {
+                if let Some(sid) = pay["session_id"].as_str() {
+                    p.session_id = Some(sid.to_string());
+                }
+                h.working = false;
+            }
+            "UserPromptSubmit" => {
+                h.working = true;
+                h.needs_permission = false;
+            }
+            "Stop" => {
+                h.working = false;
+                h.needs_permission = false;
+                h.subagents.clear();
+                h.last_message = pay["last_assistant_message"].as_str().map(str::to_string);
+            }
+            "Notification" => match pay["notification_type"].as_str() {
+                Some("permission_prompt") => h.needs_permission = true,
+                Some("idle_prompt") | Some("agent_completed") => h.working = false,
+                _ => {}
+            },
+            "SubagentStart" => h.subagents.push(pay["agent_type"].as_str().unwrap_or("subagente").to_string()),
+            "SubagentStop" => {
+                let kind = pay["agent_type"].as_str().unwrap_or("");
+                if let Some(i) =
+                    h.subagents.iter().position(|a| a == kind).or(if h.subagents.is_empty() { None } else { Some(0) })
+                {
+                    h.subagents.remove(i);
+                }
+            }
+            "TaskCreated" => {
+                let id = pay["task_id"].as_str().unwrap_or("").to_string();
+                let subject = pay["task_subject"].as_str().unwrap_or("").to_string();
+                h.tasks.retain(|(t, _, _)| *t != id);
+                h.tasks.push((id, subject, false));
+            }
+            "TaskCompleted" => {
+                let id = pay["task_id"].as_str().unwrap_or("");
+                if let Some(t) = h.tasks.iter_mut().find(|(t, _, _)| t == id) {
+                    t.2 = true;
+                }
+            }
+            "PreCompact" => h.compacting = true,
+            "PostCompact" => h.compacting = false,
+            "PostToolUse" => {
+                let file =
+                    pay["tool_input"]["file_path"].as_str().or(pay["tool_input"]["notebook_path"].as_str()).map(str::to_string);
+                if let Some(f) = file {
+                    if !h.files.contains(&f) {
+                        h.files.push(f.clone());
+                        if h.files.len() > 300 {
+                            h.files.remove(0);
+                        }
+                    }
+                    // Choque: otro agente ya editó ese mismo archivo en esta ejecución.
+                    let me = ev.pane;
+                    let other = self
+                        .panes
+                        .iter()
+                        .find(|(id, o)| **id != me && o.hook.as_ref().is_some_and(|oh| oh.files.contains(&f)))
+                        .map(|(id, _)| *id);
+                    if let Some(o) = other {
+                        let other_name = self.display_name(o);
+                        let short =
+                            std::path::Path::new(&f).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(f.clone());
+                        self.toast(tf("clash.toast", &[("a", &name), ("b", &other_name), ("file", &short)]));
+                    }
+                }
+            }
+            "PermissionRequest" => {
+                h.needs_permission = true;
+                let tool = pay["tool_name"].as_str().unwrap_or("?").to_string();
+                let input = &pay["tool_input"];
+                let summary = input["command"]
+                    .as_str()
+                    .or(input["file_path"].as_str())
+                    .or(input["url"].as_str())
+                    .or(input["pattern"].as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| input.to_string());
+                let approvals_on = self.cfg.integrations.claude.approvals;
+                match ev.reply {
+                    Some(reply) if approvals_on => {
+                        if !window_focused {
+                            let msg = tf("approvals.notify", &[("agent", &name), ("tool", &tool)]);
+                            platform::notify("nictalope", &msg);
+                            if self.cfg.integrations.push.enabled {
+                                platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
+                            }
+                        }
+                        self.approvals.push(Approval {
+                            pane: ev.pane,
+                            tool,
+                            summary: summary.chars().take(300).collect(),
+                            suggestions: pay["permission_suggestions"].clone(),
+                            reply,
+                            at: Instant::now(),
+                        });
+                    }
+                    Some(reply) => {
+                        let _ = reply.send(String::new());
+                    }
+                    None => {}
+                }
+            }
+            "StatusLine" => {
+                let q = &mut h.quota;
+                q.model = pay["model"]["display_name"].as_str().map(str::to_string);
+                q.cost_usd = pay["cost"]["total_cost_usd"].as_f64();
+                q.context_pct = pay["context_window"]["used_percentage"].as_f64();
+                let window = |w: &str| -> Option<(f64, i64)> {
+                    let r = &pay["rate_limits"][w];
+                    Some((r["used_percentage"].as_f64()?, r["resets_at"].as_i64().unwrap_or(0)))
+                };
+                q.five_hour = window("five_hour");
+                q.seven_day = window("seven_day");
+                // Aviso una vez por ventana al pasar el 80 %.
+                for (key, label, value) in [("5h", "quota.window5", q.five_hour), ("7d", "quota.window7", q.seven_day)] {
+                    if let Some((pct, reset)) = value
+                        && pct >= 80.0
+                        && !self.quota_warned.contains(&(key, reset))
+                    {
+                        self.quota_warned.push((key, reset));
+                        let msg = tf("quota.warn", &[("p", &format!("{pct:.0}")), ("w", t(label)), ("t", &until(reset))]);
+                        self.toast(msg.clone());
+                        if !window_focused {
+                            platform::notify("nictalope", &msg);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn answer_approval(&mut self, index: usize, decision: &str) {
+        if index >= self.approvals.len() {
+            return;
+        }
+        let a = self.approvals.remove(index);
+        let json = match decision {
+            "allow" => crate::bridge::allow(),
+            "session" => crate::bridge::allow_for_session(&a.suggestions),
+            _ => crate::bridge::deny(t("approvals.denied_msg")),
+        };
+        let _ = a.reply.send(json);
+        if let Some(h) = self.panes.get_mut(&a.pane).and_then(|p| p.hook.as_mut()) {
+            h.needs_permission = false;
+        }
+    }
+
+    /// Tarjeta «Te necesitan»: los pedidos de permiso de los agentes, para responder sin buscar la pestaña.
+    fn approvals_card(&mut self, ui: &mut egui::Ui) {
+        if self.approvals.is_empty() {
+            return;
+        }
+        let mut answer = None;
+        let mut jump = None;
+        egui::Frame::new()
+            .fill(self.ui.surface)
+            .stroke(Stroke::new(1.0, self.ui.working.gamma_multiply(0.7)))
+            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("⚠ {}", tf("approvals.title", &[("n", &self.approvals.len().to_string())])))
+                        .size(12.0)
+                        .strong()
+                        .color(self.ui.working),
+                );
+                for (i, a) in self.approvals.iter().enumerate() {
+                    ui.add_space(6.0);
+                    let who = self.panes.get(&a.pane).map(|_| self.display_name(a.pane)).unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::Label::new(RichText::new(truncate(&who, 34)).size(10.5).color(self.ui.muted))
+                                .sense(Sense::click()),
+                        )
+                        .clicked()
+                    {
+                        jump = Some(a.pane);
+                    }
+                    ui.label(
+                        RichText::new(format!("{} · {}", a.tool, truncate(&a.summary, 70)))
+                            .monospace()
+                            .size(11.0)
+                            .color(self.ui.text),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(t("approvals.allow")).size(11.0))
+                                    .fill(lift(self.ui.surface, 0.06)),
+                            )
+                            .clicked()
+                        {
+                            answer = Some((i, "allow"));
+                        }
+                        if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
+                            answer = Some((i, "session"));
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(t("approvals.deny")).size(11.0).color(Color32::from_rgb(255, 120, 120)),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            answer = Some((i, "deny"));
+                        }
+                    });
+                }
+            });
+        ui.add_space(8.0);
+        if let Some((i, d)) = answer {
+            self.answer_approval(i, d);
+        }
+        if let Some(id) = jump {
+            self.focus_pane(id);
+        }
+    }
+
+    /// Sesiones en segundo plano de Claude, con un clic para abrirlas en una pestaña.
+    fn background_section(&mut self, ui: &mut egui::Ui) {
+        let list = self.bg_sessions.lock().map(|l| l.clone()).unwrap_or_default();
+        if list.is_empty() {
+            return;
+        }
+        ui.label(RichText::new(t("bg.title")).size(11.0).color(self.ui.muted));
+        let mut open = None;
+        for s in &list {
+            ui.horizontal(|ui| {
+                let color = match s.state.as_str() {
+                    "working" => self.ui.working,
+                    "blocked" => Color32::from_rgb(255, 160, 90),
+                    "done" => self.ui.done,
+                    _ => self.ui.muted,
+                };
+                ui.label(RichText::new("●").size(10.0).color(color));
+                ui.label(
+                    RichText::new(truncate(if s.name.is_empty() { &s.id } else { &s.name }, 22)).size(11.5).color(self.ui.text),
+                )
+                .on_hover_text(format!("{} · {}", s.state, s.cwd));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new(t("bg.attach")).size(10.5)).frame(false)).clicked() {
+                        open = Some(s.clone());
+                    }
+                });
+            });
+        }
+        ui.add_space(8.0);
+        if let Some(s) = open {
+            let cwd = Some(PathBuf::from(&s.cwd)).filter(|p| p.is_dir());
+            self.new_tab_in(cwd, Some(&format!("claude attach {}", s.id)), None);
+        }
+    }
+
     fn drain_events(&mut self) {
         let mut exited = Vec::new();
         let mut notes: Vec<String> = Vec::new();
@@ -1467,10 +1806,17 @@ impl App {
         let mut any_working = false;
         for (id, p) in self.panes.iter_mut() {
             let agent = self.procs.get(id).and_then(|x| x.agent);
-            let active = p.last_activity.is_some_and(|t| t.elapsed() < idle);
+            // Con hooks, el estado es el que avisa el agente; si no, se deduce de la salida reciente.
+            let active = match &p.hook {
+                Some(h) => h.working && !h.needs_permission,
+                None => p.last_activity.is_some_and(|t| t.elapsed() < idle),
+            };
             let seen = window_focused && (Some(*id) == focused || visible.contains(id));
             let prev = p.status;
+            let asking = p.hook.as_ref().is_some_and(|h| h.needs_permission);
             p.status = match (agent, active) {
+                // Pidiendo permiso no terminó: espera tu respuesta.
+                _ if asking => Status::Waiting,
                 (_, true) => Status::Working,
                 (Some(_), false) if !seen && matches!(prev, Status::Working | Status::Done) => Status::Done,
                 (Some(_), false) => Status::Waiting,
@@ -1478,6 +1824,10 @@ impl App {
             };
             if prev == Status::Working && p.status == Status::Done && !window_focused {
                 notify_done(agent.unwrap_or("agente"), &p.title);
+                if self.cfg.integrations.push.enabled {
+                    let msg = tf("notify.done", &[("agent", agent.unwrap_or("agente"))]);
+                    platform::push(&self.cfg.integrations.push.url, "nictalope", &format!("{msg} · {}", clean_title(&p.title)));
+                }
             }
             any_working |= p.status == Status::Working;
         }
@@ -1684,6 +2034,27 @@ impl App {
                 // Con cauce, la tarea que tiene tomada el runner de este agente.
                 let task =
                     agent.and_then(|a| proc.and_then(|x| x.cauce.as_ref()).and_then(|c| c.task_for(a)).map(str::to_string));
+                let sub = match &p.hook {
+                    Some(h) if h.needs_permission => t("status.permission").to_string(),
+                    Some(h) => {
+                        let mut s = sub;
+                        let done = h.tasks.iter().filter(|x| x.2).count();
+                        if !h.tasks.is_empty() {
+                            s = format!(
+                                "{s} · {}",
+                                tf("status.tasks", &[("done", &done.to_string()), ("all", &h.tasks.len().to_string())])
+                            );
+                        }
+                        if !h.subagents.is_empty() {
+                            s = format!("{s} · {}", tf("status.subagents", &[("n", &h.subagents.len().to_string())]));
+                        }
+                        if h.compacting {
+                            s = format!("{s} · {}", t("status.compacting"));
+                        }
+                        s
+                    }
+                    None => sub,
+                };
                 let sub = match (agent, &task) {
                     (Some(a), Some(t)) => format!("{a} · {sub} · {t}"),
                     (Some(a), None) => format!("{a} · {sub}"),
@@ -1720,6 +2091,9 @@ impl App {
             }
         });
         ui.add_space(8.0);
+
+        self.approvals_card(ui);
+        self.background_section(ui);
 
         let q = self.search.to_lowercase();
         entries.retain(|e| {
@@ -2087,6 +2461,21 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(small(format!("{}×{}", p.cols, p.rows)));
+                if let Some(q) = p.hook.as_ref().map(|h| &h.quota) {
+                    let warn = Color32::from_rgb(255, 170, 90);
+                    for (key, value) in [("quota.seven", q.seven_day), ("quota.five", q.five_hour)] {
+                        if let Some((pct, reset)) = value {
+                            let color = if pct >= 80.0 { warn } else { muted };
+                            ui.label(
+                                RichText::new(format!("{} ·", tf(key, &[("p", &format!("{pct:.0}"))]))).size(11.0).color(color),
+                            )
+                            .on_hover_text(tf("quota.resets", &[("t", &until(reset))]));
+                        }
+                    }
+                    if let Some(c) = q.cost_usd {
+                        ui.label(small(format!("${c:.2} ·")));
+                    }
+                }
                 if let Some(c) = proc.and_then(|x| x.claude.as_ref()) {
                     if c.total_tokens > 0 {
                         ui.label(small(format!("Σ {} tokens ·", fmt_tokens(c.total_tokens))));
@@ -2276,6 +2665,14 @@ impl App {
         let started = *self.dev.started.get_or_insert_with(Instant::now);
         let t = started.elapsed();
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
+        // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
+        // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
+        if let Ok(decision) = std::env::var("NICTALOPE_DEMO_APPROVE")
+            && !self.approvals.is_empty()
+            && t > ms("NICTALOPE_DEMO_APPROVE_MS", 15000)
+        {
+            self.answer_approval(0, &decision);
+        }
         // NICTALOPE_DEMO_PALETTE="texto": abre la barra de búsqueda con esa consulta.
         if !self.dev.palette && t > Duration::from_millis(1200) {
             self.dev.palette = true;
@@ -2296,7 +2693,22 @@ impl App {
             if let Ok(text) = std::env::var("NICTALOPE_TYPE")
                 && let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id))
             {
-                p.write(text.replace("\\n", "\r").into_bytes());
+                // Un Enter final se manda aparte: las TUIs toman un texto largo como pegado y el Enter
+                // pegado sería un salto de línea, no «enviar».
+                let (body, enter) = match text.strip_suffix("\\n") {
+                    Some(b) => (b.to_string(), true),
+                    None => (text.clone(), false),
+                };
+                p.write(body.replace("\\n", "\r").into_bytes());
+                self.dev.enter_at = enter.then(|| Instant::now() + Duration::from_millis(900));
+            }
+        }
+        if let Some(at) = self.dev.enter_at
+            && Instant::now() >= at
+        {
+            self.dev.enter_at = None;
+            if let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id)) {
+                p.write(vec![b'\r']);
             }
         }
         if self.dev.shot.is_some() {
@@ -2468,6 +2880,8 @@ impl eframe::App for App {
             self.reload_config();
         }
         self.drain_events();
+        let focused_now = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
+        self.drain_bridge(focused_now);
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
 
@@ -2661,4 +3075,68 @@ pub fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Res
         out.extend_from_slice(&[px.b(), px.g(), px.r(), px.a()]);
     }
     std::fs::write(path, out)
+}
+
+/// Settings por sesión para `claude --settings` (se escriben una vez por ejecución, 0600).
+fn claude_settings_file() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let path = config::data_dir().join("hooks/claude-settings.json");
+    let json = crate::bridge::claude_settings(&exe.to_string_lossy());
+    state::write_private(&path, &serde_json::to_string_pretty(&json).ok()?);
+    Some(path)
+}
+
+/// Lista las sesiones en segundo plano de Claude cada 15 s (si `claude` está instalado).
+fn spawn_bg_watcher(out: Arc<std::sync::Mutex<Vec<BgSession>>>, ctx: egui::Context) {
+    let _ = std::thread::Builder::new().name("nictalope-bg".into()).spawn(move || {
+        let Some(claude) = platform::which("claude") else { return };
+        loop {
+            let list = std::process::Command::new(&claude)
+                .args(["agents", "--json", "--all"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+                .map(|v| {
+                    v.as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| s["kind"].as_str() == Some("background"))
+                        .filter_map(|s| {
+                            Some(BgSession {
+                                id: s["id"].as_str()?.to_string(),
+                                name: s["name"].as_str().unwrap_or("").to_string(),
+                                state: s["state"].as_str().unwrap_or("").to_string(),
+                                cwd: s["cwd"].as_str().unwrap_or("").to_string(),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if let Ok(mut l) = out.lock() {
+                if *l.iter().map(|s| (&s.id, &s.state)).collect::<Vec<_>>()
+                    != list.iter().map(|s| (&s.id, &s.state)).collect::<Vec<_>>()
+                {
+                    ctx.request_repaint();
+                }
+                *l = list;
+            }
+            std::thread::sleep(Duration::from_secs(15));
+        }
+    });
+}
+
+/// "2 h 10 min" hasta un instante Unix.
+fn until(epoch: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let s = (epoch - now).max(0);
+    let (h, m) = (s / 3600, (s % 3600) / 60);
+    if h >= 24 {
+        format!("{} d {} h", h / 24, h % 24)
+    } else if h > 0 {
+        format!("{h} h {m} min")
+    } else {
+        format!("{m} min")
+    }
 }
