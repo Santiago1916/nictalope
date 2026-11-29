@@ -14,6 +14,12 @@ git clone https://github.com/Santiago1916/nictalope.git && cd nictalope
 
 El hook valida cada mensaje de commit antes de crearlo.
 
+En Linux hacen falta los paquetes de desarrollo de X11, Wayland y OpenGL para compilar:
+
+```bash
+sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+```
+
 ## Ramas
 
 | Rama | Para qué | Recibe PRs de | Cómo se fusiona |
@@ -40,10 +46,11 @@ Las dos ramas principales están protegidas: no se puede pushear directo, borrar
 ```
 
 - **Tipos:** `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
-- **Alcances habituales:** `pane`, `render`, `keys`, `sidebar`, `pet`, `profiles`, `sessions`, `config`, `themes`, `updates`, `ci`.
-- `!` después del tipo marca un cambio incompatible: `feat(config)!: rename [ui] to [interface]`.
+- **Alcances (`[a-z0-9-]+`):** minúsculas, números y guiones. Habituales: `pane`, `render`, `keys`, `sidebar`, `pet`, `profiles`, `sessions`, `config`, `themes`, `settings`, `api`, `plugins`, `schedule`, `awake`, `vault`, `secrets`, `bridge`, `mcp`, `workflows`, `attempts`, `flight`, `a11y`, `updates`, `ci`.
+- `!` después del tipo (o del alcance) marca un cambio incompatible: `feat(config)!: rename [ui] to [interface]`.
+- El sufijo ` (#123)` que agrega GitHub al hacer squash no cuenta para el tope de 72 caracteres.
 - El cuerpo explica el qué y el porqué.
-- Sin trailers de autoría de herramientas de IA (`Co-Authored-By: Claude…`, "Generated with…"). El hook y el CI los rechazan.
+- Sin trailers de autoría de herramientas de IA (`Co-Authored-By: Claude…`, `Copilot`, `Anthropic`, `OpenAI`, "Generated with…"). El hook (`scripts/check-commit.sh`) y el CI los rechazan.
 
 Ejemplos:
 
@@ -52,6 +59,15 @@ feat(pet): add a fox that reacts to agent status
 fix(keys): keep ⌥ typing @ on Spanish keyboards
 docs: explain account profiles
 ```
+
+## Estructura
+
+- `src/main.rs` — punto de entrada y subcomandos del CLI (`hook`, `statusline`, `split|send|read-screen|notify|list`, `secret`, `plugin`, `schedule`, `--export-icon`, `--version`).
+- `src/app.rs` y `src/app/*_view.rs` — ventana `eframe`/`egui`, sidebar y cada vista en su módulo.
+- `src/*.rs` — lógica por dominio sin acoplarse a `egui` donde es posible (`pane`, `layout`, `distribution`, `config`, `settings`, `bridge`, `agent_bridge`, `api`, `plugins`, `plugin_files`, `mcp`, `secrets`, `secrets_guard`, `vault`, `schedule`, `awake`, `workflows`, `project`, `metrics`, `flight`, `attempts`, `i18n`, `platform`…). Detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- `plugins/` — plugins incluidos en el binario (`archify`, `playwright`; ver [docs/PLUGINS.md](docs/PLUGINS.md)).
+- `scripts/` — `install.sh` / `install.ps1`, `setup-hooks.sh`, `check-commit.sh`, `ui-smoke.sh` y `ui-shot.py`.
+- `docs/` — guías por tema, principios, seguridad y guía de revisión.
 
 ## Traducciones
 
@@ -76,7 +92,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Los tres corren en CI y deben pasar, igual que la verificación de commits.
+Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) junto con `cargo build --release`, `--export-icon` y `scripts/check-commit.sh`, y deben pasar.
 
 ## Pautas
 
@@ -87,28 +103,29 @@ Los tres corren en CI y deben pasar, igual que la verificación de commits.
 - **Memoria:** mide antes y después con `footprint -p $(pgrep -x nictalope)` si tocas el render o los buffers.
 - **Config:** si agregas una opción, ponla en la plantilla de `src/config.rs` (con su comentario) y en el README.
 - **Pruebas con la app real** (variables de entorno):
-  - `NICTALOPE_SCREENSHOT=/tmp/x.bmp` guarda una captura de la ventana y la cierra; `NICTALOPE_SHOT_DELAY_MS` dice cuándo.
+  - `NICTALOPE_SCREENSHOT=/tmp/x.bmp` guarda una captura BMP de 32 bits de la ventana y la cierra; `NICTALOPE_SHOT_DELAY_MS` dice cuándo.
   - `NICTALOPE_LAUNCH="claude --model haiku"` y `NICTALOPE_CWD=~/proyecto` abren la primera pestaña con un comando y en esa carpeta.
-  - `NICTALOPE_TYPE='texto\n'` (con `NICTALOPE_TYPE_DELAY_MS`) teclea en el panel.
-  - `NICTALOPE_DEMO_ARRANGE=1` arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
+  - `NICTALOPE_TYPE='texto\n'` (con `NICTALOPE_TYPE_DELAY_MS`) teclea en el panel, y `NICTALOPE_DEMO_INPUT='cmd+p'` (con `NICTALOPE_DEMO_INPUT_MS`) simula atajos o clics en la interfaz.
+  - `NICTALOPE_DEMO_ARRANGE=1` (con `NICTALOPE_DEMO_SECOND`) arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
   - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` aíslan la configuración y el estado.
-  - `NICTALOPE_DEMO_ACTION` abre una vista (`reader`, `flight`, `metrics`, `review:archivo:línea:texto`…); `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_READER` les pasan un transcript.
+  - `NICTALOPE_DEMO_ACTION` (con `NICTALOPE_DEMO_ACTION_MS`) abre una vista (`reader`, `flight`, `metrics`, `review:archivo:línea:texto`…); `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_READER` les pasan un transcript; `NICTALOPE_DEMO_SETTINGS` (con `NICTALOPE_DEMO_SETTINGS_MS`) abre Ajustes en una pestaña (`design`, `layout`, `colors`, `pet`, `window`, `privacy`, `keys`, `schedule`, `plugins`).
 
 ## Prueba de humo de la interfaz
 
-`scripts/ui-smoke.sh` abre la app real una vez por escenario (arranque con texto, paleta ⌘P, Ajustes en Diseño y en Distribución, lector, métricas, grabadora de vuelo con un transcript sintético, revisión de un diff y vista dividida) y guarda una captura de cada uno. Falla si la app se cae o entra en pánico, si la captura no se generó, si sale de un solo color o si es igual a la del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia; no lee `~/.claude` ni tu `.zshrc`.
+`scripts/ui-smoke.sh` abre la app real una vez por escenario (`arranque`, `paleta`, `ajustes-diseno`, `ajustes-distribucion`, `lector`, `metricas`, `vuelo`, `revision` y `split`) y guarda una captura de cada uno. Falla si la app se cae, se cuelga o entra en pánico, si la captura no se generó, si sale chica o casi de un solo color, o si difiere en menos de 1 % de píxeles respecto del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia con un transcript sintético; no lee `~/.claude` ni tu `.zshrc`.
 
 ```bash
-cargo build && scripts/ui-smoke.sh
+scripts/ui-smoke.sh
 ```
 
+- Sin `--bin`, usa `target/debug/nictalope` (y corre `cargo build` si todavía no existe).
 - Las capturas (PNG), los logs y `summary.md` quedan en `target/ui-smoke/`. Míralas antes de abrir un PR que toque la interfaz.
-- `--only paleta,revision` corre solo esos escenarios (`--list` los muestra), `--bin` prueba otro binario y `--out` cambia la carpeta.
-- `UI_SMOKE_DELAY_MS` (6000) dice cuándo se toma la captura y `UI_SMOKE_TIMEOUT` (60 s) cuándo se da la app por colgada.
-- Solo necesita `bash`, `git` y `python3` (biblioteca estándar: la conversión a PNG la hace `scripts/ui-shot.py`). En Linux sin pantalla: `xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh`. En Windows, desde Git Bash.
+- `--only paleta,revision` corre solo esos escenarios (`--list` los muestra), `--bin <ruta>` prueba otro binario, `--out <carpeta>` cambia la salida y `-h`/`--help` muestra la ayuda.
+- `UI_SMOKE_DELAY_MS` (`6000` por defecto) dice cuándo se toma la captura y `UI_SMOKE_TIMEOUT` (`60` s) cuándo se da la app por colgada. Si existe `GITHUB_STEP_SUMMARY`, agrega ahí la tabla.
+- Solo necesita `bash`, `git` y `python3` >= 3.8 (biblioteca estándar: `scripts/ui-shot.py` genera el transcript sintético, valida el BMP y lo convierte a PNG). En Linux sin pantalla: `xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh`. En Windows, desde Git Bash.
 - Para un escenario nuevo, agrega una línea a `SCENARIOS` en el script con las variables `NICTALOPE_DEMO_*` que lo arman (si falta un gancho, súmalo en la vista, mínimo y comentado).
 
-En la CI, el job `ui` corre el script en Linux (Xvfb + Mesa llvmpipe), macOS y Windows con el binario que ya compiló `build`, sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run.
+En la CI (`.github/workflows/ci.yml`), el job `build` compila y pasa los tests en los 4 sistemas (`macos-apple-silicon`, `macos-intel`, `linux` y `windows`, exigidos por `check`). Detrás corre el job `ui` en Linux (Xvfb + Mesa `llvmpipe`), macOS Apple Silicon (con App Nap desactivado) y Windows con el binario `release` que ya compiló `build` (`UI_SMOKE_DELAY_MS=8000`, `UI_SMOKE_TIMEOUT=90`), sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run.
 
 No se comparan contra capturas de referencia: las fuentes y el render cambian entre máquinas. Si más adelante hace falta, la forma razonable es guardar referencias por sistema en `docs/img/ui-ref/<sistema>/` y comparar con tolerancia (por ejemplo, fracción de píxeles que difieren más de un umbral de color, o un hash perceptual), como aviso en el resumen y no como falla.
 

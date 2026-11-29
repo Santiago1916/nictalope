@@ -11,7 +11,7 @@ un clic.
 
 - **Desde el sidebar:** cuando el panel enfocado está en una carpeta del repo, aparece la tarjeta
   «*repo* trae un layout» con el botón **Abrir**. La ✕ la esconde hasta que cierres nictalope.
-- **Desde la barra de búsqueda** (Ctrl+Espacio o ⌘P): «Abrir el layout del proyecto».
+- **Desde la barra de búsqueda** (Ctrl+Espacio o ⌘P; Ctrl+Shift+P en Linux y Windows): «Abrir el layout del proyecto».
 - **Con un atajo propio:** no trae uno de fábrica; puedes asignarle uno en `[keys]`, por ejemplo
   `project_layout = "cmd+alt+l"`.
 
@@ -81,10 +81,20 @@ split = "right"
 
 ## Errores y límites
 
-- Un campo mal escrito (`comand`), un `split` que no es `right` ni `down`, o un nodo con `command` y
-  `panes` a la vez son errores: nictalope los muestra en la barra de estado y no abre nada. Al
-  abrirlo de nuevo, ya corregido, el aviso se va.
+- Un archivo sin ningún `[[tab]]`, un campo mal escrito (`comand`), un `split` que no es `right` ni
+  `down`, un nodo con `command`/`cwd`/`focus` y `panes` a la vez (o con `split`/`sizes` sin `panes`),
+  o un `sizes` con cantidad distinta a `panes` o valores `<= 0` son errores: nictalope los muestra en
+  la barra de estado y no abre nada. Al abrirlo de nuevo, ya corregido, el aviso se va. (Cada corte
+  de `sizes` se acota entre 5 % y 95 %.)
 - Un archivo abre como máximo 12 paneles.
-- Los comandos que empiezan con `claude` reciben los hooks de nictalope igual que cualquier sesión
-  (estado en el sidebar, aprobaciones, lector). Los servidores de `mcp.toml` se agregan a los agentes
-  como siempre.
+- Los agentes abiertos desde el layout (`claude`, `codex`, `agy`, `opencode`) reciben el puente de
+  nictalope igual que cualquier sesión (estado en el sidebar, aprobaciones, lector, IDE de Claude).
+  Los servidores de `mcp.toml` y de los plugins activos se agregan a los agentes como siempre.
+
+## Diferencia con las distribuciones de la ventana
+
+En **⚙ Ajustes › Distribución** (y en ⌘P) hay ocho distribuciones de ventana (`clasico`, `enfoque`,
+`compacto`, `derecha`, `destacado`, `columnas`, `mosaico` y `pila`): acomodan el sidebar y la forma
+de los paneles de una pestaña, y con `[layout] default` definen cómo nacen las pestañas nuevas de
+⌘T (abriendo shells vacíos). `.nictalope.toml`, en cambio, es propio de cada repositorio: declara
+sus pestañas, carpetas, comandos y perfiles exactos, sin verse afectado por `[layout] default`.
