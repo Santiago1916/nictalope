@@ -170,7 +170,12 @@ impl App {
             Err(e) => (Config::default(), Some(e)),
         };
         let (watcher, cfg_rx) = config::watch(ctx.clone());
-        let (targets, mon_rx) = sessions::spawn(ctx.clone());
+        let cauce_watcher = cfg
+            .integrations
+            .cauce
+            .enabled
+            .then(|| crate::cauce::Watcher::spawn(Duration::from_secs(cfg.integrations.cauce.interval_secs.max(5))));
+        let (targets, mon_rx) = sessions::spawn(ctx.clone(), cauce_watcher);
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             theme: Theme::from_config(&cfg),
@@ -793,6 +798,10 @@ impl App {
 
     fn new_tab_with(&mut self, command: Option<&str>, profile: Option<String>) {
         let cwd = self.focused_cwd();
+        self.new_tab_in(cwd, command, profile);
+    }
+
+    fn new_tab_in(&mut self, cwd: Option<PathBuf>, command: Option<&str>, profile: Option<String>) {
         let size = self.grid_size(self.last_area);
         if let Some(id) = self.spawn_pane(cwd, command, size, profile) {
             self.tabs.push(Tab { root: Node::Leaf(id), focused: id });
@@ -1232,6 +1241,28 @@ impl App {
                 }
             });
         });
+        // Si el panel enfocado está en un repo con cauce, sus recorridos se abren en la raíz del repo.
+        let cauce_here = self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.clone());
+        if let Some(c) = cauce_here {
+            let mut flow = None;
+            ui.horizontal(|ui| {
+                ui.menu_button(RichText::new("◆  cauce").size(12.0).color(self.ui.muted), |ui| {
+                    for (cmd, what) in [
+                        ("/onboard", "Conocer el proyecto y escribir la primera épica"),
+                        ("/flow", "Evaluar una intención y proponer su épica"),
+                        ("/autobuild", "Ejecutar una tarea ya promovida"),
+                    ] {
+                        if ui.button(format!("{cmd}  ·  {what}")).clicked() {
+                            flow = Some(cmd);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if let Some(cmd) = flow {
+                self.new_tab_in(Some(c.repo.clone()), Some(&format!("claude \"{cmd}\"")), None);
+            }
+        }
         if let Some((cmd, profile)) = launch {
             self.new_tab_with(Some(&cmd), profile);
         }
@@ -1255,11 +1286,17 @@ impl App {
             for id in leaves(&tab.root) {
                 let Some(p) = self.panes.get(&id) else { continue };
                 let proc = self.procs.get(&id);
+                // Con cauce se agrupa por el repo de la instancia, no por la subcarpeta del panel.
                 let group = proc
-                    .and_then(|x| x.cwd.as_ref())
-                    .and_then(|c| c.file_name())
+                    .and_then(|x| x.cauce.as_ref())
+                    .and_then(|c| c.repo.file_name())
                     .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "~".into());
+                    .unwrap_or_else(|| {
+                        proc.and_then(|x| x.cwd.as_ref())
+                            .and_then(|c| c.file_name())
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "~".into())
+                    });
                 let agent = proc.and_then(|x| x.agent);
                 let sub = match (p.status, agent) {
                     (Status::Working, _) => "Working".to_string(),
@@ -1269,9 +1306,13 @@ impl App {
                         proc.and_then(|x| x.foreground.clone()).filter(|f| !is_shell(f)).unwrap_or_else(|| "idle".into())
                     }
                 };
-                let sub = match agent {
-                    Some(a) => format!("{a} · {sub}"),
-                    None => sub,
+                // Con cauce, la tarea que tiene tomada el runner de este agente.
+                let task =
+                    agent.and_then(|a| proc.and_then(|x| x.cauce.as_ref()).and_then(|c| c.task_for(a)).map(str::to_string));
+                let sub = match (agent, &task) {
+                    (Some(a), Some(t)) => format!("{a} · {sub} · {t}"),
+                    (Some(a), None) => format!("{a} · {sub}"),
+                    (None, _) => sub,
                 };
                 let profile = p.profile.as_ref().map(|name| {
                     let color =
@@ -1331,7 +1372,36 @@ impl App {
             .max_height(ui.available_height() - self.sidebar_reserved())
             .show(ui, |ui| {
                 for (group, items) in &groups {
-                    ui.label(RichText::new(group).size(11.0).color(self.ui.muted));
+                    let cauce = items.iter().find_map(|e| self.procs.get(&e.id).and_then(|p| p.cauce.clone()));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(group).size(11.0).color(self.ui.muted));
+                        if let Some(c) = &cauce {
+                            let mut parts = Vec::new();
+                            if c.human_pending > 0 {
+                                parts.push(format!("{} por decidir", c.human_pending));
+                            }
+                            if c.inbox > 0 {
+                                parts.push(format!("{} en inbox", c.inbox));
+                            }
+                            if c.recurring_due > 0 {
+                                parts.push(format!("{} vencida", c.recurring_due));
+                            }
+                            let color = if c.error.is_some() { self.ui.muted } else { self.ui.accent };
+                            let r = ui.label(RichText::new("◆ cauce").size(10.5).color(color));
+                            if !parts.is_empty() {
+                                ui.label(RichText::new(parts.join(" · ")).size(10.5).color(self.ui.working));
+                            }
+                            let claims = c.claims.iter().map(|(r, t)| format!("{r}: {t}")).collect::<Vec<_>>().join("\n");
+                            let detail = match &c.error {
+                                Some(e) => format!("cauce en {}\n{e}", short_path(&c.root)),
+                                None if claims.is_empty() => {
+                                    format!("cauce en {}\nNingún agente tiene una tarea tomada.", short_path(&c.root))
+                                }
+                                None => format!("cauce en {}\nTareas tomadas:\n{claims}", short_path(&c.root)),
+                            };
+                            r.on_hover_text(detail);
+                        }
+                    });
                     ui.add_space(2.0);
                     for e in items {
                         let selected = Some(e.id) == focused;
@@ -1615,6 +1685,11 @@ impl App {
         ui.horizontal_centered(|ui| {
             let muted = self.ui.muted;
             let small = |t: String| RichText::new(t).size(11.0).color(muted);
+            if let (Some(agent), Some(c)) = (proc.and_then(|x| x.agent), proc.and_then(|x| x.cauce.as_ref()))
+                && let Some(task) = c.task_for(agent)
+            {
+                ui.label(RichText::new(format!("◆ {task}")).size(11.0).color(self.ui.accent));
+            }
             if let Some(name) = &p.profile {
                 let prof = profiles::by_name(&self.cfg, name);
                 let color = prof.and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.accent);
