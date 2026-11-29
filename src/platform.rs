@@ -1,0 +1,115 @@
+//! Todo lo que cambia entre macOS, Linux y Windows, en un solo lugar.
+
+use std::path::Path;
+use std::process::Command;
+
+pub const IS_MAC: bool = cfg!(target_os = "macos");
+
+/// Fuentes monoespaciadas del sistema, en orden de preferencia.
+pub fn mono_fonts() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc"]
+    } else if cfg!(windows) {
+        &["C:\\Windows\\Fonts\\CascadiaMono.ttf", "C:\\Windows\\Fonts\\CascadiaCode.ttf", "C:\\Windows\\Fonts\\consola.ttf"]
+    } else {
+        &[
+            "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        ]
+    }
+}
+
+/// Fuentes de respaldo para los símbolos que usan los agentes (⏺ ✻ ⎿ ◐ ...).
+pub fn symbol_fonts() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &["/System/Library/Fonts/Apple Symbols.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"]
+    } else if cfg!(windows) {
+        &["C:\\Windows\\Fonts\\seguisym.ttf", "C:\\Windows\\Fonts\\segoeui.ttf"]
+    } else {
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+        ]
+    }
+}
+
+/// Abre una URL o un archivo con la app predeterminada.
+pub fn open(target: &str) {
+    let _ = if cfg!(target_os = "macos") {
+        Command::new("open").arg(target).spawn()
+    } else if cfg!(windows) {
+        Command::new("cmd").args(["/C", "start", "", target]).spawn()
+    } else {
+        Command::new("xdg-open").arg(target).spawn()
+    };
+}
+
+/// Abre un archivo de texto en el editor del sistema.
+pub fn open_text(path: &Path) {
+    let _ = if cfg!(target_os = "macos") {
+        Command::new("open").arg("-t").arg(path).spawn()
+    } else if cfg!(windows) {
+        Command::new("notepad").arg(path).spawn()
+    } else {
+        Command::new("xdg-open").arg(path).spawn()
+    };
+}
+
+/// Notificación de escritorio.
+pub fn notify(title: &str, body: &str) {
+    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>().replace(['"', '\''], "’");
+    let (title, body) = (clean(title), clean(body));
+    let _ = if cfg!(target_os = "macos") {
+        Command::new("osascript").arg("-e").arg(format!("display notification \"{body}\" with title \"{title}\"")).spawn()
+    } else if cfg!(windows) {
+        let script = format!(
+            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+             $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+             $x = $t.GetElementsByTagName('text'); $x[0].AppendChild($t.CreateTextNode('{title}')) > $null; $x[1].AppendChild($t.CreateTextNode('{body}')) > $null; \
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))"
+        );
+        Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).spawn()
+    } else {
+        Command::new("notify-send").args(["--app-name=nictalope", &title, &body]).spawn()
+    };
+}
+
+/// Lee texto del portapapeles (para Ctrl+Shift+V en Linux y Windows; en macOS llega como evento).
+pub fn clipboard_text() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
+}
+
+/// Comando para actualizar una instalación hecha desde el código.
+pub fn update_command(repo_dir: &str) -> String {
+    if cfg!(windows) {
+        format!("cd \"{repo_dir}\"; git pull; .\\scripts\\install.ps1")
+    } else {
+        format!("cd \"{repo_dir}\" && git pull && ./scripts/install.sh")
+    }
+}
+
+/// `curl` viene con macOS, Linux y Windows 10+.
+pub fn curl() -> &'static str {
+    if cfg!(windows) {
+        "curl.exe"
+    } else if Path::new("/usr/bin/curl").exists() {
+        "/usr/bin/curl"
+    } else {
+        "curl"
+    }
+}
+
+/// Dónde puede estar `gh` (desde el Dock/menú de apps no siempre está el PATH del shell).
+pub fn gh_candidates() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["gh.exe", "C:\\Program Files\\GitHub CLI\\gh.exe"]
+    } else {
+        &["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh", "gh"]
+    }
+}

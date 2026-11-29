@@ -189,13 +189,7 @@ impl Pane {
         let term_cfg = term::Config { scrolling_history: cfg.terminal.scrollback, ..Default::default() };
         let term = Arc::new(FairMutex::new(Term::new(term_cfg, &TermSize::new(cols, rows), listener.clone())));
 
-        let shell = cfg
-            .terminal
-            .shell
-            .clone()
-            .filter(|s| !s.is_empty())
-            .or_else(|| std::env::var("SHELL").ok())
-            .unwrap_or_else(|| "/bin/zsh".into());
+        let shell = cfg.terminal.shell.clone().filter(|s| !s.is_empty()).unwrap_or_else(default_shell);
         let mut env = HashMap::new();
         env.insert("TERM_PROGRAM".into(), "nictalope".into());
         env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
@@ -203,7 +197,7 @@ impl Pane {
         if let Some(p) = profile {
             env.extend(crate::profiles::env(p));
         }
-        if std::env::var("LANG").map(|l| l.is_empty()).unwrap_or(true) {
+        if cfg!(unix) && std::env::var("LANG").map(|l| l.is_empty()).unwrap_or(true) {
             // Lanzada desde Finder no hay LANG: sin esto zsh pinta mal las tildes y la ñ.
             env.insert("LANG".into(), "es_ES.UTF-8".into());
         }
@@ -217,21 +211,27 @@ impl Pane {
             }
             None => (None, None),
         };
-        let args = match &command {
-            Some(c) => vec!["-l".into(), "-i".into(), "-c".into(), format!("{c}; exec {shell} -l")],
-            None => vec!["-l".into()],
-        };
+        let args = shell_args(&shell, command.as_deref());
+        // En Windows Options tiene además `escape_args`.
+        #[allow(clippy::needless_update)]
         let opts = tty::Options {
             shell: Some(Shell::new(shell, args)),
             working_directory: cwd.or_else(dirs::home_dir),
             drain_on_exit: false,
             env,
+            ..Default::default()
         };
         let ws = WindowSize { num_lines: rows as u16, num_cols: cols as u16, cell_width: 8, cell_height: 16 };
         let pty = tty::new(&opts, ws, id)?;
+        #[cfg(unix)]
         let shell_pid = pty.child().id();
+        #[cfg(windows)]
+        let shell_pid = pty.child_watcher().pid().map(|p| p.get()).unwrap_or(0);
         // Copia del fd maestro para preguntar qué proceso está en primer plano (tcgetpgrp).
+        #[cfg(unix)]
         let pgrp_fd = pty.file().try_clone().ok();
+        #[cfg(not(unix))]
+        let pgrp_fd: Option<std::fs::File> = None;
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
@@ -258,12 +258,19 @@ impl Pane {
         })
     }
 
-    /// Grupo de procesos en primer plano del PTY.
+    /// Grupo de procesos en primer plano del PTY (solo Unix; en Windows lo deduce el monitor).
+    #[cfg(unix)]
     pub fn foreground_pgid(&self) -> Option<u32> {
         use std::os::fd::AsRawFd;
         let fd = self.pgrp_fd.as_ref()?.as_raw_fd();
         let pgid = unsafe { libc::tcgetpgrp(fd) };
         (pgid > 0).then_some(pgid as u32)
+    }
+
+    #[cfg(not(unix))]
+    pub fn foreground_pgid(&self) -> Option<u32> {
+        let _ = &self.pgrp_fd;
+        None
     }
 
     pub fn write(&mut self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -352,6 +359,10 @@ impl Pane {
         term.grid_mut().clear_history();
         drop(term);
         self.write(vec![0x0c]); // Ctrl-L: el shell redibuja el prompt arriba
+    }
+
+    pub fn clear_selection(&self) {
+        self.term.lock().selection = None;
     }
 
     pub fn selection_text(&self) -> Option<String> {
@@ -518,6 +529,32 @@ impl Pane {
     }
 }
 
+/// Shell por defecto: $SHELL en macOS/Linux (zsh o bash si falta) y PowerShell en Windows.
+fn default_shell() -> String {
+    if cfg!(windows) {
+        return "powershell.exe".into();
+    }
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/bash".into() })
+}
+
+/// Argumentos para abrir el shell, con un comando opcional que corre primero y deja el shell abierto.
+pub fn shell_args(shell: &str, command: Option<&str>) -> Vec<String> {
+    let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell).to_lowercase();
+    let name = name.trim_end_matches(".exe");
+    match (name, command) {
+        ("powershell" | "pwsh", Some(c)) => vec!["-NoLogo".into(), "-NoExit".into(), "-Command".into(), c.into()],
+        ("powershell" | "pwsh", None) => vec!["-NoLogo".into()],
+        ("cmd", Some(c)) => vec!["/K".into(), c.into()],
+        ("cmd", None) => vec![],
+        ("fish" | "nu", Some(c)) => vec!["-l".into(), "-c".into(), format!("{c}; exec {shell} -l")],
+        (_, Some(c)) => vec!["-l".into(), "-i".into(), "-c".into(), format!("{c}; exec {shell} -l")],
+        (_, None) => vec!["-l".into()],
+    }
+}
+
 /// A `claude` le asignamos un `--session-id` propio para saber qué transcript es de este panel
 /// y poder retomarlo con `--resume` al reabrir nictalope.
 pub fn prepare_command(cmd: &str) -> (String, Option<String>) {
@@ -559,5 +596,26 @@ fn strip_session_flag(cmd: &str) -> String {
 impl Drop for Pane {
     fn drop(&mut self) {
         let _ = self.notifier.0.send(Msg::Shutdown);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_args_per_platform() {
+        assert_eq!(shell_args("/bin/zsh", None), vec!["-l"]);
+        assert_eq!(shell_args("/bin/zsh", Some("claude"))[3], "claude; exec /bin/zsh -l");
+        assert_eq!(shell_args("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", Some("claude"))[1], "-NoExit");
+        assert_eq!(shell_args("cmd.exe", Some("codex")), vec!["/K", "codex"]);
+    }
+
+    #[test]
+    fn claude_gets_its_own_session_id() {
+        let (cmd, id) = prepare_command("claude --model haiku");
+        assert!(cmd.contains("--session-id") && id.is_some());
+        assert_eq!(prepare_command("claude --resume abc").1.as_deref(), Some("abc"));
+        assert_eq!(prepare_command("codex").1, None);
     }
 }

@@ -12,14 +12,22 @@ categories = ["command-line-utilities"]
 [dependencies]
 alacritty_terminal = "0.26.0"
 anyhow = "1.0.105"
+arboard = { version = "3.7.0", default-features = false }
 dirs = "7.0.0"
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
-libc = "0.2.191"
 notify = "9.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 toml = "1.2.3"
 uuid = { version = "1.29.3", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+# Linux: ventana nativa en X11 y Wayland.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
 
 [profile.release]
 lto = "fat"

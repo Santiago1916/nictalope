@@ -9,6 +9,7 @@ Son las reglas del proyecto. Una función que rompe alguna no entra, por buena q
 5. **Nada se pierde.** Cerrar la ventana no puede costarte una conversación ni un layout.
 6. **Liviana.** El heap propio tiene que mantenerse cerca de 20 MB en reposo. Un cambio que agregue más de 10 MB tiene que justificarlo en el PR, midiendo con `footprint`.
 7. **Todo se puede apagar.** Animaciones, mascotas, sugerencias y avisos se configuran en `config.toml` y se recargan en caliente.
-8. **Amable con el teclado español.** ⌥ escribe `@ # | [ ]` y las teclas muertas funcionan. Cualquier atajo nuevo tiene que poder teclearse en ese layout.
-9. **Amigable.** Lo nuevo se descubre desde la propia app (bienvenida, sugerencias, vista previa), no solo leyendo documentación.
-10. **Tus cuentas son tuyas.** Los perfiles inyectan credenciales solo en el entorno de sus paneles; nunca cambian la cuenta global ni guardan tokens en disco.
+8. **En cualquier sistema.** macOS (Apple Silicon e Intel), Linux y Windows son de primera: lo que dependa del sistema va en `src/platform.rs` y el CI prueba los cuatro.
+9. **Amable con el teclado español.** ⌥ escribe `@ # | [ ]` y las teclas muertas funcionan. Cualquier atajo nuevo tiene que poder teclearse en ese layout.
+10. **Amigable.** Lo nuevo se descubre desde la propia app (bienvenida, sugerencias, vista previa), no solo leyendo documentación.
+11. **Tus cuentas son tuyas.** Los perfiles inyectan credenciales solo en el entorno de sus paneles; nunca cambian la cuenta global ni guardan tokens en disco.

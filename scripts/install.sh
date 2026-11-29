@@ -1,34 +1,42 @@
 #!/usr/bin/env bash
-# Compila nictalope, arma nictalope.app (ícono + Info.plist), la firma ad-hoc y la instala en ~/Applications.
-# Uso: ./scripts/install.sh            (instala)
-#      ./scripts/install.sh --no-install (solo arma target/bundle/nictalope.app)
+# Instala nictalope desde el código.
+#   macOS: arma nictalope.app (ícono + Info.plist), la firma ad-hoc y la deja en ~/Applications.
+#   Linux: copia el binario a ~/.local/bin y agrega nictalope al menú de aplicaciones.
+# Uso: ./scripts/install.sh               compila e instala
+#      ./scripts/install.sh --no-install  solo arma el paquete en target/bundle
+# NICTALOPE_BIN=/ruta/binario usa un binario ya compilado (lo usa el workflow de releases).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-APP=target/bundle/nictalope.app
-DEST="$HOME/Applications"
+OS=$(uname -s)
+NO_INSTALL=${1:-}
 
-echo "› compilando nictalope $VERSION"
-cargo build --release
+if [[ -n "${NICTALOPE_BIN:-}" ]]; then
+  BIN="$NICTALOPE_BIN"
+else
+  echo "› compilando nictalope $VERSION"
+  cargo build --release
+  BIN=target/release/nictalope
+fi
+mkdir -p target/bundle
 
-echo "› armando $APP"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/nictalope "$APP/Contents/MacOS/nictalope"
+if [[ "$OS" == "Darwin" ]]; then
+  APP=target/bundle/nictalope.app
+  echo "› armando $APP"
+  rm -rf "$APP"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+  cp "$BIN" "$APP/Contents/MacOS/nictalope"
 
-ICONSET=target/bundle/nictalope.iconset
-rm -rf "$ICONSET" && mkdir -p "$ICONSET"
-./target/release/nictalope --export-icon target/bundle/icon.bmp 1024
-sips -s format png target/bundle/icon.bmp --out target/bundle/icon.png >/dev/null
-for s in 16 32 128 256 512; do
-  sips -z $s $s target/bundle/icon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-  d=$((s * 2))
-  sips -z $d $d target/bundle/icon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/nictalope.icns"
+  ICONSET=target/bundle/nictalope.iconset
+  rm -rf "$ICONSET" && mkdir -p "$ICONSET"
+  for s in 16 32 128 256 512; do
+    "$BIN" --export-icon "$ICONSET/icon_${s}x${s}.png" "$s"
+    "$BIN" --export-icon "$ICONSET/icon_${s}x${s}@2x.png" "$((s * 2))"
+  done
+  iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/nictalope.icns"
 
-cat > "$APP/Contents/Info.plist" <<PLIST
+  cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -41,7 +49,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <!-- Sin App Nap: si macOS la duerme, deja de leer la salida de los agentes. -->
@@ -50,16 +58,41 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+  codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "  (no se pudo firmar; la app funciona igual)"
 
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "  (no se pudo firmar; la app funciona igual)"
+  [[ "$NO_INSTALL" == "--no-install" ]] && { echo "✓ listo: $APP"; exit 0; }
+  mkdir -p "$HOME/Applications"
+  rm -rf "$HOME/Applications/nictalope.app"
+  cp -R "$APP" "$HOME/Applications/"
+  echo "✓ instalada en ~/Applications/nictalope.app"
+  echo "  Ábrela desde Spotlight o Launchpad. Para el Dock: clic derecho en el ícono › Opciones › Mantener en el Dock."
 
-if [[ "${1:-}" == "--no-install" ]]; then
-  echo "✓ listo: $APP"
-  exit 0
+elif [[ "$OS" == "Linux" ]]; then
+  PKG=target/bundle/linux
+  rm -rf "$PKG" && mkdir -p "$PKG"
+  cp "$BIN" "$PKG/nictalope"
+  "$BIN" --export-icon "$PKG/nictalope.png" 256
+  cat > "$PKG/nictalope.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=nictalope
+GenericName=Terminal
+Comment=Terminal para trabajar con agentes de IA
+Exec=nictalope
+Icon=nictalope
+Terminal=false
+Categories=System;TerminalEmulator;Development;
+StartupWMClass=nictalope
+DESKTOP
+  [[ "$NO_INSTALL" == "--no-install" ]] && { echo "✓ listo: $PKG"; exit 0; }
+  mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/256x256/apps"
+  install -m 755 "$PKG/nictalope" "$HOME/.local/bin/nictalope"
+  install -m 644 "$PKG/nictalope.png" "$HOME/.local/share/icons/hicolor/256x256/apps/nictalope.png"
+  sed "s|^Exec=nictalope|Exec=$HOME/.local/bin/nictalope|" "$PKG/nictalope.desktop" > "$HOME/.local/share/applications/nictalope.desktop"
+  command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
+  echo "✓ instalado en ~/.local/bin/nictalope y en el menú de aplicaciones"
+  [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || echo "  Agrega ~/.local/bin a tu PATH para abrirlo desde la terminal."
+else
+  echo "Sistema no soportado por este script ($OS). En Windows usa scripts\\install.ps1." >&2
+  exit 1
 fi
-
-mkdir -p "$DEST"
-rm -rf "$DEST/nictalope.app"
-cp -R "$APP" "$DEST/"
-echo "✓ instalada en $DEST/nictalope.app"
-echo "  Ábrela desde Launchpad o Spotlight. Para dejarla en el Dock: clic derecho en su ícono › Opciones › Mantener en el Dock."

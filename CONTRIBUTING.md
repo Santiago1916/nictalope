@@ -73,6 +73,7 @@ Los tres corren en CI y deben pasar, igual que la verificación de commits.
 
 - Un PR = un cambio. Si toca el renderer o el teclado, cuenta cómo lo probaste (layout de teclado, agente, tema).
 - **Teclado:** no rompas el teclado español: ⌥ escribe `@ # | [ ]`. Si cambias `src/keys.rs`, agrega casos al test.
+- **Multiplataforma:** lo que dependa del sistema va en `src/platform.rs` (o detrás de `cfg`). El CI compila y prueba en macOS Apple Silicon, macOS Intel, Linux y Windows; los cuatro tienen que pasar.
 - **Privacidad:** nada de red ni telemetría. Si una función necesita red, tiene que ser opt-in y estar documentada en SECURITY.md.
 - **Memoria:** mide antes y después con `footprint -p $(pgrep -x nictalope)` si tocas el render o los buffers.
 - **Config:** si agregas una opción, ponla en la plantilla de `src/config.rs` (con su comentario) y en el README.
@@ -83,12 +84,36 @@ Los tres corren en CI y deben pasar, igual que la verificación de commits.
   - `NICTALOPE_DEMO_ARRANGE=1` arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
   - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` aíslan la configuración y el estado.
 
-## Releases (mantenedores)
+## Versiones y releases (automático)
 
-1. En `develop`, sube la versión en `Cargo.toml` y mueve lo de `[Sin publicar]` a `## [x.y.z] - fecha` en CHANGELOG.md.
-2. Abre un PR `develop → main` titulado `chore(release): vX.Y.Z` y fusiónalo con merge commit.
-3. En `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`. El workflow rechaza tags que no estén en `main`.
-4. El workflow `Release` compila, arma `nictalope.app`, lo comprime con su sha256 y publica el release con las notas del CHANGELOG. Los usuarios reciben el aviso dentro de la app.
+Las versiones siguen [SemVer](https://semver.org/lang/es/) y las calcula **release-please** a partir de los commits. Nadie edita la versión ni el CHANGELOG a mano.
+
+| Commit | Antes de 1.0 | Desde 1.0 |
+|---|---|---|
+| `fix:` | 0.1.0 → 0.1.1 | 1.2.0 → 1.2.1 |
+| `feat:` | 0.1.0 → 0.2.0 | 1.2.0 → 1.3.0 |
+| `feat!:` o `BREAKING CHANGE:` | 0.1.0 → 0.2.0 | 1.2.0 → 2.0.0 |
+
+**Flujo de un release:**
+
+1. El trabajo se fusiona en `develop`. Cuando hay que publicar, se abre un PR `develop → main` (merge commit).
+2. Al llegar a `main`, release-please abre o actualiza el PR **`chore(release): vX.Y.Z`**, que sube `Cargo.toml` y escribe el CHANGELOG en español (Añadido, Corregido…).
+3. El mantenedor fusiona ese PR. Al hacerlo:
+   - se crea el tag `vX.Y.Z` (los tags `v*` no se pueden mover ni borrar);
+   - se publica el release;
+   - se compilan los paquetes de macOS universal, Linux y Windows con su sha256.
+4. Las apps instaladas muestran el aviso de versión nueva.
+5. Después se fusiona `main` en `develop` para traer el cambio de versión.
+
+Como los PR que abre GitHub Actions no disparan otros workflows, el PR de release no corre CI. Ya pasó por CI en `develop` y en el PR a `main`, así que el mantenedor lo fusiona directamente.
+
+El tag manual (`git tag vX.Y.Z` sobre `main`) sigue funcionando para casos excepcionales: el workflow «Release (tag manual)» exige que el tag esté en `main` y coincida con `Cargo.toml`.
+
+## Etiquetas
+
+- Los PR se etiquetan solos por área según los archivos que tocan (`area: render`, `area: sidebar`, `area: platform`…). Ver [.github/labeler.yml](.github/labeler.yml).
+- Los issues usan `bug`, `enhancement`, `good first issue`, `help wanted`, `triage`, `security`, `agents`, `keyboard` y `pets`.
+- Los milestones agrupan lo que entra en cada versión.
 
 ## Ideas para empezar
 

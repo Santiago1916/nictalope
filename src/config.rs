@@ -327,6 +327,10 @@ pub fn config_path() -> PathBuf {
     if let Some(p) = std::env::var_os("NICTALOPE_CONFIG") {
         return PathBuf::from(p);
     }
+    if cfg!(windows) {
+        // %APPDATA%\nictalope\config.toml
+        return dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("nictalope").join("config.toml");
+    }
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".config/nictalope/config.toml")
 }
 
@@ -368,6 +372,12 @@ pub fn load(theme_override: Option<&str>) -> Result<Config, String> {
 }
 
 /// Si otro usuario puede modificar tu config, podría meter comandos en `[[launchers]]`.
+#[cfg(not(unix))]
+pub fn insecure_permissions() -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
 pub fn insecure_permissions() -> Option<String> {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(config_path()).ok()?.permissions().mode();
