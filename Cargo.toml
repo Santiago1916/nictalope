@@ -12,7 +12,7 @@ categories = ["command-line-utilities"]
 [dependencies]
 alacritty_terminal = "0.26.0"
 anyhow = "1.0.105"
-arboard = { version = "3.7.0", default-features = false }
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 dirs = "7.0.0"
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 egui_commonmark = { version = "0.26.0", default-features = false, features = ["pulldown_cmark"] }
@@ -20,6 +20,10 @@ egui_commonmark = { version = "0.26.0", default-features = false, features = ["p
 epaint = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 keyring = "4.2.0"
 notify = "9.0.0"
+# PNG comprimido para la tarjeta de compartir (ya venía con eframe/arboard).
+png = "0.18.1"
+# Para envolver el PTY de alacritty al grabar (la misma versión que usa alacritty_terminal).
+polling = "3.11.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Huellas: plugins y .nictalope.toml confiados, y el hash de confianza de los hooks para Codex.

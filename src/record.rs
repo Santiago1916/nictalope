@@ -1,0 +1,607 @@
+//! Grabación de un panel en asciicast v2 (https://docs.asciinema.org/manual/asciicast/v2/).
+//!
+//! El lector del PTY se envuelve en [`RecPty`]: cada lectura pasa intacta a alacritty y, si el
+//! panel está grabando, se copia a un hilo escritor con buffer. Se graba la **salida** con sus
+//! tiempos (`"o"`) y los cambios de tamaño (`"r"`); la entrada del usuario (`"i"`) solo si se
+//! activa `[recording] input = true`, porque puede llevar contraseñas o tokens.
+//!
+//! Cada línea del archivo es un JSON completo y el hilo vacía el buffer cada medio segundo, así que
+//! aunque nictalope se cierre de golpe el `.cast` queda válido hasta el último evento escrito.
+
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use alacritty_terminal::event::{OnResize, WindowSize};
+use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
+use polling::{Event, PollMode, Poller};
+use serde::Deserialize;
+
+/// `[recording]` en config.toml.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct RecordingConfig {
+    /// Carpeta de los `.cast` (vacío = ~/Movies/nictalope, ~/Videos/nictalope o %USERPROFILE%\Videos\nictalope).
+    pub dir: Option<String>,
+    /// Grabar también lo que tecleas (apagado: puede llevar secretos).
+    pub input: bool,
+    /// Carpeta de las tarjetas para compartir (vacío = ~/Pictures/nictalope o la de imágenes del sistema).
+    pub share_dir: Option<String>,
+}
+
+impl RecordingConfig {
+    /// Carpeta donde se guardan las grabaciones.
+    pub fn folder(&self) -> PathBuf {
+        match self.dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) => expand_home(d),
+            None => default_dir(),
+        }
+    }
+
+    /// Carpeta donde se guardan las tarjetas PNG.
+    pub fn share_folder(&self) -> PathBuf {
+        match self.share_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) => expand_home(d),
+            None => crate::share::default_dir(),
+        }
+    }
+}
+
+/// Carpeta de videos del sistema + `nictalope`.
+pub fn default_dir() -> PathBuf {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let videos = dirs::video_dir().unwrap_or_else(|| home.join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" }));
+    videos.join("nictalope")
+}
+
+fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
+        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        None if p == "~" => dirs::home_dir().unwrap_or_default(),
+        None => PathBuf::from(p),
+    }
+}
+
+/// Encabezado del archivo (primera línea).
+#[derive(Clone, Debug, Default)]
+pub struct Header {
+    pub width: u16,
+    pub height: u16,
+    /// Segundos Unix al empezar.
+    pub timestamp: u64,
+    pub term: Option<String>,
+    pub shell: Option<String>,
+    pub title: Option<String>,
+}
+
+impl Header {
+    pub fn to_json(&self) -> String {
+        let mut h = serde_json::json!({
+            "version": 2,
+            "width": self.width,
+            "height": self.height,
+            "timestamp": self.timestamp,
+        });
+        let mut env = serde_json::Map::new();
+        if let Some(t) = &self.term {
+            env.insert("TERM".into(), t.clone().into());
+        }
+        if let Some(s) = &self.shell {
+            env.insert("SHELL".into(), s.clone().into());
+        }
+        if !env.is_empty() {
+            h["env"] = env.into();
+        }
+        if let Some(t) = self.title.as_ref().filter(|t| !t.is_empty()) {
+            h["title"] = t.clone().into();
+        }
+        h.to_string()
+    }
+}
+
+/// Una línea de evento: `[tiempo, "o", "datos"]` (el JSON se encarga de escapar todo).
+pub fn event_line(secs: f64, kind: &str, data: &str) -> String {
+    let t = (secs.max(0.0) * 1e6).round() / 1e6;
+    serde_json::to_string(&(t, kind, data)).unwrap_or_default()
+}
+
+/// UTF-8 que llega en pedazos: lo que queda cortado al final se guarda para la próxima lectura,
+/// y los bytes inválidos se vuelven U+FFFD (asciicast exige texto).
+#[derive(Default)]
+pub struct Utf8Stream {
+    pending: Vec<u8>,
+}
+
+impl Utf8Stream {
+    pub fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        let mut rest: &[u8] = &self.pending;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(s) => {
+                    out.push_str(s);
+                    rest = &[];
+                    break;
+                }
+                Err(e) => {
+                    let (ok, bad) = rest.split_at(e.valid_up_to());
+                    out.push_str(std::str::from_utf8(ok).unwrap_or_default());
+                    match e.error_len() {
+                        Some(n) => {
+                            out.push('\u{FFFD}');
+                            rest = &bad[n..];
+                        }
+                        // Secuencia incompleta al final: espera el resto.
+                        None => {
+                            rest = bad;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.pending = rest.to_vec();
+        out
+    }
+
+    /// Lo que quedó sin completar al cerrar.
+    pub fn finish(&mut self) -> String {
+        let s = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        s
+    }
+}
+
+enum Msg {
+    Out(Instant, Vec<u8>),
+    In(Instant, Vec<u8>),
+    Resize(Instant, u16, u16),
+}
+
+/// Una grabación en curso: el hilo escritor y por dónde se le manda.
+pub struct Recorder {
+    tx: Option<Sender<Msg>>,
+    handle: Option<JoinHandle<io::Result<()>>>,
+    pub path: PathBuf,
+    pub input: bool,
+}
+
+impl Recorder {
+    /// Crea el archivo, escribe el encabezado y arranca el hilo escritor.
+    pub fn start(path: &Path, header: &Header, input: bool) -> io::Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let file = std::fs::File::create(path)?;
+        Self::with_writer(file, path.to_path_buf(), header, input)
+    }
+
+    pub fn with_writer<W: Write + Send + 'static>(w: W, path: PathBuf, header: &Header, input: bool) -> io::Result<Self> {
+        let mut out = BufWriter::with_capacity(64 * 1024, w);
+        writeln!(out, "{}", header.to_json())?;
+        out.flush()?;
+        let started = Instant::now();
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let handle = std::thread::Builder::new().name("nictalope-rec".into()).spawn(move || {
+            let mut text = Utf8Stream::default();
+            let mut keys = Utf8Stream::default();
+            let secs = |at: Instant| at.saturating_duration_since(started).as_secs_f64();
+            let mut last = 0.0f64;
+            loop {
+                match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(Msg::Out(at, bytes)) => {
+                        let s = text.push(&bytes);
+                        last = secs(at);
+                        if !s.is_empty() {
+                            writeln!(out, "{}", event_line(last, "o", &s))?;
+                        }
+                    }
+                    Ok(Msg::In(at, bytes)) => {
+                        let s = keys.push(&bytes);
+                        last = secs(at);
+                        if !s.is_empty() {
+                            writeln!(out, "{}", event_line(last, "i", &s))?;
+                        }
+                    }
+                    Ok(Msg::Resize(at, cols, rows)) => {
+                        last = secs(at);
+                        writeln!(out, "{}", event_line(last, "r", &format!("{cols}x{rows}")))?;
+                    }
+                    Err(RecvTimeoutError::Timeout) => out.flush()?,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            let tail = text.finish();
+            if !tail.is_empty() {
+                writeln!(out, "{}", event_line(last, "o", &tail))?;
+            }
+            out.flush()
+        })?;
+        Ok(Self { tx: Some(tx), handle: Some(handle), path, input })
+    }
+
+    fn send(&self, msg: Msg) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(msg);
+        }
+    }
+
+    /// Cierra el canal, espera a que el hilo vacíe todo y devuelve la ruta del archivo.
+    pub fn finish(mut self) -> io::Result<PathBuf> {
+        self.close()?;
+        Ok(self.path.clone())
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        self.tx = None;
+        match self.handle.take() {
+            Some(h) => h.join().unwrap_or_else(|_| Err(io::Error::other("el hilo de grabación falló"))),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+#[derive(Default)]
+struct TapInner {
+    on: AtomicBool,
+    rec: Mutex<Option<Recorder>>,
+}
+
+/// Grifo compartido entre el panel (que empieza y detiene) y el hilo del PTY (que copia la salida).
+#[derive(Clone, Default)]
+pub struct Tap(Arc<TapInner>);
+
+impl Tap {
+    pub fn active(&self) -> bool {
+        self.0.on.load(Ordering::Relaxed)
+    }
+
+    pub fn start(&self, rec: Recorder) {
+        if let Ok(mut slot) = self.0.rec.lock() {
+            // Si había otra, se cierra (y queda válida) antes de empezar la nueva.
+            if let Some(old) = slot.replace(rec) {
+                drop(slot);
+                let _ = old.finish();
+            }
+            self.0.on.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Detiene la grabación y devuelve dónde quedó.
+    pub fn stop(&self) -> Option<io::Result<PathBuf>> {
+        self.0.on.store(false, Ordering::Relaxed);
+        let rec = self.0.rec.lock().ok()?.take()?;
+        Some(rec.finish())
+    }
+
+    fn with(&self, f: impl FnOnce(&Recorder)) {
+        if !self.active() {
+            return;
+        }
+        if let Ok(rec) = self.0.rec.lock()
+            && let Some(r) = rec.as_ref()
+        {
+            f(r);
+        }
+    }
+
+    pub fn output(&self, bytes: &[u8]) {
+        self.with(|r| r.send(Msg::Out(Instant::now(), bytes.to_vec())));
+    }
+
+    pub fn input(&self, bytes: &[u8]) {
+        self.with(|r| {
+            if r.input {
+                r.send(Msg::In(Instant::now(), bytes.to_vec()));
+            }
+        });
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        self.with(|r| r.send(Msg::Resize(Instant::now(), cols, rows)));
+    }
+}
+
+/// El PTY de alacritty con un grifo: lee y escribe igual, y copia lo que pasa si se está grabando.
+pub struct RecPty<P> {
+    inner: P,
+    tap: Tap,
+}
+
+impl<P> RecPty<P> {
+    pub fn new(inner: P, tap: Tap) -> Self {
+        Self { inner, tap }
+    }
+}
+
+impl<P: EventedReadWrite> io::Read for RecPty<P> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.reader().read(buf)?;
+        if n > 0 {
+            self.tap.output(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
+impl<P: EventedReadWrite> io::Write for RecPty<P> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.writer().write(buf)?;
+        if n > 0 {
+            self.tap.input(&buf[..n]);
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.writer().flush()
+    }
+}
+
+impl<P: EventedReadWrite> EventedReadWrite for RecPty<P> {
+    type Reader = Self;
+    type Writer = Self;
+
+    unsafe fn register(&mut self, poller: &Arc<Poller>, event: Event, mode: PollMode) -> io::Result<()> {
+        // SAFETY: mismo contrato que el PTY envuelto, que vive mientras viva este.
+        unsafe { self.inner.register(poller, event, mode) }
+    }
+
+    fn reregister(&mut self, poller: &Arc<Poller>, event: Event, mode: PollMode) -> io::Result<()> {
+        self.inner.reregister(poller, event, mode)
+    }
+
+    fn deregister(&mut self, poller: &Arc<Poller>) -> io::Result<()> {
+        self.inner.deregister(poller)
+    }
+
+    fn reader(&mut self) -> &mut Self {
+        self
+    }
+
+    fn writer(&mut self) -> &mut Self {
+        self
+    }
+}
+
+impl<P: EventedPty> EventedPty for RecPty<P> {
+    fn next_child_event(&mut self) -> Option<ChildEvent> {
+        self.inner.next_child_event()
+    }
+}
+
+impl<P: OnResize> OnResize for RecPty<P> {
+    fn on_resize(&mut self, ws: WindowSize) {
+        self.tap.resize(ws.num_cols, ws.num_lines);
+        self.inner.on_resize(ws);
+    }
+}
+
+/// Segundos Unix de ahora.
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Fecha y hora local `AAAA-MM-DD_HH-MM-SS` (UTC donde no hay `localtime_r`).
+pub fn stamp(unix: u64) -> String {
+    #[cfg(unix)]
+    {
+        let t = unix as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if !unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return format!(
+                "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            );
+        }
+    }
+    utc_stamp(unix)
+}
+
+fn utc_stamp(unix: u64) -> String {
+    let (days, secs) = ((unix / 86_400) as i64, unix % 86_400);
+    // Días desde 1970 a fecha civil (algoritmo de Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}_{:02}-{:02}-{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
+}
+
+/// Nombre de archivo seguro a partir del nombre del panel.
+pub fn slug(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.to_lowercase().chars() {
+        let c = match c {
+            'á' | 'à' | 'ä' => 'a',
+            'é' | 'è' | 'ë' => 'e',
+            'í' | 'ì' | 'ï' => 'i',
+            'ó' | 'ò' | 'ö' => 'o',
+            'ú' | 'ù' | 'ü' => 'u',
+            'ñ' => 'n',
+            c => c,
+        };
+        if c.is_ascii_alphanumeric() {
+            s.push(c);
+        } else if !s.ends_with('-') {
+            s.push('-');
+        }
+    }
+    let s: String = s.trim_matches('-').chars().take(40).collect();
+    let s = s.trim_end_matches('-').to_string();
+    if s.is_empty() { "panel".into() } else { s }
+}
+
+/// `carpeta/AAAA-MM-DD_HH-MM-SS-nombre.ext`, sin pisar un archivo que ya exista.
+pub fn unique_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let base = format!("{}-{}", stamp(unix_now()), slug(name));
+    let mut path = dir.join(format!("{base}.{ext}"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{base}-{n}.{ext}"));
+        n += 1;
+    }
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("nictalope-rec-{}-{name}", uuid::Uuid::new_v4()))
+    }
+
+    fn header() -> Header {
+        Header {
+            width: 80,
+            height: 24,
+            timestamp: 1_700_000_000,
+            term: Some("xterm-256color".into()),
+            shell: Some("/bin/zsh".into()),
+            title: Some("demo \"uno\"".into()),
+        }
+    }
+
+    #[test]
+    fn header_is_valid_asciicast_v2() {
+        let v: serde_json::Value = serde_json::from_str(&header().to_json()).unwrap();
+        assert_eq!(v["version"], 2);
+        assert_eq!(v["width"], 80);
+        assert_eq!(v["height"], 24);
+        assert_eq!(v["timestamp"], 1_700_000_000u64);
+        assert_eq!(v["env"]["TERM"], "xterm-256color");
+        assert_eq!(v["env"]["SHELL"], "/bin/zsh");
+        assert_eq!(v["title"], "demo \"uno\"");
+        // Sin título ni entorno no se escriben claves vacías.
+        let bare: serde_json::Value =
+            serde_json::from_str(&Header { width: 2, height: 1, ..Default::default() }.to_json()).unwrap();
+        assert!(bare.get("env").is_none() && bare.get("title").is_none());
+    }
+
+    #[test]
+    fn events_escape_json() {
+        let line = event_line(1.5, "o", "\x1b[31mrojo\x1b[0m \"comillas\" \\ ñ\r\n\t\u{7}");
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v[0], 1.5);
+        assert_eq!(v[1], "o");
+        assert_eq!(v[2], "\x1b[31mrojo\x1b[0m \"comillas\" \\ ñ\r\n\t\u{7}");
+        assert!(line.contains("\\u001b[31m"), "los controles van escapados: {line}");
+        assert!(!line.contains('\n'), "una línea por evento");
+        // Microsegundos, sin ruido de punto flotante.
+        assert_eq!(event_line(0.1234567891, "o", "x"), r#"[0.123457,"o","x"]"#);
+    }
+
+    #[test]
+    fn utf8_split_across_reads() {
+        let mut s = Utf8Stream::default();
+        let bytes = "año ⏺".as_bytes();
+        // "ñ" son 2 bytes y "⏺" 3: se corta en medio de cada uno.
+        assert_eq!(s.push(&bytes[..2]), "a");
+        assert_eq!(s.push(&bytes[2..6]), "ño ");
+        assert_eq!(s.push(&bytes[6..7]), "");
+        assert_eq!(s.push(&bytes[7..]), "⏺");
+        // Un byte inválido no traba el resto.
+        assert_eq!(s.push(&[b'x', 0xff, b'y']), "x\u{FFFD}y");
+        assert_eq!(s.push(&[0xe2, 0x8f]), "");
+        assert_eq!(s.finish(), "\u{FFFD}");
+    }
+
+    #[test]
+    fn records_output_resize_and_closes_clean() {
+        let path = tmp("a.cast");
+        let tap = Tap::default();
+        assert!(!tap.active());
+        tap.output(b"antes de grabar");
+        tap.start(Recorder::start(&path, &header(), false).unwrap());
+        assert!(tap.active());
+        tap.output("hola ".as_bytes());
+        tap.output(&"ñandú\r\n".as_bytes()[..2]);
+        tap.output(&"ñandú\r\n".as_bytes()[2..]);
+        tap.input(b"secreto");
+        tap.resize(100, 30);
+        let done = tap.stop().unwrap().unwrap();
+        assert_eq!(done, path);
+        assert!(!tap.active());
+        tap.output(b"despues");
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0]["version"], 2);
+        let events = &lines[1..];
+        let out: String = events.iter().filter(|e| e[1] == "o").map(|e| e[2].as_str().unwrap()).collect();
+        assert_eq!(out, "hola ñandú\r\n");
+        assert!(events.iter().all(|e| e[1] != "i"), "la entrada no se graba por defecto");
+        assert!(events.iter().any(|e| e[1] == "r" && e[2] == "100x30"));
+        let times: Vec<f64> = events.iter().map(|e| e[0].as_f64().unwrap()).collect();
+        assert!(times.windows(2).all(|w| w[0] <= w[1]), "tiempos en orden: {times:?}");
+        assert!(text.ends_with('\n'));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn input_only_when_enabled() {
+        let path = tmp("b.cast");
+        let tap = Tap::default();
+        tap.start(Recorder::start(&path, &header(), true).unwrap());
+        tap.input(b"ls\r");
+        tap.stop();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let ev: serde_json::Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!((ev[1].as_str(), ev[2].as_str()), (Some("i"), Some("ls\r")));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn dropping_the_tap_finishes_the_file() {
+        let path = tmp("c.cast");
+        {
+            let tap = Tap::default();
+            tap.start(Recorder::start(&path, &header(), false).unwrap());
+            tap.output(b"ultimo");
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.lines().last().unwrap().contains("ultimo"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn names_and_folders() {
+        assert_eq!(slug("~/Documents/Mi Proyecto (ñ)"), "documents-mi-proyecto-n");
+        assert_eq!(slug("✻✻"), "panel");
+        assert_eq!(utc_stamp(0), "1970-01-01_00-00-00");
+        assert_eq!(utc_stamp(1_700_000_000), "2023-11-14_22-13-20");
+        let cfg = RecordingConfig { dir: Some("~/grab".into()), share_dir: Some("/tmp/tarjetas".into()), input: false };
+        assert_eq!(cfg.folder(), dirs::home_dir().unwrap().join("grab"));
+        assert_eq!(cfg.share_folder(), PathBuf::from("/tmp/tarjetas"));
+        assert!(RecordingConfig::default().folder().ends_with("nictalope"));
+        let dir = tmp("dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = unique_path(&dir, "x", "cast");
+        std::fs::write(&a, "").unwrap();
+        let b = unique_path(&dir, "x", "cast");
+        assert_ne!(a, b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

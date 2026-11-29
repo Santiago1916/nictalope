@@ -31,6 +31,8 @@ pub enum Action {
     Broadcast,
     ProjectLayout,
     SendToClaude,
+    Record,
+    Share,
     GotoTab(usize),
 }
 
@@ -62,6 +64,8 @@ impl Action {
             "broadcast" => Self::Broadcast,
             "project_layout" => Self::ProjectLayout,
             "send_to_claude" => Self::SendToClaude,
+            "record" => Self::Record,
+            "share" => Self::Share,
             _ => return None,
         })
     }
