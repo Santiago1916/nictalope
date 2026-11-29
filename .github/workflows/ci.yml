@@ -14,18 +14,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    runs-on: macos-latest
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-apple-silicon, os: macos-latest }
+          - { name: macos-intel, os: macos-15-intel }
+          - { name: linux, os: ubuntu-latest }
+          - { name: windows, os: windows-latest }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
+      - name: Dependencias de Linux (X11, Wayland)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - name: Formato
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      - name: Plantilla de config y script de commits
+      - run: cargo build --release
+      - name: El binario arranca y exporta su ícono
+        shell: bash
+        run: |
+          bin=target/release/nictalope
+          [[ "$RUNNER_OS" == "Windows" ]] && bin=target/release/nictalope.exe
+          "$bin" --export-icon icon-check.png 64
+          test -s icon-check.png
+      - name: Validador de commits
+        if: runner.os != 'Windows'
         run: |
           scripts/check-commit.sh "feat(pet): add a fox"
           ! scripts/check-commit.sh "cambios varios"
+
+  # Nombre fijo que exigen las reglas de main y develop: pasa solo si pasaron los 4 sistemas.
+  check:
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: '[[ "${{ needs.build.result }}" == "success" ]]'

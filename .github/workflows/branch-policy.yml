@@ -12,11 +12,11 @@ jobs:
   source-branch:
     runs-on: ubuntu-latest
     steps:
-      - name: Solo develop o hotfix/* entran a producción
+      - name: Solo develop, hotfix/* o el PR de release entran a producción
         env:
           HEAD_REF: ${{ github.head_ref }}
         run: |
-          if [[ "$HEAD_REF" == "develop" || "$HEAD_REF" == hotfix/* ]]; then
+          if [[ "$HEAD_REF" == "develop" || "$HEAD_REF" == hotfix/* || "$HEAD_REF" == release-please--* ]]; then
             echo "✓ $HEAD_REF → main"
           else
             echo "✗ $HEAD_REF no puede ir directo a main: abre el PR contra develop."

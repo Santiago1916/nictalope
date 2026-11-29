@@ -5,10 +5,10 @@ use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::layout::PaneId;
 
@@ -60,9 +60,11 @@ pub fn spawn(ctx: egui::Context) -> (Targets, Receiver<Snapshot>) {
         .name("nictalope-monitor".into())
         .spawn(move || {
             let mut usage = UsageCache::default();
+            // Sin acceso a la lista de procesos el monitor no tiene nada que hacer (la terminal sigue andando).
+            let Ok(mut sys) = System::new() else { return };
             loop {
                 let list = t.lock().map(|l| l.clone()).unwrap_or_default();
-                let snap = scan(&list, &mut usage);
+                let snap = scan(&mut sys, &list, &mut usage);
                 if tx.send(snap).is_err() {
                     break;
                 }
@@ -74,48 +76,77 @@ pub fn spawn(ctx: egui::Context) -> (Targets, Receiver<Snapshot>) {
     (targets, rx)
 }
 
-struct Proc {
-    ppid: u32,
-    args: String,
-}
-
-fn scan(targets: &[Target], usage: &mut UsageCache) -> Snapshot {
-    let mut snap = Snapshot { rss_kb: self_rss(), ..Default::default() };
+/// Lista de procesos con `sysinfo`: funciona igual en macOS, Linux y Windows,
+/// sin lanzar `ps` ni `lsof`.
+fn scan(sys: &mut System, targets: &[Target], usage: &mut UsageCache) -> Snapshot {
+    let me = Pid::from_u32(std::process::id());
+    let kind = ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet).without_tasks();
     if targets.is_empty() {
-        return snap;
+        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), true, ProcessRefreshKind::nothing().with_memory());
+        return Snapshot { rss_kb: sys.process(me).map(|p| p.memory() / 1024).unwrap_or(0), ..Default::default() };
     }
-    let procs = list_procs();
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (pid, p) in &procs {
-        children.entry(p.ppid).or_default().push(*pid);
-    }
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), false, ProcessRefreshKind::nothing().with_memory());
+    let mut snap = Snapshot { rss_kb: sys.process(me).map(|p| p.memory() / 1024).unwrap_or(0), ..Default::default() };
 
-    let mut cwd_pids = Vec::new();
+    let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
+    for (pid, p) in sys.processes() {
+        if let Some(parent) = p.parent() {
+            children.entry(parent).or_default().push(*pid);
+        }
+    }
+    let args_of = |pid: Pid| -> String {
+        sys.process(pid)
+            .map(|p| p.cmd().iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(&SEP.to_string()))
+            .filter(|a| !a.is_empty())
+            .or_else(|| sys.process(pid).map(|p| p.name().to_string_lossy().into_owned()))
+            .unwrap_or_default()
+    };
+
     let mut per_pane = Vec::new();
+    let mut cwd_pids = Vec::new();
     for t in targets {
+        let shell = Pid::from_u32(t.shell_pid);
         // El agente puede estar varios niveles bajo el shell (p. ej. shell -> node -> claude).
-        let mut stack = vec![t.shell_pid];
-        let mut agent: Option<(u32, &'static str)> = None;
+        let mut stack = vec![shell];
+        let mut agent: Option<(Pid, &'static str)> = None;
+        let mut newest: Option<(u64, Pid)> = None;
         while let Some(pid) = stack.pop() {
             for &c in children.get(&pid).map(|v| v.as_slice()).unwrap_or(&[]) {
                 stack.push(c);
+                let args = args_of(c);
                 if agent.is_none()
-                    && let Some(kind) = procs.get(&c).and_then(|p| agent_kind(&p.args))
+                    && let Some(k) = agent_kind(&args)
                 {
-                    agent = Some((c, kind));
+                    agent = Some((c, k));
+                }
+                let name = program_name(&args);
+                let started = sys.process(c).map(|p| p.start_time()).unwrap_or(0);
+                if !matches!(name.as_str(), "conhost" | "openconsole") && newest.is_none_or(|(s, _)| started >= s) {
+                    newest = Some((started, c));
                 }
             }
         }
-        // Primer plano = líder del grupo dueño del TTY (no el último hijo, que suele ser un MCP).
-        let foreground = t.fg_pgid.filter(|g| *g != t.shell_pid).and_then(|g| procs.get(&g)).map(|p| program_name(&p.args));
-        let cwd_pid = agent.map(|(p, _)| p).unwrap_or(t.shell_pid);
+        // Primer plano: en Unix, el líder del grupo dueño del TTY (no un MCP hijo);
+        // en Windows, el proceso más reciente bajo el shell.
+        let fg_pid = match t.fg_pgid {
+            Some(g) => Some(Pid::from_u32(g)).filter(|g| *g != shell),
+            None => newest.map(|(_, p)| p),
+        };
+        let foreground = fg_pid.map(&args_of).map(|a| program_name(&a)).filter(|n| !n.is_empty());
+        let cwd_pid = agent.map(|(p, _)| p).unwrap_or(shell);
         cwd_pids.push(cwd_pid);
         per_pane.push((t, cwd_pid, foreground, agent.map(|(_, k)| k)));
     }
 
-    let cwds = cwds_of(&cwd_pids);
+    // La carpeta solo se pide para los procesos que importan.
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&cwd_pids),
+        false,
+        ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
+    );
     for (t, cwd_pid, foreground, agent) in per_pane {
-        let cwd = cwds.get(&cwd_pid).cloned();
+        let cwd = sys.process(cwd_pid).and_then(|p| p.cwd()).map(Path::to_path_buf);
         let claude =
             (agent == Some("claude")).then(|| usage.claude(t.claude_dir.as_deref(), cwd.as_deref(), t.session_id.as_deref()));
         snap.panes.insert(t.pane, PaneProc { cwd, foreground, agent, claude });
@@ -123,34 +154,29 @@ fn scan(targets: &[Target], usage: &mut UsageCache) -> Snapshot {
     snap
 }
 
-fn list_procs() -> HashMap<u32, Proc> {
-    let out = Command::new("ps").args(["-axo", "pid=,ppid=,args="]).output();
-    let mut map = HashMap::new();
-    if let Ok(out) = out {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let mut it = line.split_whitespace();
-            let (Some(pid), Some(ppid)) = (it.next(), it.next()) else { continue };
-            let (Ok(pid), Ok(ppid)) = (pid.parse(), ppid.parse()) else { continue };
-            let args = it.collect::<Vec<_>>().join(" ");
-            map.insert(pid, Proc { ppid, args });
-        }
-    }
-    map
+/// Separa los argumentos de un proceso (una ruta como `C:\\Program Files\\...` lleva espacios).
+const SEP: char = '\u{1f}';
+
+fn arg(args: &str, i: usize) -> &str {
+    if args.contains(SEP) { args.split(SEP).nth(i).unwrap_or("") } else { args.split_whitespace().nth(i).unwrap_or("") }
 }
 
+/// Nombre del programa: último componente de la ruta, sin ".exe" ni el "-" de los shells de login.
 fn program_name(args: &str) -> String {
-    let first = args.split_whitespace().next().unwrap_or("");
-    let name = first.rsplit('/').next().unwrap_or(first);
-    name.trim_start_matches('-').to_string()
+    let first = arg(args, 0);
+    let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    let name = name.trim_start_matches('-').to_lowercase();
+    name.strip_suffix(".exe").map(str::to_string).unwrap_or(name)
 }
 
 /// Reconoce los CLIs de agentes más comunes (binario nativo o lanzado con node/bun/python).
 fn agent_kind(args: &str) -> Option<&'static str> {
-    if args.contains("@anthropic-ai/claude-code") || args.contains("claude-code/cli") {
+    let normalized = args.replace('\\', "/");
+    if normalized.contains("@anthropic-ai/claude-code") || normalized.contains("claude-code/cli") {
         return Some("claude");
     }
     let name = program_name(args);
-    let script = args.split_whitespace().nth(1).map(program_name).unwrap_or_default();
+    let script = program_name(arg(args, 1));
     let runtime = matches!(name.as_str(), "node" | "bun" | "python" | "python3");
     AGENTS.iter().find(|(bin, _)| name == *bin || (runtime && script == *bin)).map(|(_, kind)| *kind)
 }
@@ -166,34 +192,6 @@ pub const AGENTS: &[(&str, &str)] = &[
     ("cursor-agent", "cursor"),
     ("copilot", "copilot"),
 ];
-
-fn cwds_of(pids: &[u32]) -> HashMap<u32, PathBuf> {
-    let mut map = HashMap::new();
-    if pids.is_empty() {
-        return map;
-    }
-    let list = pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
-    let Ok(out) = Command::new("lsof").args(["-a", "-d", "cwd", "-Fn", "-p", &list]).output() else { return map };
-    let mut current = None;
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if let Some(pid) = line.strip_prefix('p') {
-            current = pid.parse::<u32>().ok();
-        } else if let (Some(path), Some(pid)) = (line.strip_prefix('n'), current) {
-            map.insert(pid, PathBuf::from(path));
-        }
-    }
-    map
-}
-
-fn self_rss() -> u64 {
-    let pid = std::process::id().to_string();
-    Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
-        .unwrap_or(0)
-}
 
 // ------------------------------------------------------------------ transcripts
 
@@ -326,6 +324,25 @@ mod tests {
         assert_eq!(u.total, 115);
         assert_eq!(u.last.as_ref().unwrap().0, 110);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn detects_agents_on_every_os() {
+        assert_eq!(agent_kind("/usr/local/bin/claude --model haiku"), Some("claude"));
+        assert_eq!(agent_kind("node /Users/x/.nvm/versions/node/v24/bin/claude"), Some("claude"));
+        let win = [
+            "C:\\Program Files\\nodejs\\node.exe",
+            "C:\\Users\\x\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex",
+        ]
+        .join(&SEP.to_string());
+        assert_eq!(agent_kind(&win), Some("codex"));
+        let claude_win =
+            ["C:\\Program Files\\nodejs\\node.exe", "C:\\Users\\x\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js"]
+                .join(&SEP.to_string());
+        assert_eq!(agent_kind(&claude_win), Some("claude"));
+        assert_eq!(agent_kind("Claude.exe"), Some("claude"));
+        assert_eq!(agent_kind("-zsh"), None);
+        assert_eq!(program_name("-zsh"), "zsh");
     }
 
     #[test]

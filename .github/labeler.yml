@@ -1,0 +1,23 @@
+# Etiqueta los PRs según los archivos que tocan (actions/labeler).
+"area: render":
+  - changed-files: [{ any-glob-to-any-file: ["src/pane.rs", "src/image.rs"] }]
+"area: sidebar":
+  - changed-files: [{ any-glob-to-any-file: ["src/app.rs", "src/tips.rs"] }]
+"area: sessions":
+  - changed-files: [{ any-glob-to-any-file: ["src/sessions.rs", "src/state.rs"] }]
+"area: profiles":
+  - changed-files: [{ any-glob-to-any-file: ["src/profiles.rs"] }]
+"area: keys":
+  - changed-files: [{ any-glob-to-any-file: ["src/keys.rs"] }]
+"area: pets":
+  - changed-files: [{ any-glob-to-any-file: ["src/pet.rs"] }]
+"area: config":
+  - changed-files: [{ any-glob-to-any-file: ["src/config.rs", "src/themes.rs"] }]
+"area: platform":
+  - changed-files: [{ any-glob-to-any-file: ["src/platform.rs", "scripts/install.*"] }]
+"area: ci":
+  - changed-files: [{ any-glob-to-any-file: [".github/**", "release-please-config.json", ".release-please-manifest.json"] }]
+documentation:
+  - changed-files: [{ any-glob-to-any-file: ["**/*.md", "docs/**"] }]
+dependencies:
+  - changed-files: [{ any-glob-to-any-file: ["Cargo.toml", "Cargo.lock"] }]

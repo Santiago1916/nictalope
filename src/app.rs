@@ -18,6 +18,7 @@ use crate::keys::{Action, Combo, key_to_bytes, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
 use crate::pane::{Pane, Status, Theme};
 use crate::pet::{self, Mood, Pet};
+use crate::platform::{self, IS_MAC};
 use crate::profiles;
 use crate::sessions::{self, PaneProc, Snapshot, Target, Targets};
 use crate::state::{self, SavedNode, State};
@@ -601,12 +602,12 @@ impl App {
             });
         match action {
             Some(0) => {
-                let cmd = format!("cd {} && git pull && ./scripts/install.sh", env!("CARGO_MANIFEST_DIR"));
+                let cmd = platform::update_command(env!("CARGO_MANIFEST_DIR"));
                 self.ctx.copy_text(cmd);
                 self.toast("Comando copiado: pégalo en una pestaña para actualizar");
             }
             Some(1) => {
-                let _ = std::process::Command::new("open").arg(&r.url).spawn();
+                platform::open(&r.url);
             }
             Some(2) => {
                 updates::skip(&r.version);
@@ -1133,7 +1134,7 @@ impl App {
                 }
             }
             Action::OpenConfig => {
-                let _ = std::process::Command::new("open").arg("-t").arg(config::config_path()).spawn();
+                platform::open_text(&config::config_path());
             }
             Action::NextTheme => {
                 let current = self.cfg.theme.clone().unwrap_or_else(|| "nictalope".into());
@@ -1157,7 +1158,9 @@ impl App {
     }
 
     fn match_action(&self, key: Key, m: &egui::Modifiers) -> Option<Action> {
-        if m.mac_cmd && !m.ctrl && !m.alt && !m.shift {
+        // Ir a la pestaña N: ⌘N en macOS, Alt+N en Linux/Windows.
+        let goto = if IS_MAC { m.mac_cmd && !m.ctrl && !m.alt && !m.shift } else { m.alt && !m.ctrl && !m.shift };
+        if goto {
             let n = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
             if let Some(i) = n.iter().position(|k| *k == key) {
                 return Some(Action::GotoTab(i));
@@ -1205,7 +1208,8 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(30.0); // espacio para los botones de la ventana
+        // En macOS el contenido va debajo de los botones de la ventana.
+        ui.add_space(if IS_MAC { 30.0 } else { 6.0 });
         let mut launch: Option<(String, Option<String>)> = None;
         ui.horizontal(|ui| {
             ui.menu_button(RichText::new("＋  Nueva sesión").color(self.ui.text), |ui| {
@@ -1508,7 +1512,7 @@ impl App {
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let bar = ui.max_rect();
         let bg = ui.interact(bar, Id::unique("tabbar-drag"), Sense::click_and_drag());
-        if bg.drag_started() {
+        if IS_MAC && bg.drag_started() {
             self.ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         if bg.double_clicked() {
@@ -1521,7 +1525,7 @@ impl App {
         let mut arrange: Option<Arrange> = None;
         ui.horizontal_centered(|ui| {
             if !self.sidebar_visible {
-                ui.add_space(72.0);
+                ui.add_space(if IS_MAC { 72.0 } else { 0.0 });
             }
             for (i, tab) in self.tabs.iter().enumerate() {
                 let name = truncate(&self.display_name(tab.focused), 26);
@@ -1922,6 +1926,21 @@ impl App {
                 let mut suppress_text = false;
                 for ev in events {
                     match ev {
+                        // Linux/Windows: Ctrl+Shift+C copia y Ctrl+Shift+V pega (Ctrl+C queda para interrumpir).
+                        egui::Event::Key { key: Key::C, pressed: true, modifiers, .. }
+                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
+                        {
+                            if let Some(s) = copy_text.clone() {
+                                self.ctx.copy_text(s);
+                            }
+                        }
+                        egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
+                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
+                        {
+                            if let Some(t) = platform::clipboard_text() {
+                                p.paste(&t);
+                            }
+                        }
                         egui::Event::Key { key, pressed: true, modifiers, .. } => {
                             if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
                                 p.write(bytes);
@@ -1940,9 +1959,24 @@ impl App {
                                 p.paste(&t);
                             }
                         }
-                        egui::Event::Copy | egui::Event::Cut => {
-                            if let Some(s) = copy_text.clone() {
+                        // En macOS ⌘C/⌘X copian. En Linux/Windows egui convierte Ctrl+C y Ctrl+X en «copiar»:
+                        // como Windows Terminal, Ctrl+C copia si hay selección y si no interrumpe (^C); Ctrl+X va al programa.
+                        egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
+                            (true, Some(s)) => self.ctx.copy_text(s),
+                            (true, None) => {}
+                            (false, Some(s)) => {
                                 self.ctx.copy_text(s);
+                                p.clear_selection();
+                            }
+                            (false, None) => p.write(vec![0x03]),
+                        },
+                        egui::Event::Cut => {
+                            if IS_MAC {
+                                if let Some(s) = copy_text.clone() {
+                                    self.ctx.copy_text(s);
+                                }
+                            } else {
+                                p.write(vec![0x18]);
                             }
                         }
                         _ => {}
@@ -2043,13 +2077,8 @@ fn build_keymap(cfg: &Config) -> Vec<(Action, Combo)> {
 
 fn install_fonts(ctx: &egui::Context, cfg: &Config) {
     let mut defs = FontDefinitions::default();
-    let candidates = cfg
-        .font
-        .path
-        .iter()
-        .filter(|p| !p.is_empty())
-        .cloned()
-        .chain(["/System/Library/Fonts/SFNSMono.ttf".to_string(), "/System/Library/Fonts/Menlo.ttc".to_string()]);
+    let candidates =
+        cfg.font.path.iter().filter(|p| !p.is_empty()).cloned().chain(platform::mono_fonts().iter().map(|s| s.to_string()));
     for path in candidates {
         let path = shellexpand(&path);
         if let Ok(bytes) = std::fs::read(&path) {
@@ -2061,15 +2090,13 @@ fn install_fonts(ctx: &egui::Context, cfg: &Config) {
         }
     }
     // Respaldo para símbolos que usan los agentes (⏺ ✻ ⎿ ◐ ...) y que SF Mono no trae.
-    for (name, path) in [
-        ("symbols", "/System/Library/Fonts/Apple Symbols.ttf"),
-        ("unicode", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
-    ] {
+    for (i, path) in platform::symbol_fonts().iter().enumerate() {
+        let name = format!("symbols-{i}");
         if let Ok(bytes) = std::fs::read(path) {
-            defs.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+            defs.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
             for fam in [FontFamily::Monospace, FontFamily::Proportional] {
                 if let Some(list) = defs.families.get_mut(&fam) {
-                    list.push(name.into());
+                    list.push(name.clone());
                 }
             }
         }
@@ -2141,9 +2168,7 @@ pub fn fmt_tokens(n: u64) -> String {
 
 fn notify_done(agent: &str, title: &str) {
     let msg = if title.is_empty() { format!("{agent} terminó") } else { format!("{agent}: {}", clean_title(title)) };
-    let msg = msg.replace('"', "'");
-    let script = format!("display notification \"{msg}\" with title \"nictalope\"");
-    let _ = std::process::Command::new("osascript").arg("-e").arg(script).spawn();
+    platform::notify("nictalope", &msg);
 }
 
 /// BMP de 32 bits sin compresión (suficiente para capturas de depuración, sin dependencias).
