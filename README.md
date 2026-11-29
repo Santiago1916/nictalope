@@ -107,6 +107,12 @@ Se apaga por agente en `[integrations.agents]`.
 
 ![Tarjeta para compartir una sesión](docs/img/share-card.png)
 
+### Flujos y métricas
+- **Flujos guardados:** guarda los comandos que repites en un TOML con `{{rama}}`, `{{mensaje}}` y una descripción. Van en `~/.config/nictalope/workflows/`, o en `.nictalope/workflows/` del repo para compartirlos. En ⌘P aparecen como «Flujo»: eliges uno, completas los valores y queda escrito en el panel, listo para Enter; con `confirm = false` se ejecuta solo. El formato está en [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
+- **Métricas:** ⌘⇧U lee los transcripts de Claude Code de `~/.claude` y de cada perfil, los indexa en segundo plano y muestra tokens y costo estimado por día, proyecto, modelo, agente y perfil, con la ventana de 5 h y los últimos 7 días. Los precios son los públicos de la API y los cambias en `[metrics.prices]`.
+
+![Métricas de uso de Claude Code](docs/img/metrics.png)
+
 ### Plugins: suma lo que quieras sin que pese
 Lo opcional no vive en el binario. Un plugin es una carpeta con un `plugin.toml` en `~/.config/nictalope/plugins/` que puede sumar:
 - acciones a ⌘P;
@@ -171,6 +177,8 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Estado exacto también para Codex, agy y opencode:** trabajando o listo, archivos tocados, último mensaje y aprobaciones desde el sidebar (Codex y opencode).
 - **Orquestar agentes:** difusión a los paneles elegidos, cola de prompts para cuando el agente termine, relevo de la última respuesta a otro agente y layouts por proyecto con `.nictalope.toml`.
 - **Grabar y compartir:** graba un panel en asciicast (⌘⇧O) y saca una tarjeta PNG de la sesión del agente.
+- **Flujos guardados:** comandos con `{{parámetros}}` en TOML (tuyos o del repo) que eliges en ⌘P.
+- **Métricas de uso** (⌘⇧U): tokens y costo de Claude Code por día, proyecto, modelo, agente y perfil, con la ventana de 5 h y los últimos 7 días.
 - **Plugins declarativos**: acciones en ⌘P, MCP para los agentes, prompts, comandos ante eventos y segmentos en la barra de estado; nada corre hasta que lo apruebas. Viene uno de Playwright.
 - **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
   - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.

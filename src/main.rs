@@ -19,6 +19,7 @@ mod image;
 mod keys;
 mod layout;
 mod mcp;
+mod metrics;
 mod orchestrate;
 mod palette;
 mod pane;
@@ -37,6 +38,7 @@ mod state;
 mod themes;
 mod tips;
 mod updates;
+mod workflows;
 
 fn main() -> eframe::Result {
     // `nictalope --export-icon icono.png 512` genera el ícono (.png, .ico o .bmp); lo usan los instaladores.

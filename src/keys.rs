@@ -33,6 +33,7 @@ pub enum Action {
     SendToClaude,
     Record,
     Share,
+    Metrics,
     GotoTab(usize),
 }
 
@@ -66,6 +67,7 @@ impl Action {
             "send_to_claude" => Self::SendToClaude,
             "record" => Self::Record,
             "share" => Self::Share,
+            "metrics" => Self::Metrics,
             _ => return None,
         })
     }

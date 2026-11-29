@@ -34,6 +34,10 @@ pub enum Choice {
     AgySync,
     /// Acción de un plugin, revisarlo o abrir su carpeta.
     Plugin(crate::plugins::Pick),
+    /// Un flujo guardado (workflows.rs).
+    Workflow(Box<crate::workflows::Workflow>),
+    SaveWorkflow,
+    OpenWorkflows,
 }
 
 pub struct Item {
@@ -124,6 +128,8 @@ impl Palette {
                         | Choice::NewSecret
                         | Choice::OpenMcp
                         | Choice::AgySync
+                        | Choice::SaveWorkflow
+                        | Choice::OpenWorkflows
                 ),
                 Some('@') => matches!(it.choice, Choice::Session(_)),
                 Some('/') => matches!(it.choice, Choice::File(_)),

@@ -32,12 +32,14 @@ use crate::updates::{self, Release};
 
 mod composer_view;
 mod ide_view;
+mod metrics_view;
 mod orchestrate_view;
 mod plugins_view;
 mod project_view;
 mod reader_view;
 mod review_view;
 mod share_view;
+mod workflow_view;
 
 pub struct Tab {
     pub root: Node,
@@ -146,6 +148,10 @@ pub struct App {
     composer: Option<crate::composer::Composer>,
     /// Lector en markdown de las respuestas del agente.
     reader: Option<crate::reader::Reader>,
+    /// Panel de métricas de uso (ocupa el área del terminal).
+    metrics: Option<crate::metrics::Panel>,
+    /// Flujos guardados: su lista para la barra y los diálogos de parámetros y de guardar.
+    workflows: crate::workflows::State,
     drafts: HashMap<PaneId, String>,
     prompt_history: crate::composer::History,
     search_pane: Option<PaneId>,
@@ -309,6 +315,8 @@ impl App {
             review_kept: None,
             composer: None,
             reader: None,
+            metrics: None,
+            workflows: Default::default(),
             drafts: HashMap::new(),
             prompt_history: crate::composer::History::load(),
             search_pane: None,
@@ -771,7 +779,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 20] = [
+        let actions: [(Action, &'static str); 21] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -780,6 +788,7 @@ impl App {
             (Action::SendToClaude, "act.send_to_claude"),
             (Action::Record, rec_key),
             (Action::Share, "act.share"),
+            (Action::Metrics, "act.metrics"),
             (Action::NewTab, "act.new_tab"),
             (Action::NewClaude, "act.new_claude"),
             (Action::SplitRight, "act.split_right"),
@@ -838,6 +847,7 @@ impl App {
                 });
             }
         }
+        self.workflow_items(&mut items);
         if self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).is_some() {
             for (cmd, key) in [("/onboard", "cauce.onboard"), ("/flow", "cauce.flow"), ("/autobuild", "cauce.autobuild")] {
                 items.push(Item { choice: Choice::Cauce(cmd), title: cmd.into(), detail: t(key).into(), cat: "cat.cauce" });
@@ -927,6 +937,11 @@ impl App {
             }
             Choice::AgySync => self.confirm = Some(Confirm::AgySync),
             Choice::Plugin(pick) => self.plugin_pick(pick),
+            // ⌘⏎ abre el archivo del flujo para editarlo.
+            Choice::Workflow(w) if alt => platform::open_text(&w.path),
+            Choice::Workflow(w) => self.start_workflow(*w),
+            Choice::SaveWorkflow => self.open_save_workflow(),
+            Choice::OpenWorkflows => self.open_workflows_dir(),
             Choice::Cauce(cmd) => {
                 let repo =
                     self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).map(|c| c.repo.clone());
@@ -1516,6 +1531,9 @@ impl App {
 
     fn reload_config(&mut self) {
         self.load_mcp();
+        if let Some(m) = self.metrics.as_mut() {
+            m.invalidate();
+        }
         let cfg = match config::load(self.theme_override.as_deref()) {
             Ok(c) => c,
             Err(e) => {
@@ -2049,6 +2067,7 @@ impl App {
                     self.open_reader(id);
                 }
             }
+            Action::Metrics => self.toggle_metrics(),
             Action::Review => {
                 if self.review.is_some() {
                     self.review = None;
@@ -3348,6 +3367,37 @@ impl App {
                 // "record": empieza a grabar el panel enfocado; "share": la tarjeta de su sesión.
                 Some("record") => self.run_action(Action::Record),
                 Some("share") => self.run_action(Action::Share),
+                // "metrics" o "metrics:project|model|agent|profile": abre el panel por esa dimensión.
+                Some(a) if a.starts_with("metrics") => {
+                    self.run_action(Action::Metrics);
+                    if let Some(m) = self.metrics.as_mut() {
+                        m.dim = match a.strip_prefix("metrics:") {
+                            Some("project") => crate::metrics::Dim::Project,
+                            Some("model") => crate::metrics::Dim::Model,
+                            Some("agent") => crate::metrics::Dim::Agent,
+                            Some("profile") => crate::metrics::Dim::Profile,
+                            _ => crate::metrics::Dim::Day,
+                        };
+                    }
+                }
+                // "workflow:Nombre|param=valor|…": abre el flujo con esos valores (Enter lo escribe).
+                Some(a) if a.starts_with("workflow:") => {
+                    let mut parts = a["workflow:".len()..].split('|');
+                    let name = parts.next().unwrap_or("").to_string();
+                    let cwd = self.focused_cwd();
+                    if let Some(w) = self.workflows.list(cwd.as_deref()).iter().find(|w| w.name == name).cloned() {
+                        self.start_workflow(w);
+                    }
+                    if let Some(d) = self.workflows.run.as_mut() {
+                        for kv in parts {
+                            if let Some((k, v)) = kv.split_once('=')
+                                && let Some(slot) = d.values.iter_mut().find(|(p, _)| p.name == k)
+                            {
+                                slot.1 = v.to_string();
+                            }
+                        }
+                    }
+                }
                 Some(a) if a.starts_with("search:") => {
                     self.term_search.query = a["search:".len()..].to_string();
                     self.run_action(Action::Search);
@@ -3622,6 +3672,17 @@ impl App {
             }
             return;
         }
+        // En el panel de métricas no se escribe en el terminal; Esc lo cierra.
+        if self.metrics.is_some() {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open && self.workflows.run.is_none() && self.workflows.save.is_none() {
+                self.close_metrics();
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // Con la barra de búsqueda abierta, el teclado es de ella.
         if self.palette.open {
             for a in actions {
@@ -3775,6 +3836,8 @@ impl eframe::App for App {
                 self.review_ui(ui)
             } else if self.reader.is_some() {
                 self.reader_ui(ui)
+            } else if self.metrics.is_some() {
+                self.metrics_ui(ui)
             } else {
                 self.terminals(ui)
             }
@@ -3792,6 +3855,7 @@ impl eframe::App for App {
         self.broadcast_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
+        self.workflow_modals(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.paint_toast(ui);
