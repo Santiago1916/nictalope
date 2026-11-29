@@ -230,7 +230,7 @@ Viene apagada porque el atajo le gana a las demás apps (⌃\` es también el de
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
 ### Ajustes con vista previa
-El botón **⚙ Ajustes** del pie del sidebar (o ⌘⌥,) abre un panel con nueve secciones. En **Diseño** eliges entre 8 diseños (Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico, Pastel): cada tarjeta es una mini terminal con sus colores, su letra y su mascota, y al pasar el ratón la ventana entera se pone así. **Colores** y **Mascota** son el tema y las mascotas de siempre. En **Ventana** está la transparencia en % (de 0 a 70), el desenfoque de macOS, la letra y las esquinas. **Privacidad** reúne la terminal rápida (con su atajo), lo que la API les permite a los agentes y la guardia de secretos, cada opción con una línea que explica qué hace. **Claves** es la bóveda de secretos: la lista de tus claves (solo el nombre, nunca el valor), dónde la usa cada una y las referencias `secret:x` que apuntan a una que no existe; ahí agregas una (el valor se escribe oculto y va directo al llavero), reemplazas su valor, la borras o copias su referencia `secret:nombre`, y eso se aplica al momento. **Horario** fija el modo despierto (apagado, siempre o auto, y si también la pantalla) y tu jornada, muestra los activadores con su próxima ejecución y abre la vista Horario completa. «Guardar» escribe solo lo que cambió en `config.toml`, sin borrar tus comentarios; Esc deja todo como estaba.
+El botón **⚙ Ajustes** del pie del sidebar (o ⌘,) abre un panel con nueve secciones. En **Diseño** eliges entre 8 diseños (Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico, Pastel): cada tarjeta es una mini terminal con sus colores, su letra y su mascota, y al pasar el ratón la ventana entera se pone así. **Colores** y **Mascota** son el tema y las mascotas de siempre. En **Ventana** está la transparencia en % (de 0 a 70), el desenfoque de macOS, la letra y las esquinas. **Privacidad** reúne la terminal rápida (con su atajo), lo que la API les permite a los agentes y la guardia de secretos, cada opción con una línea que explica qué hace. **Claves** es la bóveda de secretos: la lista de tus claves (solo el nombre, nunca el valor), dónde la usa cada una y las referencias `secret:x` que apuntan a una que no existe; ahí agregas una (el valor se escribe oculto y va directo al llavero), reemplazas su valor, la borras o copias su referencia `secret:nombre`, y eso se aplica al momento. **Horario** fija el modo despierto (apagado, siempre o auto, y si también la pantalla) y tu jornada, muestra los activadores con su próxima ejecución y abre la vista Horario completa. «Guardar» escribe solo lo que cambió en `config.toml`, sin borrar tus comentarios; Esc deja todo como estaba.
 
 **Plugins** lista los instalados y los que vienen con la app (Playwright, Archify) con su estado, y los instala, aprueba (viendo qué van a poder hacer), activa, desactiva o quita al momento, con sus acciones a un clic.
 
@@ -281,7 +281,7 @@ nictalope se puede usar con VoiceOver, Narrador u Orca. Cada panel se publica co
 - **Tokens por sesión** (Claude Code): contexto actual, total de la conversación y modelo, leídos de forma incremental y sin duplicados desde `~/.claude/projects`.
 - **Las conversaciones no se pierden**: al lanzar `claude`, nictalope le asigna un `--session-id`. Al cerrar guarda pestañas, splits y carpetas, y al reabrir retoma cada conversación con `claude --resume <id>`.
 - **Notificación de macOS** cuando un agente termina y la ventana no está al frente.
-- **Ajustes con vista previa** (⚙ en el sidebar o ⌘⌥,): 8 diseños listos (tema + letra + esquinas + transparencia + mascota) que se ven en la ventana al pasar el ratón, 8 distribuciones (sidebar oculto, angosto o a la derecha; paneles en destacado, columnas, mosaico o pila), % de transparencia, los interruptores de privacidad, el modo despierto y tu jornada, guardados en tu `config.toml` sin tocar tus comentarios; y tus claves de la bóveda (solo los nombres y dónde se usan) para agregarlas, reemplazarlas o borrarlas.
+- **Ajustes con vista previa** (⚙ en el sidebar o ⌘,): 8 diseños listos (tema + letra + esquinas + transparencia + mascota) que se ven en la ventana al pasar el ratón, 8 distribuciones (sidebar oculto, angosto o a la derecha; paneles en destacado, columnas, mosaico o pila), % de transparencia, los interruptores de privacidad, el modo despierto y tu jornada, guardados en tu `config.toml` sin tocar tus comentarios; y tus claves de la bóveda (solo los nombres y dónde se usan) para agregarlas, reemplazarlas o borrarlas.
 - **Temas incluidos** con selector en vivo (Ajustes o ⌘⌥T): nictalope (negro minimalista con acento verde, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
 - **Varias sesiones y varias cuentas**: abre tantas sesiones de Claude (o Codex, agy…) como quieras, cada una en su pestaña o split. Con **perfiles**, cada panel usa su propia cuenta de Claude (`CLAUDE_CONFIG_DIR`), su cuenta de GitHub (token de `gh` solo en ese panel) y su identidad de git, elegidos al abrir la sesión o según la carpeta. La cuenta global del sistema no se toca.
 - **Mascotas en pixel art** que reaccionan a tus agentes: duermen si no pasa nada, caminan mientras uno trabaja, preguntan cuando uno te espera y celebran cuando termina. Al hacer clic te cuentan cómo van tus sesiones. Trae búho, gato, zorro, fantasma, robot, perro, pingüino, rana, pulpo, capibara, ajolote, mapache y dragón, cada una con su voz, y puedes dibujar las tuyas en `[[pet.custom]]`.
@@ -374,7 +374,7 @@ Si clonas, usa la rama `main`: es la versión estable.
 1. Abre **nictalope**: Spotlight o Launchpad en macOS, el menú de aplicaciones en Linux, el Menú Inicio en Windows.
 2. La bienvenida te deja elegir tema y mascota.
 3. Fíjala en el Dock o en la barra de tareas: clic derecho en el ícono › Mantener en el Dock / Anclar.
-4. La config queda en `~/.config/nictalope/config.toml` (Windows: `%APPDATA%\nictalope\config.toml`). La abres con ⌘, o Ctrl+Shift+,.
+4. La config queda en `~/.config/nictalope/config.toml` (Windows: `%APPDATA%\nictalope\config.toml`). Ajustes se abre con ⌘, (Ctrl+Shift+,) y el archivo con ⌘⌥, (Ctrl+Shift+Alt+,).
 
 ### Actualizar
 
@@ -411,7 +411,7 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 |---|---|
 | Nueva pestaña | ⌘T |
 | Nueva pestaña con Claude Code | ⌘⇧T |
-| Ajustes (diseños, colores, mascota, ventana, privacidad) | ⌘⌥, |
+| Ajustes (diseños, colores, mascota, ventana, privacidad) | ⌘, |
 | Dividir a la derecha / abajo | ⌘D / ⌘⇧D |
 | Ver otra pestaña al lado | arrastrar la pestaña al terminal, o clic derecho › Ver junto a la pestaña actual |
 | Cerrar panel | ⌘W |
@@ -437,7 +437,7 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 | Siguiente tema | ⌘⌥T (Ctrl+Shift+Alt+Y en Linux y Windows) |
 | Tamaño de fuente | ⌘= / ⌘- / ⌘0 |
 | Limpiar pantalla e historial | ⌘K |
-| Abrir la config | ⌘, |
+| Abrir la config | ⌘⌥, |
 
 En **Linux y Windows** el ⌘ de la tabla es **Ctrl+Shift** (Ctrl+Shift+T nueva pestaña, Ctrl+Shift+D dividir…), porque Ctrl+letra tiene que llegar al shell, y ⌘⇧ o ⌘⌥ suman Alt (⌘⇧R = Ctrl+Shift+Alt+R). Como ⌘⇧T y ⌘⌥T serían las mismas teclas, ahí «Siguiente tema» es Ctrl+Shift+Alt+Y. Ctrl+C copia si hay texto seleccionado y si no interrumpe, Ctrl+Shift+C / Ctrl+Shift+V copian y pegan, y Alt+1…9 cambia de pestaña.
 

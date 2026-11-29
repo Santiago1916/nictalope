@@ -500,14 +500,14 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("reveal_secrets", "cmd+alt+v"),
     // Grabadora de vuelo: la línea de tiempo de lo que hizo el agente del panel.
     ("flight", "cmd+shift+l"),
-    // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘, ya abre config.toml).
-    ("settings", "cmd+alt+,"),
+    // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘⌥, abre config.toml).
+    ("settings", "cmd+,"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
     ("font_reset", "cmd+0"),
     ("clear", "cmd+k"),
-    ("open_config", "cmd+,"),
+    ("open_config", "cmd+alt+,"),
 ];
 
 /// `NICTALOPE_CONFIG` permite usar otro archivo (pruebas, instalaciones portables).
@@ -608,7 +608,7 @@ pub(crate) const TEMPLATE: &str = r##"# nictalope — configuración
 # Se recarga sola al guardar. Borra este archivo para volver a los valores por defecto.
 
 # Tema: nictalope (negro hacker minimalista), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
-# También se cambia en vivo desde ⚙ Ajustes (pie del sidebar, ⌘⌥,) o con ⌘⌥T.
+# También se cambia en vivo desde ⚙ Ajustes (pie del sidebar, ⌘,) o con ⌘⌥T.
 theme = "nictalope"
 
 [font]
@@ -860,7 +860,7 @@ timeout_secs = 180              # corta un oneshot que tarde más que esto
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
 # quick_terminal = ""            # sin atajo de fábrica dentro de la app (el global va en [quick_terminal])
-# settings = "cmd+alt+,"         # panel de Ajustes: diseños, colores, mascota y transparencia
+# settings = "cmd+,"             # panel de Ajustes: diseños, colores, mascota y transparencia
 # schedule = ""                  # sin atajo de fábrica: vista Horario (activadores y modo despierto)
 # awake = ""                     # sin atajo de fábrica: cambiar el modo despierto (apagado → siempre → auto)
 # toggle_sidebar = "cmd+b"
@@ -868,7 +868,7 @@ timeout_secs = 180              # corta un oneshot que tarde más que esto
 # font_smaller = "cmd+-"
 # font_reset = "cmd+0"
 # clear = "cmd+k"
-# open_config = "cmd+,"
+# open_config = "cmd+alt+,"
 
 # Perfiles de cuenta: cada uno con su Claude, su GitHub y su identidad de git.
 # Un panel usa el perfil que elijas en «Nueva sesión» o el de su carpeta (paths).
@@ -929,6 +929,15 @@ mod tests {
                 }
             }
         }
+        let keys: std::collections::HashMap<_, _> = super::default_keys(true).into_iter().collect();
+        assert_eq!(keys.get("settings"), Some(&"cmd+,"));
+        assert_eq!(keys.get("open_config"), Some(&"cmd+alt+,"));
+        // Fuera de macOS: cmd+, = Ctrl+Shift+, y cmd+alt+, = Ctrl+Shift+Alt+,.
+        let non_mac: std::collections::HashMap<_, _> = super::default_keys(false).into_iter().collect();
+        let settings = crate::keys::Combo::parse(non_mac["settings"]).unwrap().physical(false);
+        let open_cfg = crate::keys::Combo::parse(non_mac["open_config"]).unwrap().physical(false);
+        assert_eq!(settings, (false, true, false, true, eframe::egui::Key::Comma));
+        assert_eq!(open_cfg, (false, true, true, true, eframe::egui::Key::Comma));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Panel de Ajustes (⚙ en el pie del sidebar, ⌘⌥, o la barra ⌘P): diseños con vista previa,
+//! Panel de Ajustes (⚙ en el pie del sidebar, ⌘, o la barra ⌘P): diseños con vista previa,
 //! distribución (distribution_view.rs), colores, mascota, ventana, privacidad, claves (vault_view.rs) y
 //! horario (unattended_view.rs). La lógica (diseños, % de transparencia y cómo se guarda) está en
 //! settings.rs.
