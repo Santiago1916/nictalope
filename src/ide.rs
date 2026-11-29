@@ -353,6 +353,8 @@ impl Conn {
         let (out_tx, out_rx) = mpsc::channel::<String>();
         lock(&self.shared).clients.push((self.client, out_tx.clone()));
         self.emit(Event::Connected { pane: self.pane });
+        let mut last_io = std::time::Instant::now();
+        let mut cur_timeout = POLL;
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 let _ = ws.close(None);
@@ -360,7 +362,9 @@ impl Conn {
                 break;
             }
             let mut failed = false;
+            let mut sent_any = false;
             while let Ok(msg) = out_rx.try_recv() {
+                sent_any = true;
                 if ws.send(Message::text(msg)).is_err() {
                     failed = true;
                     break;
@@ -369,13 +373,24 @@ impl Conn {
             if failed {
                 break;
             }
+            if sent_any {
+                last_io = std::time::Instant::now();
+            }
+            let want_timeout = if last_io.elapsed() < Duration::from_secs(2) { POLL } else { Duration::from_millis(250) };
+            if want_timeout != cur_timeout {
+                cur_timeout = want_timeout;
+                let _ = ws.get_mut().set_read_timeout(Some(cur_timeout));
+            }
             match ws.read() {
                 Ok(Message::Text(t)) => {
+                    last_io = std::time::Instant::now();
                     if let Some(answer) = self.handle(t.as_str(), &out_tx) {
                         let _ = out_tx.send(answer);
                     }
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    last_io = std::time::Instant::now();
+                }
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     // Sin nada que leer: se aprovecha para mandar lo pendiente (pongs incluidos).
                     let _ = ws.flush();
@@ -465,16 +480,23 @@ impl Conn {
                     return Err((-32602, "Missing required parameter: filePath".into()));
                 };
                 let path = if path.is_absolute() { path } else { folder.join(path) };
-                let line = args["startText"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .and_then(|needle| line_of(&std::fs::read_to_string(&path).ok()?, needle));
+                let front = args["makeFrontmost"].as_bool().unwrap_or(true);
+                let needle = args["startText"].as_str().filter(|s| !s.is_empty());
+                let body = if needle.is_some() || !front {
+                    std::fs::metadata(&path)
+                        .ok()
+                        .filter(|m| m.len() <= MAX_FILE)
+                        .and_then(|_| std::fs::read_to_string(&path).ok())
+                } else {
+                    None
+                };
+                let line = needle.zip(body.as_deref()).and_then(|(n, b)| line_of(b, n));
                 let shown = path.to_string_lossy().into_owned();
                 self.emit(Event::OpenFile { path: path.clone(), line });
-                if args["makeFrontmost"].as_bool().unwrap_or(true) {
+                if front {
                     text(format!("Opened file: {shown}"))
                 } else {
-                    let lines = std::fs::read_to_string(&path).map(|t| t.lines().count()).unwrap_or(0);
+                    let lines = body.as_deref().map(|t| t.lines().count()).unwrap_or(0);
                     text(json!({"success": true, "filePath": shown, "languageId": "plaintext", "lineCount": lines}).to_string())
                 }
             }

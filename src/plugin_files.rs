@@ -153,12 +153,19 @@ impl Tracker {
     /// Una vuelta: los archivos nuevos o cambiados que ya están quietos.
     pub fn step(&mut self, roots: &[PathBuf], patterns: &[Pattern]) -> Vec<Found> {
         let mut out = Vec::new();
+        let active_roots: HashSet<&PathBuf> = roots.iter().collect();
+        let active_globs: HashSet<&str> = patterns.iter().map(|p| p.glob.as_str()).collect();
+        self.primed.retain(|(r, g)| active_roots.contains(r) && active_globs.contains(g.as_str()));
         // Un archivo que se ve dos veces en la misma vuelta (dos paneles en carpetas que se pisan)
         // cuenta una sola.
         let mut this_round = HashSet::new();
+        let mut existing = HashSet::new();
         for root in roots {
             for pat in patterns {
                 let files = scan(root, &pat.glob);
+                for (p, _) in &files {
+                    existing.insert(p.clone());
+                }
                 if self.primed.insert((root.clone(), pat.glob.clone())) {
                     // Lo que había al empezar a mirar no es nuevo.
                     for (path, st) in files {
@@ -181,6 +188,8 @@ impl Tracker {
                 }
             }
         }
+        self.known.retain(|p, _| existing.contains(p));
+        self.pending.retain(|p, _| existing.contains(p));
         out
     }
 }
@@ -323,6 +332,15 @@ mod tests {
         put(&root, &[".archify", "otro", "otro.html"], "x");
         t.step(&both, &pats);
         assert_eq!(t.step(&both, &pats).len(), 1);
+        // Si se borra y se recrea igual, o se cierra la carpeta, la caché se limpia sola.
+        std::fs::remove_file(&new).unwrap();
+        t.step(&roots, &pats);
+        assert!(!t.known.contains_key(&new));
+        put(&root, &[".archify", "architecture-demo-1", "demo.html"], "<html>");
+        t.step(&roots, &pats);
+        assert_eq!(t.step(&roots, &pats).len(), 1);
+        t.step(&[], &pats);
+        assert!(t.primed.is_empty() && t.known.is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 

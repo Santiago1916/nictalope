@@ -516,6 +516,8 @@ fn scan_loop(
     prs: Arc<Mutex<PrCache>>,
     ctx: egui::Context,
 ) {
+    type PortCache = (Vec<u32>, Instant, Vec<(u32, u16)>);
+    let mut cached_ports: Option<PortCache> = None;
     while !stop.load(Ordering::Relaxed) {
         let (reqs, cfg, prices, shared) = match inbox.lock() {
             Ok(mut i) => {
@@ -525,17 +527,46 @@ fn scan_loop(
             Err(_) => return,
         };
         let snap = shared.filter(|_| cfg.cost).and_then(|s| s.lock().ok().map(|s| s.snapshot.clone()));
-        let ports =
-            if cfg.ports { listening(&reqs.iter().flat_map(|r| r.pids.iter().copied()).collect::<Vec<_>>()) } else { Vec::new() };
+        let ports = if cfg.ports {
+            let mut all_pids: Vec<u32> = reqs.iter().flat_map(|r| r.pids.iter().copied()).collect();
+            all_pids.sort_unstable();
+            all_pids.dedup();
+            if all_pids.is_empty() {
+                cached_ports = None;
+                Vec::new()
+            } else if let Some((prev_pids, at, list)) = &cached_ports
+                && *prev_pids == all_pids
+                && at.elapsed() < Duration::from_secs(15)
+            {
+                list.clone()
+            } else {
+                let found = listening(&all_pids);
+                cached_ports = Some((all_pids, Instant::now(), found.clone()));
+                found
+            }
+        } else {
+            cached_ports = None;
+            Vec::new()
+        };
         let mut next = HashMap::new();
         let mut wanted = Vec::new();
         {
             let mut cache = prs.lock().unwrap_or_else(|e| e.into_inner());
             cache.ttl = Duration::from_secs(cfg.pr_cache_secs.max(30));
-            // Las carpetas de cada repo se leen una vez por vuelta aunque haya varios paneles en él.
+            if cache.known.len() > 256 {
+                let cutoff = Duration::from_secs(1800);
+                cache.known.retain(|_, (at, _)| at.elapsed() < cutoff);
+            }
+            // Las carpetas y metadatos git se resuelven una vez por carpeta/rama aunque haya 20 paneles en ella.
+            let mut repos_by_cwd: HashMap<PathBuf, Option<Repo>> = HashMap::new();
+            let mut costs_by_branch: HashMap<(PathBuf, String), Option<(f64, u64)>> = HashMap::new();
             let mut folders: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
             for r in &reqs {
-                let repo = if cfg.branch || cfg.pr || cfg.cost { r.cwd.as_deref().and_then(find_repo) } else { None };
+                let repo = if cfg.branch || cfg.pr || cfg.cost {
+                    r.cwd.as_ref().and_then(|cwd| repos_by_cwd.entry(cwd.clone()).or_insert_with(|| find_repo(cwd)).clone())
+                } else {
+                    None
+                };
                 let mut g = PaneGit::default();
                 let mut mine: Vec<u16> = ports.iter().filter(|(p, _)| r.pids.contains(p)).map(|(_, port)| *port).collect();
                 mine.sort_unstable();
@@ -560,9 +591,12 @@ fn scan_loop(
                         }
                     }
                     if let Some(snap) = &snap {
-                        let repos = [repo.root.to_string_lossy().into_owned(), repo.main.to_string_lossy().into_owned()];
-                        let (t, c) = metrics::branch_cost(snap, &repos, branch, &prices);
-                        g.cost = (t.messages > 0).then_some((c, t.total()));
+                        let bkey = (repo.root.clone(), branch.clone());
+                        g.cost = *costs_by_branch.entry(bkey).or_insert_with(|| {
+                            let repos = [repo.root.to_string_lossy().into_owned(), repo.main.to_string_lossy().into_owned()];
+                            let (t, c) = metrics::branch_cost(snap, &repos, branch, &prices);
+                            (t.messages > 0).then_some((c, t.total()))
+                        });
                         if g.pr.is_some() {
                             let list = folders.entry(repo.main.clone()).or_insert_with(|| repo_folders(repo));
                             // Otro panel del mismo repo pudo llenar la lista: que esté también esta carpeta.
@@ -614,7 +648,10 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) 
             job
         });
         let Some((key, dir)) = job else {
-            std::thread::sleep(Duration::from_millis(300));
+            if heads.len() > 128 {
+                heads.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(1800));
+            }
+            std::thread::sleep(Duration::from_millis(800));
             continue;
         };
         // Se busca `gh` una vez; sin `gh` no hay PR que mostrar y el hilo se queda quieto.

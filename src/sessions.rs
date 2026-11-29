@@ -12,7 +12,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::layout::PaneId;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaneProc {
     pub cwd: Option<PathBuf>,
     /// Programa en primer plano del PTY, si no es el propio shell.
@@ -26,7 +26,7 @@ pub struct PaneProc {
     pub pids: Vec<u32>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClaudeInfo {
     /// Tokens de contexto de la última respuesta (input + caché).
     pub context_tokens: Option<u64>,
@@ -56,6 +56,13 @@ pub struct Target {
 
 pub type Targets = Arc<Mutex<Vec<Target>>>;
 
+/// ¿Cambió algo visible en `next` respecto de la foto anterior? El RSS se muestra redondeado en MB,
+/// así que las variaciones menores de KB no justifican despertar y repintar toda la ventana.
+fn snapshot_changed(prev: Option<&(HashMap<PaneId, PaneProc>, u64)>, next: &Snapshot) -> bool {
+    let next_mb = (next.rss_kb + 512) / 1024;
+    prev.is_none_or(|(panes, mb)| *mb != next_mb || *panes != next.panes)
+}
+
 pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targets, Receiver<Snapshot>) {
     let targets: Targets = Arc::default();
     let (tx, rx) = mpsc::channel();
@@ -66,19 +73,41 @@ pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targe
             let mut usage = UsageCache::default();
             // Sin acceso a la lista de procesos el monitor no tiene nada que hacer (la terminal sigue andando).
             let Ok(mut sys) = System::new() else { return };
+            let mut prev: Option<(HashMap<PaneId, PaneProc>, u64)> = None;
             loop {
                 let list = t.lock().map(|l| l.clone()).unwrap_or_default();
+                let pane_ids: Vec<PaneId> = list.iter().map(|x| x.pane).collect();
                 let mut snap = scan(&mut sys, &list, &mut usage);
                 if let Some(w) = &cauce {
+                    let active_cwds: Vec<&Path> = snap.panes.values().filter_map(|p| p.cwd.as_deref()).collect();
+                    w.retain_cwds(&active_cwds);
                     for p in snap.panes.values_mut() {
                         p.cauce = p.cwd.as_deref().and_then(|c| w.info_for(c));
                     }
                 }
-                if tx.send(snap).is_err() {
-                    break;
+                let all_idle = !snap.panes.is_empty() && snap.panes.values().all(|p| p.agent.is_none() && p.foreground.is_none());
+                if snapshot_changed(prev.as_ref(), &snap) {
+                    let mb = (snap.rss_kb + 512) / 1024;
+                    let copy = snap.panes.clone();
+                    if tx.send(snap).is_err() {
+                        break;
+                    }
+                    prev = Some((copy, mb));
+                    ctx.request_repaint();
                 }
-                ctx.request_repaint();
-                std::thread::sleep(Duration::from_millis(1500));
+                // Con todos los paneles quietos en el prompt del shell, escanear cada 3 s ahorra CPU;
+                // si se abre o cierra un panel se corta la espera a los 500 ms.
+                let steps = if all_idle { 6 } else { 3 };
+                for _ in 0..steps {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let changed = t
+                        .lock()
+                        .map(|l| l.len() != pane_ids.len() || l.iter().zip(&pane_ids).any(|(a, &b)| a.pane != b))
+                        .unwrap_or(false);
+                    if changed {
+                        break;
+                    }
+                }
             }
         })
         .ok();
@@ -114,6 +143,7 @@ fn scan(sys: &mut System, targets: &[Target], usage: &mut UsageCache) -> Snapsho
 
     let mut per_pane = Vec::new();
     let mut cwd_pids = Vec::new();
+    usage.begin_tick();
     for t in targets {
         let shell = Pid::from_u32(t.shell_pid);
         // El agente puede estar varios niveles bajo el shell (p. ej. shell -> node -> claude).
@@ -162,6 +192,7 @@ fn scan(sys: &mut System, targets: &[Target], usage: &mut UsageCache) -> Snapsho
             (agent == Some("claude")).then(|| usage.claude(t.claude_dir.as_deref(), cwd.as_deref(), t.session_id.as_deref()));
         snap.panes.insert(t.pane, PaneProc { cwd, foreground, agent, claude, cauce: None, pids });
     }
+    usage.evict_stale();
     snap
 }
 
@@ -207,24 +238,44 @@ pub const AGENTS: &[(&str, &str)] = &[
 
 // ------------------------------------------------------------------ transcripts
 
+const STALE_TICKS: u64 = 40;
+
+pub fn default_claude_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
+}
+
 /// Estado de lectura incremental de un transcript.
 #[derive(Default)]
 struct FileUsage {
     offset: u64,
     total: u64,
-    seen: HashSet<String>,
+    seen: HashSet<u64>,
     last: Option<(u64, Option<String>)>,
+    last_tick: u64,
 }
 
 #[derive(Default)]
 pub struct UsageCache {
     files: HashMap<PathBuf, FileUsage>,
+    tick: u64,
 }
 
 impl UsageCache {
+    fn begin_tick(&mut self) {
+        self.tick = self.tick.wrapping_add(1);
+    }
+
+    fn evict_stale(&mut self) {
+        let now = self.tick;
+        self.files.retain(|_, f| now.saturating_sub(f.last_tick) <= STALE_TICKS);
+    }
+
     /// Claude Code guarda cada conversación en ~/.claude/projects/<cwd con / y . como ->/<id>.jsonl.
     fn claude(&mut self, claude_dir: Option<&Path>, cwd: Option<&Path>, session_id: Option<&str>) -> ClaudeInfo {
-        let root = claude_dir.map(Path::to_path_buf).or_else(|| dirs::home_dir().map(|h| h.join(".claude")));
+        let root = claude_dir.map(Path::to_path_buf).or_else(default_claude_dir);
         let Some(projects) = root.map(|r| r.join("projects")) else { return ClaudeInfo::default() };
         let file = match (session_id, cwd) {
             (Some(id), Some(cwd)) => {
@@ -239,7 +290,9 @@ impl UsageCache {
             return ClaudeInfo { session_id: session_id.map(str::to_string), ..Default::default() };
         };
         let sid = file.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let tick = self.tick;
         let u = self.files.entry(file.clone()).or_default();
+        u.last_tick = tick;
         read_incremental(&file, u);
         ClaudeInfo {
             context_tokens: u.last.as_ref().map(|(c, _)| *c),
@@ -252,7 +305,7 @@ impl UsageCache {
 
 /// El transcript de una conversación de Claude (para el lector).
 pub fn transcript_path(claude_dir: Option<&Path>, cwd: Option<&Path>, session_id: &str) -> Option<PathBuf> {
-    let root = claude_dir.map(Path::to_path_buf).or_else(|| dirs::home_dir().map(|h| h.join(".claude")))?;
+    let root = claude_dir.map(Path::to_path_buf).or_else(default_claude_dir)?;
     let projects = root.join("projects");
     if let Some(cwd) = cwd {
         let f = projects.join(slug(cwd)).join(format!("{session_id}.jsonl"));
@@ -281,27 +334,50 @@ fn newest_jsonl(dir: &Path) -> Option<PathBuf> {
     })
 }
 
+/// ¿Trae una propiedad JSON `"usage":` sin escapar? Evita validar UTF-8 y parsear resultados de herramientas enormes.
+pub(crate) fn has_usage_field(bytes: &[u8]) -> bool {
+    const NEEDLE: &[u8] = b"\"usage\"";
+    let mut i = 0;
+    while i + NEEDLE.len() < bytes.len() {
+        let Some(rel) = bytes[i..].windows(NEEDLE.len()).position(|w| w == NEEDLE) else {
+            return false;
+        };
+        let pos = i + rel;
+        let escaped = pos > 0 && bytes[pos - 1] == b'\\';
+        let after = &bytes[pos + NEEDLE.len()..];
+        let rest = after.iter().copied().find(|b| !b.is_ascii_whitespace());
+        if !escaped && rest == Some(b':') {
+            return true;
+        }
+        i = pos + NEEDLE.len();
+    }
+    false
+}
+
 /// Lee solo lo nuevo desde la última vez, hasta el último salto de línea completo.
 fn read_incremental(file: &Path, u: &mut FileUsage) {
     let Ok(mut f) = std::fs::File::open(file) else { return };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     if len < u.offset {
-        *u = FileUsage::default(); // el archivo se truncó o se reemplazó
+        *u = FileUsage { last_tick: u.last_tick, ..Default::default() }; // el archivo se truncó o se reemplazó
     }
     if len == u.offset || f.seek(SeekFrom::Start(u.offset)).is_err() {
         return;
     }
     let mut reader = BufReader::new(f.by_ref().take(len - u.offset));
-    let mut line = String::new();
+    let mut buf = Vec::new();
     loop {
-        line.clear();
-        let Ok(n) = reader.read_line(&mut line) else { break };
-        if n == 0 || !line.ends_with('\n') {
+        buf.clear();
+        let Ok(n) = reader.read_until(b'\n', &mut buf) else { break };
+        if n == 0 || buf.last() != Some(&b'\n') {
             break; // línea a medio escribir: se relee en el próximo ciclo
         }
         u.offset += n as u64;
-        if let Some(usage) = parse_usage(&line) {
-            if u.seen.insert(usage.key) {
+        if !has_usage_field(&buf) {
+            continue;
+        }
+        if let Some(usage) = parse_usage(&String::from_utf8_lossy(&buf)) {
+            if u.seen.insert(crate::metrics::fnv(&usage.key)) {
                 u.total += usage.total;
             }
             u.last = Some((usage.context, usage.model));
@@ -317,20 +393,42 @@ pub struct LineUsage {
     pub model: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+struct UsageLine {
+    #[serde(rename = "requestId")]
+    request_id: Option<String>,
+    message: Option<UsageMessage>,
+}
+
+#[derive(serde::Deserialize)]
+struct UsageMessage {
+    id: Option<String>,
+    model: Option<String>,
+    usage: Option<UsageCounts>,
+}
+
+#[derive(serde::Deserialize)]
+struct UsageCounts {
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: u64,
+    #[serde(default)]
+    cache_read_input_tokens: u64,
+}
+
 pub fn parse_usage(line: &str) -> Option<LineUsage> {
-    if !line.contains("\"usage\"") {
+    if !has_usage_field(line.as_bytes()) {
         return None;
     }
-    let v: serde_json::Value = serde_json::from_str(line).ok()?;
-    let msg = &v["message"];
-    let u = &msg["usage"];
-    if !u.is_object() {
-        return None;
-    }
-    let n = |k: &str| u[k].as_u64().unwrap_or(0);
-    let context = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
-    let key = format!("{}:{}", msg["id"].as_str().unwrap_or(""), v["requestId"].as_str().unwrap_or(""));
-    Some(LineUsage { key, total: context + n("output_tokens"), context, model: msg["model"].as_str().map(str::to_string) })
+    let v: UsageLine = serde_json::from_str(line).ok()?;
+    let msg = v.message?;
+    let u = msg.usage?;
+    let context = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens;
+    let key = format!("{}:{}", msg.id.as_deref().unwrap_or(""), v.request_id.as_deref().unwrap_or(""));
+    Some(LineUsage { key, total: context + u.output_tokens, context, model: msg.model })
 }
 
 #[cfg(test)]
@@ -375,5 +473,45 @@ mod tests {
     #[test]
     fn slug_matches_claude() {
         assert_eq!(slug(Path::new("/Users/a.b/Documents/x_y")), "-Users-a-b-Documents-x-y");
+    }
+
+    #[test]
+    fn snapshot_change_ignores_sub_mb_rss_jitter_and_skips_escaped_usage() {
+        let panes = HashMap::new();
+        let prev = (panes.clone(), 100);
+        assert!(!snapshot_changed(Some(&prev), &Snapshot { panes: panes.clone(), rss_kb: 100 * 1024 + 200 }));
+        assert!(snapshot_changed(Some(&prev), &Snapshot { panes, rss_kb: 102 * 1024 }));
+        assert!(!has_usage_field(br#"{"type":"user","message":{"content":"let s = \"usage\": 1;"}}"#));
+        assert!(has_usage_field(br#"{"message":{"usage": {"input_tokens":5}}}"#));
+    }
+
+    #[test]
+    fn read_incremental_survives_invalid_utf8_and_evicts_stale_files() {
+        let dir = std::env::temp_dir().join(format!("nictalope-utf8-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("bad.jsonl");
+        let ok1 = br#"{"requestId":"r1","message":{"id":"m1","model":"x","usage":{"input_tokens":10,"output_tokens":5}}}"#;
+        let ok2 = br#"{"requestId":"r2","message":{"id":"m2","model":"x","usage":{"input_tokens":20,"output_tokens":7}}}"#;
+        let mut raw = Vec::new();
+        raw.extend_from_slice(ok1);
+        raw.push(b'\n');
+        raw.extend_from_slice(b"{\"bad\":\"\xff\"}\n");
+        raw.extend_from_slice(ok2);
+        raw.push(b'\n');
+        std::fs::write(&f, &raw).unwrap();
+        let mut u = FileUsage::default();
+        read_incremental(&f, &mut u);
+        assert_eq!(u.total, 42);
+        assert_eq!(u.offset, raw.len() as u64);
+
+        let mut cache = UsageCache::default();
+        cache.begin_tick();
+        cache.files.insert(f.clone(), FileUsage { last_tick: cache.tick, ..Default::default() });
+        for _ in 0..=STALE_TICKS + 1 {
+            cache.begin_tick();
+        }
+        cache.evict_stale();
+        assert!(cache.files.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
