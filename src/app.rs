@@ -55,6 +55,7 @@ mod shell_marks_view;
 mod sidebar_context_view;
 mod stuck_view;
 mod translucency_view;
+mod unattended_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -251,6 +252,8 @@ pub struct App {
     a11y: crate::a11y::Cache,
     /// Terminal rápida: atajo global, su panel y su ventana.
     quick: quick_view::Quick,
+    /// Modo despierto y activadores programados (vista Horario).
+    unattended: unattended_view::Unattended,
 }
 
 struct Approval {
@@ -423,6 +426,7 @@ impl App {
             stuck: Default::default(),
             a11y: Default::default(),
             quick: quick_view::Quick::new(&ctx),
+            unattended: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -441,6 +445,7 @@ impl App {
         }
         app.rebuild_pets();
         app.quick_apply_config();
+        app.unattended_apply_config();
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
         install_fonts(&ctx, &app.cfg);
         app.apply_visuals();
@@ -832,6 +837,9 @@ impl App {
             detail: String::new(),
             cat: "cat.action",
         });
+        for (a, key) in [(Action::Schedule, "act.schedule"), (Action::Awake, "act.awake")] {
+            items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        }
         items.push(Item {
             choice: Choice::Welcome,
             title: t("act.show_welcome").into(),
@@ -1607,6 +1615,7 @@ impl App {
         self.apply_visuals();
         self.rebuild_pets();
         self.quick_apply_config();
+        self.unattended_apply_config();
     }
 
     fn apply_visuals(&self) {
@@ -2167,6 +2176,8 @@ impl App {
             Action::NextPrompt => self.jump_prompt(false),
             Action::CopyLastOutput => self.copy_last_output(),
             Action::QuickTerminal => self.quick_toggle(),
+            Action::Schedule => self.toggle_schedule(),
+            Action::Awake => self.awake_cycle(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -2922,6 +2933,7 @@ impl App {
             }
             self.plugin_segments(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.awake_indicator(ui);
                 ui.label(small(format!("{}×{}", p.cols, p.rows)));
                 if let Some(q) = p.hook.as_ref().map(|h| &h.quota) {
                     let warn = Color32::from_rgb(255, 170, 90);
@@ -3560,6 +3572,7 @@ impl App {
                 }
                 Some("reader") => self.run_action(Action::Reader),
                 Some("flight") => self.run_action(Action::Flight),
+                Some("schedule") => self.run_action(Action::Schedule),
                 // "menu:col:fila": abre el menú del clic derecho en esa celda del panel enfocado.
                 Some(a) if a.starts_with("menu:") => self.demo_term_menu(&a["menu:".len()..]),
                 // "cauce:claim|release|worktree|done:tarea:runner": abre la confirmación de esa acción de
@@ -3921,6 +3934,17 @@ impl App {
             }
             return;
         }
+        // En la vista Horario no se escribe en el terminal; Esc la cierra.
+        if self.schedule_open() {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open {
+                self.close_schedule();
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // Con la barra de búsqueda abierta, el teclado es de ella.
         if self.palette.open {
             for a in actions {
@@ -4080,6 +4104,7 @@ impl eframe::App for App {
         self.shell_marks_tick(window_focused);
         self.stuck_tick(window_focused);
         self.flight_tick();
+        self.unattended_tick();
 
         self.measure_cell();
         self.sync_targets();
@@ -4125,6 +4150,8 @@ impl eframe::App for App {
                 self.metrics_ui(ui)
             } else if self.flight.is_some() {
                 self.flight_ui(ui)
+            } else if self.schedule_open() {
+                self.schedule_ui(ui)
             } else {
                 self.terminals(ui)
             }
@@ -4158,6 +4185,7 @@ impl eframe::App for App {
         self.stop_recordings();
         self.save_state(true);
         self.ide.shutdown();
+        self.unattended_shutdown();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
