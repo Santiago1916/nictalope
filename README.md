@@ -4,6 +4,8 @@
 
 Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Claude Code, Codex, Antigravity `agy`, Gemini, opencode, aider…). Liviana, sin telemetría y configurable de punta a punta.
 
+![nictalope con el tema verde fósforo](docs/img/nictalope-theme.png)
+
 **English:** a lightweight, telemetry-free macOS terminal written in Rust (egui + alacritty_terminal), built around AI coding agents: a sidebar of agent sessions with live status, per-session token usage, and conversations that come back when you reopen the app. Issues and PRs in English or Spanish are welcome.
 
 ## Qué hace hoy (v0.1)
@@ -15,7 +17,7 @@ Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Clau
 - **Tokens por sesión** (Claude Code): contexto actual, total de la conversación y modelo, leídos de forma incremental y sin duplicados desde `~/.claude/projects`.
 - **Las conversaciones no se pierden**: al lanzar `claude`, nictalope le asigna un `--session-id`. Al cerrar guarda pestañas, splits y carpetas, y al reabrir retoma cada conversación con `claude --resume <id>`.
 - **Notificación de macOS** cuando un agente termina y la ventana no está al frente.
-- **Temas incluidos** con selector en vivo (sidebar o ⌘⌥T): nictalope, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
+- **Temas incluidos** con selector en vivo (sidebar o ⌘⌥T): nictalope (verde fósforo, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
 - **Config en TOML con recarga en caliente** (`~/.config/nictalope/config.toml`): fuente, colores, atajos, animaciones y lanzadores. Si guardas un error, se queda la config anterior y el error aparece en la barra de estado.
 
 ## Instalar

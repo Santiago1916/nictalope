@@ -3,12 +3,18 @@
 
 use crate::config::ColorConfig;
 
-pub const PRESETS: &[&str] = &["nictalope", "tokyo-night", "catppuccin-mocha", "gruvbox-dark", "dracula", "nord", "github-light"];
+pub const PRESETS: &[&str] =
+    &["nictalope", "grafito", "tokyo-night", "catppuccin-mocha", "gruvbox-dark", "dracula", "nord", "github-light"];
 
 pub fn preset(name: &str) -> Option<ColorConfig> {
     // (fondo, texto, cursor, selección, ui_fondo, ui_superficie, ui_texto, ui_apagado, acento, working, waiting, done, normal x8, bright x8)
     let p: [&str; 28] = match name {
         "nictalope" => return Some(ColorConfig::default()),
+        "grafito" => [
+            "#0d0d10", "#d6d6dc", "#e8e8ee", "#2c4a6e", "#141418", "#1d1d23", "#d0d0d8", "#7a7a86", "#e07a5f", "#e5c07b",
+            "#7a7a86", "#98c379", "#1c1c22", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#c8c8d0",
+            "#5c6370", "#ff7b86", "#b5e890", "#ffd68a", "#7cc4ff", "#dd96f0", "#6fd6e3", "#ffffff",
+        ],
         "tokyo-night" => [
             "#1a1b26", "#c0caf5", "#c0caf5", "#283457", "#16161e", "#1f2335", "#a9b1d6", "#565f89", "#7aa2f7", "#e0af68",
             "#565f89", "#9ece6a", "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
