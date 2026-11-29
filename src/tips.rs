@@ -11,6 +11,7 @@ pub enum TipAction {
     Palette,
     Search,
     QuickSelect,
+    Review,
     None,
 }
 
@@ -45,6 +46,7 @@ pub const TIPS: &[Tip] = &[
     tip!("search", TipAction::Search),
     tip!("links"),
     tip!("hints", TipAction::QuickSelect),
+    tip!("review", TipAction::Review),
     tip!("drop_files"),
     tip!("drag"),
     tip!("cauce"),

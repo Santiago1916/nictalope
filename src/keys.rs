@@ -25,6 +25,7 @@ pub enum Action {
     Palette,
     Search,
     QuickSelect,
+    Review,
     GotoTab(usize),
 }
 
@@ -50,6 +51,7 @@ impl Action {
             "palette" => Self::Palette,
             "search" => Self::Search,
             "quick_select" => Self::QuickSelect,
+            "review" => Self::Review,
             _ => return None,
         })
     }

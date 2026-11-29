@@ -40,6 +40,17 @@ En Linux y Windows, ⌘ es Ctrl+Shift (⌘F = Ctrl+Shift+F) y el clic de los lin
 
 ![Selección rápida: una etiqueta sobre cada ruta, link, hash e IP](docs/img/hints.png)
 
+### Revisa lo que hizo el agente y coméntale por línea
+**⌘⇧R** (o clic derecho sobre la sesión › *Revisar cambios*) abre el diff de todo lo que cambió en el repo desde que arrancó la sesión de Claude, también lo que ya commiteó. Los archivos que editó ese agente van primero, con un filtro para ver solo esos.
+
+- **Clic en una línea** para comentarla; **doble clic** la abre en tu editor.
+- **Enviar al agente** le pega todos los comentarios como un solo prompt, con `archivo:línea` y el código de cada uno, y Claude se pone a corregir.
+- Los comentarios que no mandaste siguen ahí si vuelves a abrir la revisión del mismo panel.
+
+En Linux y Windows es Ctrl+Shift+R. Con otros agentes, o en una terminal normal, compara lo que no está commiteado contra `HEAD`.
+
+![Revisión de cambios con comentarios por línea](docs/img/review.png)
+
 ### Temas con vista previa en vivo
 Ocho temas incluidos, con el negro minimalista por defecto. Pasas el mouse por uno y lo ves al instante. Aquí, tokyo-night, catppuccin-mocha, dracula y github-light:
 
@@ -75,6 +86,7 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Selección rápida** (⌘E): etiquetas sobre links, rutas, hashes e IPs para copiarlos o pegarlos sin el ratón.
 - **Arrastrar archivos e imágenes** sobre un panel pega su ruta escapada en el prompt.
 - **Teclado y ratón modernos para las TUIs:** protocolo de teclado kitty (⇧⏎ hace salto de línea en Claude Code; Esc, Tab y Ctrl+letra sin ambigüedad) y ratón SGR con clics, arrastre y rueda para los programas que lo piden. Con ⇧ + arrastrar seleccionas texto igual.
+- **Revisión de cambios** (⌘⇧R): el diff de la sesión del agente, con comentarios por línea que vuelven a él como un prompt.
 - **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
   - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.
   - Al elegir un archivo con Claude en el panel, inserta `@ruta`; en un shell pega la ruta.

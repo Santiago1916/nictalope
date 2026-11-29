@@ -18,6 +18,7 @@ mod pane;
 mod pet;
 mod platform;
 mod profiles;
+mod review;
 mod secrets;
 mod sessions;
 mod state;

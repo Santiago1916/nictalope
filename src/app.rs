@@ -30,6 +30,8 @@ use crate::themes;
 use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
+mod review_view;
+
 pub struct Tab {
     pub root: Node,
     pub focused: PaneId,
@@ -127,6 +129,12 @@ pub struct App {
     last_click: Option<(Instant, egui::Pos2, u32)>,
     /// Búsqueda en el historial (⌘F) y el panel donde se abrió.
     term_search: Search,
+    /// Modo revisión: el diff del agente con comentarios por línea.
+    review: Option<crate::review::Review>,
+    /// Enter que se manda un rato después de pegar (si va pegado, la TUI lo toma como salto de línea).
+    pending_enter: Option<(PaneId, Instant)>,
+    /// Comentarios sin mandar de la última revisión cerrada (vuelven si se reabre el mismo panel).
+    review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     search_pane: Option<PaneId>,
     /// Selección rápida con etiquetas (⌘E).
     hints: Option<(PaneId, Hints)>,
@@ -219,6 +227,7 @@ struct DevHooks {
     palette: bool,
     action: bool,
     injected: bool,
+    review_sent: bool,
     shot: Option<PathBuf>,
 }
 
@@ -269,6 +278,9 @@ impl App {
             scroll_acc: HashMap::new(),
             last_click: None,
             term_search: Search::default(),
+            review: None,
+            pending_enter: None,
+            review_kept: None,
             search_pane: None,
             hints: None,
             patterns: Patterns::new(),
@@ -526,6 +538,7 @@ impl App {
             TipAction::Palette => self.palette.toggle(),
             TipAction::Search => self.run_action(Action::Search),
             TipAction::QuickSelect => self.run_action(Action::QuickSelect),
+            TipAction::Review => self.run_action(Action::Review),
             TipAction::None => {}
         }
     }
@@ -719,9 +732,10 @@ impl App {
             return;
         }
         let mut items = Vec::new();
-        let actions: [(Action, &'static str); 14] = [
+        let actions: [(Action, &'static str); 15] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
+            (Action::Review, "act.review"),
             (Action::NewTab, "act.new_tab"),
             (Action::NewClaude, "act.new_claude"),
             (Action::SplitRight, "act.split_right"),
@@ -1512,6 +1526,13 @@ impl App {
                     p.session_id = Some(sid.to_string());
                 }
                 h.working = false;
+                // La base de la revisión: el commit que había cuando arrancó (no cambia al retomar).
+                if h.base.is_none()
+                    && let Some(root) = pay["cwd"].as_str().and_then(|c| crate::review::repo_root(std::path::Path::new(c)))
+                {
+                    let sha = crate::review::head(&root);
+                    h.base = Some((root, sha));
+                }
             }
             "UserPromptSubmit" => {
                 h.working = true;
@@ -1935,6 +1956,13 @@ impl App {
                     self.toast(t("hints.help"));
                 }
             }
+            Action::Review => {
+                if self.review.is_some() {
+                    self.review = None;
+                } else if let Some(id) = self.focused_id() {
+                    self.open_review(id);
+                }
+            }
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -2174,6 +2202,7 @@ impl App {
         let focused = self.focused_id();
         let mut clicked = None;
         let mut side_action: Option<Arrange> = None;
+        let mut review_pane = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
@@ -2229,6 +2258,10 @@ impl App {
                             ui.separator();
                             if ui.button(t("menu.to_new_tab")).clicked() {
                                 side_action = Some(Arrange::Detach(eid));
+                                ui.close();
+                            }
+                            if ui.button(t("menu.review")).clicked() {
+                                review_pane = Some(eid);
                                 ui.close();
                             }
                         });
@@ -2311,6 +2344,9 @@ impl App {
         }
         if let Some(a) = side_action {
             self.apply_arrange(a);
+        }
+        if let Some(id) = review_pane {
+            self.open_review(id);
         }
 
         let mut pick = None;
@@ -3039,12 +3075,58 @@ impl App {
                         p.paste(&finder::quote_dropped(&paths));
                     }
                 }
+                // "review" o "review:archivo:línea:texto|…": abre la revisión del panel enfocado con esos
+                // comentarios; NICTALOPE_DEMO_REVIEW_DRAFT="índice:texto" deja uno a medio escribir.
+                Some(a) if a.starts_with("review") => {
+                    if let Some(id) = self.focused_id() {
+                        self.open_review(id);
+                    }
+                    if let Some(r) = self.review.as_mut() {
+                        for spec in a.strip_prefix("review:").unwrap_or("").split('|').filter(|s| !s.is_empty()) {
+                            let mut it = spec.splitn(3, ':');
+                            if let (Some(file), Some(Ok(line)), Some(text)) = (it.next(), it.next().map(str::parse), it.next()) {
+                                let code = r
+                                    .files
+                                    .iter()
+                                    .find(|f| f.path == file)
+                                    .and_then(|f| f.lines.iter().find(|l| l.new == Some(line)))
+                                    .map(|l| l.text.clone())
+                                    .unwrap_or_default();
+                                r.comments.push(crate::review::Comment {
+                                    file: file.into(),
+                                    line,
+                                    removed: false,
+                                    code,
+                                    text: text.into(),
+                                });
+                            }
+                        }
+                        if let Some(i) = r.comments.first().and_then(|c| r.files.iter().position(|f| f.path == c.file)) {
+                            r.selected = i;
+                        }
+                        if let Ok(d) = std::env::var("NICTALOPE_DEMO_REVIEW_DRAFT")
+                            && let Some((i, text)) = d.split_once(':')
+                            && let Ok(i) = i.parse()
+                        {
+                            r.draft = Some((r.selected, i, text.to_string()));
+                        }
+                    }
+                }
                 Some(a) if a.starts_with("search:") => {
                     self.term_search.query = a["search:".len()..].to_string();
                     self.run_action(Action::Search);
                 }
                 _ => {}
             }
+        }
+        // NICTALOPE_DEMO_REVIEW_SEND_MS: manda los comentarios de la revisión abierta al agente.
+        if !self.dev.review_sent
+            && let Some(at) = std::env::var("NICTALOPE_DEMO_REVIEW_SEND_MS").ok().and_then(|v| v.parse::<u64>().ok())
+            && t > Duration::from_millis(at)
+            && let Some(mut r) = self.review.take()
+        {
+            self.dev.review_sent = true;
+            self.send_review(&mut r);
         }
         if self.dev.shot.is_some() {
             if t > ms("NICTALOPE_SHOT_DELAY_MS", 4500) {
@@ -3252,6 +3334,21 @@ impl App {
             return;
         }
 
+        // En modo revisión el teclado es de la revisión (Esc la cierra si no hay un comentario abierto).
+        if let Some(r) = &mut self.review {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open {
+                if r.draft.is_some() {
+                    r.draft = None;
+                } else {
+                    self.review = None;
+                }
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // Con la barra de búsqueda abierta, el teclado es de ella.
         if self.palette.open {
             for a in actions {
@@ -3366,6 +3463,16 @@ impl eframe::App for App {
             }
         }
         self.drain_bridge(focused_now);
+        if let Some((id, at)) = self.pending_enter {
+            if Instant::now() >= at {
+                self.pending_enter = None;
+                if let Some(p) = self.panes.get_mut(&id) {
+                    p.write(vec![b'\r']);
+                }
+            } else {
+                ui.ctx().request_repaint_after(at - Instant::now());
+            }
+        }
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
 
@@ -3396,7 +3503,9 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 2)))
             .show(ui, |ui| self.status_bar(ui));
         let term_bg = self.theme.bg;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| self.terminals(ui));
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::new().fill(term_bg))
+            .show(ui, |ui| if self.review.is_some() { self.review_ui(ui) } else { self.terminals(ui) });
 
         self.first_frame();
         self.show_palette(ui);
