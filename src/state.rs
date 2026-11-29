@@ -17,6 +17,12 @@ pub struct State {
     pub font_size: Option<f32>,
     pub active: usize,
     pub tabs: Vec<SavedNode>,
+    /// Mascotas elegidas en el sidebar (gana sobre `[pet] kinds`).
+    #[serde(default)]
+    pub pets: Option<Vec<String>>,
+    /// Ya se mostró la bienvenida.
+    #[serde(default)]
+    pub welcomed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -54,16 +60,26 @@ pub fn load() -> Option<State> {
     (s.version == VERSION).then_some(s)
 }
 
-/// Escritura atómica: si nictalope se cae a mitad, el archivo anterior queda intacto.
 pub fn save(state: &State) {
-    let p = path();
+    if let Ok(json) = serde_json::to_string_pretty(state) {
+        write_private(&path(), &json);
+    }
+}
+
+/// Escritura atómica (tmp + rename) y solo legible por tu usuario (0600):
+/// el estado guarda carpetas e ids de conversaciones.
+pub fn write_private(p: &std::path::Path, contents: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let Ok(json) = serde_json::to_string_pretty(state) else { return };
-    let tmp = p.with_extension("json.tmp");
-    if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
+    let tmp = p.with_extension("tmp");
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp);
+    if let Ok(mut f) = file
+        && f.write_all(contents.as_bytes()).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, p);
     }
 }
 

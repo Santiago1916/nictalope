@@ -1,0 +1,17 @@
+# Seguridad
+
+nictalope es una terminal local. Estas son sus garantías y cómo reportar un problema.
+
+## Qué hace y qué no
+
+- **Red:** la única llamada de red es el aviso de versiones: un GET a `api.github.com/repos/Santiago1916/nictalope/releases/latest`, como mucho una vez al día y sin enviar datos tuyos. Se apaga con `[updates] check = false`. nictalope nunca descarga ni instala nada por su cuenta.
+- **Telemetría:** ninguna.
+- **Portapapeles:** los programas pueden escribir en él (OSC 52) y nictalope te avisa cuando pasa; se puede bloquear con `[security] allow_clipboard_write = false`. Leer tu portapapeles desde la terminal no está permitido nunca.
+- **Pegado:** si pegas varias líneas en un shell, antes de ejecutarlas pide confirmación y muestra qué se va a correr. Avisa si detecta comandos delicados (`sudo`, `rm -rf`, `curl | sh`…). En modo *bracketed paste* se eliminan los ESC del texto pegado.
+- **Títulos de ventana:** se eliminan los caracteres de control y se limita el largo.
+- **Archivos:** `state.json` y `updates.json` se escriben con permisos `0600`. Si otro usuario puede editar tu `config.toml` (que define comandos en `[[launchers]]`), lo verás como error en la barra de estado.
+- **Agentes:** nictalope lee los transcripts de Claude Code solo para contar tokens, en tu disco, sin copiarlos a ningún lado.
+
+## Reportar una vulnerabilidad
+
+No abras un issue público. Usa **Security › Report a vulnerability** en el repositorio de GitHub (aviso privado). Respondo dentro de una semana.

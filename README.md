@@ -4,7 +4,9 @@
 
 Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Claude Code, Codex, Antigravity `agy`, Gemini, opencode, aider…). Liviana, sin telemetría y configurable de punta a punta.
 
-![nictalope con el tema verde fósforo](docs/img/nictalope-theme.png)
+![nictalope con su tema por defecto](docs/img/nictalope-theme.png)
+
+![Bienvenida: elige tema y mascota](docs/img/welcome.png)
 
 **English:** a lightweight, telemetry-free macOS terminal written in Rust (egui + alacritty_terminal), built around AI coding agents: a sidebar of agent sessions with live status, per-session token usage, and conversations that come back when you reopen the app. Issues and PRs in English or Spanish are welcome.
 
@@ -17,7 +19,11 @@ Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Clau
 - **Tokens por sesión** (Claude Code): contexto actual, total de la conversación y modelo, leídos de forma incremental y sin duplicados desde `~/.claude/projects`.
 - **Las conversaciones no se pierden**: al lanzar `claude`, nictalope le asigna un `--session-id`. Al cerrar guarda pestañas, splits y carpetas, y al reabrir retoma cada conversación con `claude --resume <id>`.
 - **Notificación de macOS** cuando un agente termina y la ventana no está al frente.
-- **Temas incluidos** con selector en vivo (sidebar o ⌘⌥T): nictalope (verde fósforo, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
+- **Temas incluidos** con selector en vivo (sidebar o ⌘⌥T): nictalope (negro minimalista con acento verde, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
+- **Mascotas en pixel art** que reaccionan a tus agentes: duermen si no pasa nada, caminan mientras uno trabaja, preguntan cuando uno te espera y celebran cuando termina. Al hacer clic te cuentan cómo van tus sesiones. Trae búho, gato, zorro, fantasma y robot, y puedes dibujar las tuyas en `[[pet.custom]]`.
+- **Amigable desde el primer minuto**: bienvenida para elegir tema y mascota, tarjetas de «prueba esto» con un botón para aplicarlo, y vista previa en vivo de los temas al pasar el mouse.
+- **Aviso de nuevas versiones** con los pasos para actualizar (se apaga con `[updates] check = false`).
+- **Seguridad local**: confirmación al pegar varias líneas, control del portapapeles (OSC 52) y archivos de estado privados. Ver [SECURITY.md](SECURITY.md).
 - **Config en TOML con recarga en caliente** (`~/.config/nictalope/config.toml`): fuente, colores, atajos, animaciones y lanzadores. Si guardas un error, se queda la config anterior y el error aparece en la barra de estado.
 
 ## Instalar
@@ -29,12 +35,10 @@ git clone https://github.com/Santiago1916/nictalope.git
 ```
 
 ```bash
-cd nictalope && cargo build --release
+cd nictalope && ./scripts/install.sh
 ```
 
-```bash
-./target/release/nictalope
-```
+Compila, arma `nictalope.app` con su ícono y la instala en `~/Applications`. Ábrela desde Spotlight o Launchpad; para dejarla en el Dock: clic derecho en el ícono › Opciones › Mantener en el Dock. Para actualizar, el mismo comando después de `git pull`.
 
 ## Atajos por defecto
 
@@ -79,7 +83,7 @@ command = "claude --permission-mode plan"
 
 ## Privacidad
 
-nictalope no hace ninguna llamada de red. Toda la información de procesos y tokens se lee en local (`ps`, `lsof` y los transcripts de los agentes en tu disco).
+Sin telemetría. La única llamada de red es el aviso de versiones (opcional). Toda la información de procesos y tokens se lee en local (`ps`, `lsof` y los transcripts de los agentes en tu disco).
 
 ## Estado y hoja de ruta
 

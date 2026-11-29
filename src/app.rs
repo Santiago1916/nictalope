@@ -17,9 +17,12 @@ use crate::config::{self, Config, DEFAULT_KEYS, hex};
 use crate::keys::{Action, Combo, key_to_bytes, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
 use crate::pane::{Pane, Status, Theme};
+use crate::pet::{self, Mood, Pet};
 use crate::sessions::{self, PaneProc, Snapshot, Target, Targets};
 use crate::state::{self, SavedNode, State};
 use crate::themes;
+use crate::tips::{TIPS, TipAction};
+use crate::updates::{self, Release};
 
 pub struct Tab {
     pub root: Node,
@@ -103,6 +106,21 @@ pub struct App {
     /// Pruebas sin permisos de captura: NICTALOPE_TYPE teclea texto al arrancar
     /// y NICTALOPE_SCREENSHOT=/ruta.bmp guarda una captura de la propia ventana.
     dev: DevHooks,
+
+    pets: Vec<Pet>,
+    /// Mascotas elegidas en el sidebar (se guardan en state.json).
+    pet_override: Option<Vec<String>>,
+    last_user_input: Instant,
+    /// Tema que se está previsualizando con el mouse.
+    theme_preview: Option<String>,
+    tip_idx: usize,
+    tip_since: Instant,
+    tips_hidden: bool,
+    welcomed: bool,
+    update_rx: Option<Receiver<Release>>,
+    update: Option<Release>,
+    /// Texto de varias líneas esperando confirmación antes de pegarse en un shell.
+    pending_paste: Option<(PaneId, String)>,
 }
 
 #[derive(Default)]
@@ -160,7 +178,30 @@ impl App {
             toast: None,
             pending_restore: None,
             dev: DevHooks { shot: std::env::var_os("NICTALOPE_SCREENSHOT").map(PathBuf::from), ..Default::default() },
+            pets: Vec::new(),
+            pet_override: saved.as_ref().and_then(|s| s.pets.clone()),
+            last_user_input: Instant::now(),
+            theme_preview: None,
+            tip_idx: (std::process::id() as usize) % TIPS.len(),
+            tip_since: Instant::now(),
+            tips_hidden: false,
+            // En modo captura no se muestra la bienvenida.
+            welcomed: if std::env::var_os("NICTALOPE_WELCOME").is_some() {
+                false
+            } else {
+                saved.as_ref().is_some_and(|s| s.welcomed) || std::env::var_os("NICTALOPE_SCREENSHOT").is_some()
+            },
+            update_rx: None,
+            update: None,
+            pending_paste: None,
         };
+        if app.cfg.updates.check && std::env::var_os("NICTALOPE_SCREENSHOT").is_none() {
+            app.update_rx = Some(updates::spawn_check(ctx.clone()));
+        }
+        if app.error.is_none() {
+            app.error = config::insecure_permissions();
+        }
+        app.rebuild_pets();
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
         install_fonts(&ctx, &app.cfg);
         app.apply_visuals();
@@ -246,6 +287,393 @@ impl App {
             font_size: Some(self.font_size),
             active: self.active,
             tabs: self.tabs.iter().map(|t| self.save_node(&t.root, t.focused)).collect(),
+            pets: self.pet_override.clone(),
+            welcomed: self.welcomed,
+        }
+    }
+
+    // ---------------------------------------------------------------- mascotas
+
+    fn pet_names(&self) -> Vec<String> {
+        if !self.cfg.pet.enabled {
+            return Vec::new();
+        }
+        self.pet_override.clone().unwrap_or_else(|| self.cfg.pet.kinds.clone())
+    }
+
+    /// Recrea las mascotas conservando las que ya estaban (para no cortar su animación).
+    fn rebuild_pets(&mut self) {
+        let species = pet::resolve(&self.pet_names(), &self.cfg.pet.custom);
+        let mut old = std::mem::take(&mut self.pets);
+        for (i, sp) in species.into_iter().enumerate() {
+            match old.iter().position(|p| p.species.name == sp.name) {
+                Some(j) => self.pets.push(old.remove(j)),
+                None => self.pets.push(Pet::new(sp, i as u64 + 7)),
+            }
+        }
+    }
+
+    fn toggle_pet(&mut self, name: &str) {
+        let mut names = self.pet_names();
+        match names.iter().position(|n| n == name) {
+            Some(i) => {
+                names.remove(i);
+            }
+            None => names.push(name.to_string()),
+        }
+        self.pet_override = Some(names);
+        self.rebuild_pets();
+        self.save_state(true);
+    }
+
+    fn pet_mood(&self, window_focused: bool) -> Mood {
+        let statuses: Vec<Status> = self.panes.values().map(|p| p.status).collect();
+        if statuses.contains(&Status::Working) {
+            Mood::Working
+        } else if statuses.contains(&Status::Done) {
+            Mood::Done
+        } else if !window_focused || self.last_user_input.elapsed() > Duration::from_secs(self.cfg.pet.sleep_after_secs) {
+            Mood::Sleeping
+        } else if statuses.contains(&Status::Waiting) {
+            Mood::Waiting
+        } else {
+            Mood::Idle
+        }
+    }
+
+    fn pet_summary(&self) -> String {
+        let count = |s: Status| self.panes.values().filter(|p| p.status == s).count();
+        let (w, d, q) = (count(Status::Working), count(Status::Done), count(Status::Waiting));
+        let tokens: u64 = self.procs.values().filter_map(|p| p.claude.as_ref()).map(|c| c.total_tokens).sum();
+        let mut parts = Vec::new();
+        if w > 0 {
+            parts.push(format!("{w} trabajando"));
+        }
+        if d > 0 {
+            parts.push(format!("{d} listo{}", if d > 1 { "s" } else { "" }));
+        }
+        if q > 0 {
+            parts.push(format!("{q} esperándote"));
+        }
+        if tokens > 0 {
+            parts.push(format!("{} tokens", fmt_tokens(tokens)));
+        }
+        if parts.is_empty() { "Todo tranquilo por aquí".into() } else { parts.join(" · ") }
+    }
+
+    /// Pinta las mascotas en `strip` y devuelve true si alguna fue tocada.
+    fn paint_pets(&mut self, painter: &egui::Painter, strip: Rect, mood: Mood, click: Option<egui::Pos2>) {
+        let now = self.ctx.input(|i| i.time);
+        let scale = self.cfg.pet.scale.clamp(1.0, 8.0);
+        let text = self.ui.text;
+        let n = self.pets.len().max(1) as f32;
+        let summary = click.is_some().then(|| self.pet_summary());
+        for (i, p) in self.pets.iter_mut().enumerate() {
+            // Cada mascota tiene su franja para no encimarse.
+            let w = strip.width() / n;
+            let lane = Rect::from_min_size(egui::pos2(strip.left() + w * i as f32, strip.top()), vec2(w, strip.height()));
+            let body = p.update_and_paint(painter, lane, scale, mood, now, text);
+            if let (Some(pos), Some(msg)) = (click, &summary)
+                && body.expand(4.0).contains(pos)
+            {
+                p.say(msg.clone(), now);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- sugerencias
+
+    fn run_tip(&mut self, action: TipAction) {
+        match action {
+            TipAction::Theme(t) => self.set_theme(t),
+            TipAction::Pet(p) => {
+                if !self.pet_names().iter().any(|n| n == p) {
+                    self.toggle_pet(p);
+                }
+                self.toast(format!("Llegó {p}"));
+            }
+            TipAction::Launch(cmd) => self.new_tab(Some(cmd)),
+            TipAction::SplitRight => self.split(Dir::Row),
+            TipAction::OpenConfig => self.run_action(Action::OpenConfig),
+            TipAction::None => {}
+        }
+    }
+
+    fn tip_card(&mut self, ui: &mut egui::Ui) {
+        if self.tip_since.elapsed() > Duration::from_secs(45) {
+            self.tip_idx = (self.tip_idx + 1) % TIPS.len();
+            self.tip_since = Instant::now();
+        }
+        let tip = &TIPS[self.tip_idx];
+        // Aparece con un fundido cada vez que cambia.
+        let fade = if self.cfg.ui.animations { (self.tip_since.elapsed().as_secs_f32() / 0.35).min(1.0) } else { 1.0 };
+        if fade < 1.0 {
+            self.ctx.request_repaint();
+        }
+        let mut next = false;
+        let mut close = false;
+        let mut run = None;
+        egui::Frame::new()
+            .fill(self.ui.surface)
+            .stroke(Stroke::new(1.0, lift(self.ui.surface, 0.04).gamma_multiply(fade)))
+            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("✦ {}", tip.title))
+                                .size(12.0)
+                                .strong()
+                                .color(self.ui.accent.gamma_multiply(fade)),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.label(RichText::new(tip.body).size(11.0).color(self.ui.text.gamma_multiply(0.85 * fade)));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if !tip.button.is_empty()
+                            && ui
+                                .add(egui::Button::new(RichText::new(tip.button).size(11.0)).fill(lift(self.ui.surface, 0.05)))
+                                .clicked()
+                        {
+                            run = Some(tip.action);
+                        }
+                        if ui
+                            .add(egui::Button::new(RichText::new("Otra ›").size(11.0).color(self.ui.muted)).frame(false))
+                            .clicked()
+                        {
+                            next = true;
+                        }
+                    });
+                });
+            });
+        if next {
+            self.tip_idx = (self.tip_idx + 1) % TIPS.len();
+            self.tip_since = Instant::now();
+        }
+        if close {
+            self.tips_hidden = true;
+        }
+        if let Some(a) = run {
+            self.run_tip(a);
+        }
+    }
+
+    /// Pegar varias líneas en un shell las ejecuta todas: se pide confirmación mostrando qué se va a correr.
+    fn paste_confirm(&mut self, ui: &mut egui::Ui) {
+        let Some((id, text)) = self.pending_paste.clone() else { return };
+        let lines: Vec<&str> = text.lines().collect();
+        let risky = ["sudo ", "rm -rf", "| sh", "| bash", "|sh", "|bash", "curl ", "chmod 777", "mkfs", "dd if="]
+            .iter()
+            .any(|k| text.contains(k));
+        let danger = Color32::from_rgb(255, 110, 110);
+        let mut choice = None;
+        let frame = egui::Frame::new()
+            .fill(self.ui.bg)
+            .stroke(Stroke::new(1.0, if risky { danger } else { self.ui.accent.gamma_multiply(0.5) }))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(18));
+        let resp = egui::Modal::new(Id::unique("paste-confirm")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(460.0);
+            ui.label(
+                RichText::new(format!("¿Pegar {} líneas en el shell?", lines.len())).size(15.0).strong().color(self.ui.text),
+            );
+            ui.label(RichText::new("Cada línea se ejecuta apenas se pega.").size(11.5).color(self.ui.muted));
+            if risky {
+                ui.label(
+                    RichText::new("Ojo: trae comandos delicados (sudo, rm -rf, curl | sh...). Revísalo antes.")
+                        .size(11.5)
+                        .color(danger),
+                );
+            }
+            ui.add_space(8.0);
+            egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(
+                ui,
+                |ui| {
+                    for l in lines.iter().take(8) {
+                        ui.label(RichText::new(*l).monospace().size(11.5).color(self.theme.fg));
+                    }
+                    if lines.len() > 8 {
+                        ui.label(RichText::new(format!("… y {} más", lines.len() - 8)).size(11.0).color(self.ui.muted));
+                    }
+                },
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new("Pegar").size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked() {
+                    choice = Some(true);
+                }
+                if ui.button(RichText::new("Cancelar").size(12.0)).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if resp.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        if let Some(ok) = choice {
+            self.pending_paste = None;
+            if ok && let Some(p) = self.panes.get_mut(&id) {
+                p.paste(&text);
+            }
+        }
+    }
+
+    fn update_card(&mut self, ui: &mut egui::Ui) {
+        let Some(r) = self.update.clone() else { return };
+        let mut action = None;
+        egui::Frame::new()
+            .fill(self.ui.surface)
+            .stroke(Stroke::new(1.0, self.ui.done.gamma_multiply(0.6)))
+            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("⬆ nictalope {} disponible", r.version)).size(12.0).strong().color(self.ui.done),
+                    );
+                    ui.label(RichText::new(format!("Tienes la {}.", updates::CURRENT)).size(11.0).color(self.ui.muted));
+                    if !r.notes.is_empty() {
+                        ui.label(RichText::new(&r.notes).size(11.0).color(self.ui.text.gamma_multiply(0.85)));
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add(egui::Button::new(RichText::new("Cómo actualizar").size(11.0)).fill(lift(self.ui.surface, 0.05)))
+                            .clicked()
+                        {
+                            action = Some(0);
+                        }
+                        if ui.add(egui::Button::new(RichText::new("Novedades").size(11.0)).frame(false)).clicked() {
+                            action = Some(1);
+                        }
+                        if ui
+                            .add(egui::Button::new(RichText::new("Omitir").size(11.0).color(self.ui.muted)).frame(false))
+                            .clicked()
+                        {
+                            action = Some(2);
+                        }
+                    });
+                });
+            });
+        match action {
+            Some(0) => {
+                let cmd = format!("cd {} && git pull && ./scripts/install.sh", env!("CARGO_MANIFEST_DIR"));
+                self.ctx.copy_text(cmd);
+                self.toast("Comando copiado: pégalo en una pestaña para actualizar");
+            }
+            Some(1) => {
+                let _ = std::process::Command::new("open").arg(&r.url).spawn();
+            }
+            Some(2) => {
+                updates::skip(&r.version);
+                self.update = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn preview_theme(&mut self, name: Option<String>) {
+        if self.theme_preview == name {
+            return;
+        }
+        self.theme_preview = name.clone();
+        let saved = self.theme_override.clone();
+        if let Some(n) = name {
+            self.theme_override = Some(n);
+        }
+        self.reload_config();
+        self.theme_override = saved;
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        if self.welcomed {
+            return;
+        }
+        let mut done = false;
+        let mut action = None;
+        let mut hovered_theme = None;
+        let frame = egui::Frame::new()
+            .fill(self.ui.bg)
+            .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(0.5)))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(22));
+        let resp = egui::Modal::new(Id::unique("welcome")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new("Bienvenido a nictalope").size(20.0).strong().color(self.ui.accent));
+            ui.label(
+                RichText::new("La terminal que ve en la oscuridad, hecha para trabajar con agentes.")
+                    .size(12.5)
+                    .color(self.ui.muted),
+            );
+            ui.add_space(12.0);
+            for (t, d) in [
+                ("Sesiones de agentes", "El sidebar muestra cada agente con su estado: trabajando, esperándote o listo."),
+                ("Nada se pierde", "Al cerrar, tus conversaciones de Claude se retoman solas al volver."),
+                ("Tokens a la vista", "Contexto y total de la sesión en la barra de abajo."),
+            ] {
+                ui.label(RichText::new(format!("✦ {t}")).size(12.5).strong().color(self.ui.text));
+                ui.label(RichText::new(d).size(11.5).color(self.ui.muted));
+                ui.add_space(4.0);
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new("Elige tu tema (pasa el mouse para verlo)").size(12.0).color(self.ui.text));
+            ui.horizontal_wrapped(|ui| {
+                for t in themes::PRESETS {
+                    let r = ui.selectable_label(self.cfg.theme.as_deref() == Some(*t), RichText::new(*t).size(11.0));
+                    if r.hovered() {
+                        hovered_theme = Some(t.to_string());
+                    }
+                    if r.clicked() {
+                        action = Some(TipAction::Theme(t));
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new("Y tu compañero").size(12.0).color(self.ui.text));
+            ui.horizontal_wrapped(|ui| {
+                for p in pet::BUILTIN {
+                    let on = self.pet_names().iter().any(|n| n == p);
+                    if ui.selectable_label(on, RichText::new(*p).size(11.0)).clicked() {
+                        action = Some(TipAction::Pet(p));
+                    }
+                }
+            });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(egui::Button::new(RichText::new("Abrir Claude Code").size(12.0)).fill(lift(self.ui.surface, 0.05)))
+                    .clicked()
+                {
+                    action = Some(TipAction::Launch("claude"));
+                    done = true;
+                }
+                if ui.button(RichText::new("Empezar").size(12.0)).clicked() {
+                    done = true;
+                }
+            });
+        });
+        self.preview_theme(hovered_theme);
+        if let Some(TipAction::Pet(p)) = action {
+            self.toggle_pet(p);
+        } else if let Some(a) = action {
+            self.theme_preview = None;
+            self.run_tip(a);
+        }
+        if done || resp.should_close() {
+            self.welcomed = true;
+            self.preview_theme(None);
+            self.save_state(true);
         }
     }
 
@@ -423,6 +851,7 @@ impl App {
             install_fonts(&self.ctx, &self.cfg);
         }
         self.apply_visuals();
+        self.rebuild_pets();
     }
 
     fn apply_visuals(&self) {
@@ -434,7 +863,9 @@ impl App {
         v.extreme_bg_color = u.surface;
         v.faint_bg_color = u.surface;
         v.override_text_color = Some(u.text);
-        v.selection.bg_fill = u.accent.gamma_multiply(0.45);
+        // Minimalista: lo seleccionado es gris con texto de acento, no un bloque de color.
+        v.selection.bg_fill = lift(u.surface, if light { -0.06 } else { 0.06 });
+        v.selection.stroke = Stroke::new(1.0, u.accent);
         v.widgets.inactive.weak_bg_fill = u.surface;
         v.widgets.inactive.bg_fill = u.surface;
         v.widgets.hovered.weak_bg_fill = u.surface.gamma_multiply(1.4);
@@ -454,15 +885,24 @@ impl App {
 
     fn drain_events(&mut self) {
         let mut exited = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         while let Ok((id, ev)) = self.rx.try_recv() {
             let cell = self.cell;
             let Some(p) = self.panes.get_mut(&id) else { continue };
             match ev {
                 TermEvent::Wakeup => p.on_output(),
-                TermEvent::Title(t) => p.title = t,
+                // El título lo pone cualquier programa: sin caracteres de control y con largo acotado.
+                TermEvent::Title(t) => p.title = t.chars().filter(|c| !c.is_control()).take(200).collect(),
                 TermEvent::ResetTitle => p.title.clear(),
                 TermEvent::Bell => p.bell = true,
-                TermEvent::ClipboardStore(_, s) => self.ctx.copy_text(s),
+                TermEvent::ClipboardStore(_, s) => {
+                    if self.cfg.security.allow_clipboard_write {
+                        self.ctx.copy_text(s);
+                        notes.push("Un programa copió texto a tu portapapeles".to_string());
+                    } else {
+                        notes.push("Bloqueado: un programa intentó escribir en tu portapapeles".to_string());
+                    }
+                }
                 TermEvent::PtyWrite(s) => p.write_raw(s.into_bytes()),
                 TermEvent::ColorRequest(i, f) => {
                     let rgb = {
@@ -478,6 +918,13 @@ impl App {
                 TermEvent::ChildExit(_) | TermEvent::Exit => exited.push(id),
                 _ => {}
             }
+        }
+        if let Some(n) = notes.pop() {
+            self.toast(n);
+        }
+        if let Some(r) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.toast(format!("Nueva versión de nictalope: {}", r.version));
+            self.update = Some(r);
         }
         if self.cfg.terminal.close_on_exit {
             for id in exited {
@@ -510,6 +957,11 @@ impl App {
                 notify_done(agent.unwrap_or("agente"), &p.title);
             }
             any_working |= p.status == Status::Working;
+        }
+        if !self.pets.is_empty() {
+            let fps = self.cfg.pet.fps.clamp(1.0, 60.0);
+            let ms = if window_focused { (1000.0 / fps) as u64 } else { 1000 };
+            self.ctx.request_repaint_after(Duration::from_millis(ms));
         }
         if any_working {
             // Con animaciones, el punto de estado late (~20 fps); sin ellas basta con revisar cada 0,5 s.
@@ -560,6 +1012,7 @@ impl App {
     }
 
     fn set_theme(&mut self, name: &str) {
+        self.theme_preview = None;
         self.theme_override = Some(name.to_string());
         self.reload_config();
         self.toast(format!("Tema: {name}"));
@@ -712,80 +1165,89 @@ impl App {
 
         let focused = self.focused_id();
         let mut clicked = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 28.0).show(ui, |ui| {
-            for (group, items) in &groups {
-                ui.label(RichText::new(group).size(11.0).color(self.ui.muted));
-                ui.add_space(2.0);
-                for e in items {
-                    let selected = Some(e.id) == focused;
-                    let h = 38.0;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-                    let hover = ui.ctx().animate_bool(Id::unique(("entry-hover", e.id)), resp.hovered() || selected);
-                    let painter = ui.painter();
-                    if hover > 0.0 {
-                        painter.rect_filled(
-                            rect,
-                            CornerRadius::same(self.cfg.ui.corner_radius),
-                            self.ui.surface.gamma_multiply(hover),
-                        );
-                    }
-                    if selected {
-                        let bar = Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(2.0, h - 16.0));
-                        painter.rect_filled(bar, CornerRadius::same(1), self.ui.accent);
-                    }
-                    let dot = rect.left_top() + vec2(12.0, 13.0);
-                    let color = self.status_color(e.status);
-                    let pulse = self.pulse(e.status);
-                    if e.agent {
-                        let glyph_color =
-                            if e.status == Status::Working { self.ui.accent.gamma_multiply(pulse) } else { self.ui.accent };
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .max_height(ui.available_height() - self.sidebar_reserved())
+            .show(ui, |ui| {
+                for (group, items) in &groups {
+                    ui.label(RichText::new(group).size(11.0).color(self.ui.muted));
+                    ui.add_space(2.0);
+                    for e in items {
+                        let selected = Some(e.id) == focused;
+                        let h = 38.0;
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+                        let hover = ui.ctx().animate_bool(Id::unique(("entry-hover", e.id)), resp.hovered() || selected);
+                        let painter = ui.painter();
+                        if hover > 0.0 {
+                            painter.rect_filled(
+                                rect,
+                                CornerRadius::same(self.cfg.ui.corner_radius),
+                                self.ui.surface.gamma_multiply(hover),
+                            );
+                        }
+                        if selected {
+                            let bar = Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(2.0, h - 16.0));
+                            painter.rect_filled(bar, CornerRadius::same(1), self.ui.accent);
+                        }
+                        let dot = rect.left_top() + vec2(12.0, 13.0);
+                        let color = self.status_color(e.status);
+                        let pulse = self.pulse(e.status);
+                        if e.agent {
+                            let glyph_color =
+                                if e.status == Status::Working { self.ui.accent.gamma_multiply(pulse) } else { self.ui.accent };
+                            painter.text(
+                                dot,
+                                egui::Align2::CENTER_CENTER,
+                                "✻",
+                                FontId::proportional(13.0 + 2.0 * (1.0 - pulse)),
+                                glyph_color,
+                            );
+                        } else {
+                            painter.circle_filled(dot, 3.5, color.gamma_multiply(pulse));
+                        }
+                        if e.status == Status::Done {
+                            painter.circle_filled(rect.right_top() + vec2(-10.0, 26.0), 3.0, self.ui.done);
+                        }
+                        let name = truncate(&e.name, ((rect.width() - 70.0) / 6.8) as usize);
                         painter.text(
-                            dot,
-                            egui::Align2::CENTER_CENTER,
-                            "✻",
-                            FontId::proportional(13.0 + 2.0 * (1.0 - pulse)),
-                            glyph_color,
+                            rect.left_top() + vec2(24.0, 6.0),
+                            egui::Align2::LEFT_TOP,
+                            name,
+                            FontId::proportional(12.5),
+                            self.ui.text,
                         );
-                    } else {
-                        painter.circle_filled(dot, 3.5, color.gamma_multiply(pulse));
+                        painter.text(
+                            rect.left_top() + vec2(24.0, 22.0),
+                            egui::Align2::LEFT_TOP,
+                            &e.sub,
+                            FontId::proportional(10.5),
+                            color,
+                        );
+                        painter.text(
+                            rect.right_top() + vec2(-8.0, 6.0),
+                            egui::Align2::RIGHT_TOP,
+                            fmt_age(e.age),
+                            FontId::proportional(10.5),
+                            self.ui.muted,
+                        );
+                        if resp.clicked() {
+                            clicked = Some(e.id);
+                        }
                     }
-                    if e.status == Status::Done {
-                        painter.circle_filled(rect.right_top() + vec2(-10.0, 26.0), 3.0, self.ui.done);
-                    }
-                    let name = truncate(&e.name, ((rect.width() - 70.0) / 6.8) as usize);
-                    painter.text(
-                        rect.left_top() + vec2(24.0, 6.0),
-                        egui::Align2::LEFT_TOP,
-                        name,
-                        FontId::proportional(12.5),
-                        self.ui.text,
-                    );
-                    painter.text(
-                        rect.left_top() + vec2(24.0, 22.0),
-                        egui::Align2::LEFT_TOP,
-                        &e.sub,
-                        FontId::proportional(10.5),
-                        color,
-                    );
-                    painter.text(
-                        rect.right_top() + vec2(-8.0, 6.0),
-                        egui::Align2::RIGHT_TOP,
-                        fmt_age(e.age),
-                        FontId::proportional(10.5),
-                        self.ui.muted,
-                    );
-                    if resp.clicked() {
-                        clicked = Some(e.id);
-                    }
+                    ui.add_space(10.0);
                 }
-                ui.add_space(10.0);
-            }
-        });
+            });
         if let Some(id) = clicked {
             self.focus_pane(id);
         }
 
         let mut pick = None;
+        let mut hovered_theme = None;
+        let mut pet_toggle = None;
+        let window_focused = self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let mood = self.pet_mood(window_focused);
+        let pets_here = !self.pets.is_empty() && self.cfg.pet.place != "terminal";
+        let strip_h = pet::strip_height(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), self.cfg.pet.scale);
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -793,20 +1255,68 @@ impl App {
                     RichText::new(format!("nictalope · {:.0} MB", self.rss_kb as f32 / 1024.0)).size(10.5).color(self.ui.muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let current = self.cfg.theme.clone().unwrap_or_else(|| "nictalope".into());
+                    // El tema confirmado (no el que se está previsualizando).
+                    let current =
+                        self.theme_override.clone().or_else(|| self.cfg.theme.clone()).unwrap_or_else(|| "nictalope".into());
                     ui.menu_button(RichText::new(format!("◐ {current}")).size(10.5).color(self.ui.muted), |ui| {
                         for t in themes::PRESETS {
-                            if ui.selectable_label(*t == current, *t).clicked() {
+                            let r = ui.selectable_label(*t == current, *t);
+                            if r.hovered() {
+                                hovered_theme = Some(t.to_string());
+                            }
+                            if r.clicked() {
                                 pick = Some(t.to_string());
+                            }
+                        }
+                    });
+                    let names = self.pet_names();
+                    ui.menu_button(RichText::new("mascota").size(10.5).color(self.ui.muted), |ui| {
+                        let custom: Vec<String> = self.cfg.pet.custom.iter().map(|c| c.name.clone()).collect();
+                        for p in pet::BUILTIN.iter().map(|s| s.to_string()).chain(custom) {
+                            if ui.selectable_label(names.contains(&p), &p).clicked() {
+                                pet_toggle = Some(p);
                             }
                         }
                     });
                 });
             });
+            if pets_here {
+                let (strip, resp) = ui.allocate_exact_size(vec2(ui.available_width(), strip_h), Sense::click());
+                let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten();
+                let painter = ui.painter_at(strip.expand2(vec2(0.0, 40.0)));
+                self.paint_pets(&painter, strip, mood, click);
+            }
+            if self.cfg.ui.tips && !self.tips_hidden {
+                ui.add_space(6.0);
+                self.tip_card(ui);
+            }
+            if self.update.is_some() {
+                ui.add_space(6.0);
+                self.update_card(ui);
+            }
         });
+        self.preview_theme(hovered_theme);
         if let Some(t) = pick {
             self.set_theme(&t);
         }
+        if let Some(p) = pet_toggle {
+            self.toggle_pet(&p);
+        }
+    }
+
+    /// Alto que ocupan abajo del sidebar el pie, las mascotas y la tarjeta de sugerencias.
+    fn sidebar_reserved(&self) -> f32 {
+        let mut h = 30.0;
+        if !self.pets.is_empty() && self.cfg.pet.place != "terminal" {
+            h += pet::strip_height(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), self.cfg.pet.scale);
+        }
+        if self.cfg.ui.tips && !self.tips_hidden {
+            h += 118.0;
+        }
+        if self.update.is_some() {
+            h += 110.0;
+        }
+        h
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
@@ -1003,6 +1513,21 @@ impl App {
             *r = ratio;
         }
 
+        if !self.pets.is_empty() && self.cfg.pet.place == "terminal" {
+            let strip_h = pet::strip_height(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), self.cfg.pet.scale);
+            let w = (area.width() * 0.5).min(460.0);
+            let strip = Rect::from_min_max(
+                egui::pos2(area.right() - w - 8.0, area.bottom() - strip_h),
+                egui::pos2(area.right() - 8.0, area.bottom() - 4.0),
+            );
+            let resp = ui.interact(strip, Id::unique("pet-strip"), Sense::click());
+            let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten();
+            let focused_win = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
+            let mood = self.pet_mood(focused_win);
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("pets")));
+            self.paint_pets(&painter, strip, mood, click);
+        }
+
         if let Some(id) = focus_to {
             self.tabs[self.active].focused = id;
             ui.memory_mut(|m| m.request_focus(term_id));
@@ -1080,6 +1605,9 @@ impl App {
     fn keyboard(&mut self, ui: &mut egui::Ui) {
         let term_id = Id::unique(TERM_ID);
         let events = ui.input(|i| i.events.clone());
+        if !events.is_empty() {
+            self.last_user_input = Instant::now();
+        }
 
         // Atajos globales (funcionan aunque el foco esté en el buscador).
         let mut actions = Vec::new();
@@ -1112,6 +1640,8 @@ impl App {
             let opt_alt = self.cfg.terminal.option_as_alt;
             let had_ime = events.iter().any(|e| matches!(e, egui::Event::Ime(ImeEvent::Commit(_))));
             let copy_text = self.panes.get(&id).and_then(|p| p.selection_text());
+            let confirm_paste = self.cfg.security.confirm_multiline_paste;
+            let mut paste_later = None;
             if let Some(p) = self.panes.get_mut(&id) {
                 let mode = p.mode();
                 let mut suppress_text = false;
@@ -1127,7 +1657,14 @@ impl App {
                         }
                         egui::Event::Text(t) if !suppress_text && !had_ime => p.write(t.into_bytes()),
                         egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
-                        egui::Event::Paste(t) => p.paste(&t),
+                        egui::Event::Paste(t) => {
+                            let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
+                            if confirm_paste && shell && t.trim_end().contains('\n') {
+                                paste_later = Some((id, t));
+                            } else {
+                                p.paste(&t);
+                            }
+                        }
                         egui::Event::Copy | egui::Event::Cut => {
                             if let Some(s) = copy_text.clone() {
                                 self.ctx.copy_text(s);
@@ -1137,6 +1674,9 @@ impl App {
                     }
                 }
                 p.bell = false;
+            }
+            if paste_later.is_some() {
+                self.pending_paste = paste_later;
             }
         }
         for a in actions {
@@ -1185,6 +1725,8 @@ impl eframe::App for App {
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| self.terminals(ui));
 
         self.first_frame();
+        self.welcome(ui);
+        self.paste_confirm(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.paint_toast(ui);
@@ -1267,6 +1809,12 @@ fn shellexpand(p: &str) -> PathBuf {
     }
 }
 
+/// Aclara (o oscurece, si `k` < 0) un color de forma uniforme.
+fn lift(c: Color32, k: f32) -> Color32 {
+    let f = |v: u8| (v as f32 + 255.0 * k).clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
+}
+
 fn luminance(c: Color32) -> f32 {
     (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32) / 255.0
 }
@@ -1324,7 +1872,7 @@ fn notify_done(agent: &str, title: &str) {
 }
 
 /// BMP de 32 bits sin compresión (suficiente para capturas de depuración, sin dependencias).
-fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Result<()> {
+pub fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Result<()> {
     let [w, h] = img.size;
     let data_len = w * h * 4;
     let mut out = Vec::with_capacity(54 + data_len);
@@ -1340,7 +1888,7 @@ fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Result<
     out.extend_from_slice(&32u16.to_le_bytes());
     out.extend_from_slice(&[0; 24]);
     for px in &img.pixels {
-        out.extend_from_slice(&[px.b(), px.g(), px.r(), 255]);
+        out.extend_from_slice(&[px.b(), px.g(), px.r(), px.a()]);
     }
     std::fs::write(path, out)
 }
