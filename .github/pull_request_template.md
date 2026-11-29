@@ -8,6 +8,7 @@
 
 ## Checklist
 
+- [ ] Va contra `develop` (o es un release / hotfix contra `main`)
 - [ ] El título del PR sigue Conventional Commits (`feat: ...`, `fix(pane): ...`)
 - [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test` pasan
 - [ ] No agrega red ni telemetría (o es opt-in y está en SECURITY.md)

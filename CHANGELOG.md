@@ -9,6 +9,8 @@ Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versione
 - Etiqueta del perfil en el sidebar y en la barra de estado.
 - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` para usar otra config o carpeta de estado.
 - Comparación con otras terminales en `docs/COMPARISON.md` y principios del proyecto en `docs/PRINCIPLES.md`.
+- Ramas `main` (producción) y `develop` (desarrollo) protegidas, con code review obligatorio y guía de revisión.
+- Sección de instalación completa en el README: requisitos, release, primer uso, actualizar, desinstalar y problemas comunes.
 - Reglas de commits (Conventional Commits) con hook local y verificación en PRs, plantillas de issues y PRs, Dependabot y workflow de releases.
 
 ## [0.1.0] - 2026-11-28

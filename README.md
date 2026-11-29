@@ -31,7 +31,13 @@ Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Clau
 
 ## Instalar
 
-Requiere macOS en Apple Silicon y Rust estable.
+### Requisitos
+
+- macOS 13 o más nuevo, en Apple Silicon (M1 en adelante).
+- Para compilar: [Rust estable](https://rustup.rs) y las herramientas de línea de comandos de Xcode (`xcode-select --install`).
+- Opcional: los agentes que uses (`claude`, `codex`, `agy`…) y [`gh`](https://cli.github.com) si vas a usar perfiles con cuentas de GitHub.
+
+### Opción 1: compilar desde el código (recomendada)
 
 ```bash
 git clone https://github.com/Santiago1916/nictalope.git
@@ -41,7 +47,50 @@ git clone https://github.com/Santiago1916/nictalope.git
 cd nictalope && ./scripts/install.sh
 ```
 
-Compila, arma `nictalope.app` con su ícono y la instala en `~/Applications`. Ábrela desde Spotlight o Launchpad; para dejarla en el Dock: clic derecho en el ícono › Opciones › Mantener en el Dock. Para actualizar, el mismo comando después de `git pull`.
+El script compila en modo release, arma `nictalope.app` con su ícono, la firma de forma local y la instala en `~/Applications`. Clona la rama `main`, que es la versión estable.
+
+### Opción 2: descargar un release
+
+En [Releases](https://github.com/Santiago1916/nictalope/releases) baja `nictalope-vX.Y.Z-macos-arm64.zip`, descomprímelo y mueve `nictalope.app` a `~/Applications`. La app no está notarizada por Apple, así que la primera vez macOS la bloquea; para permitirla:
+
+```bash
+xattr -dr com.apple.quarantine ~/Applications/nictalope.app
+```
+
+Puedes comprobar la descarga con el archivo `.sha256` que acompaña al zip.
+
+### Primer uso
+
+1. Abre **nictalope** desde Spotlight (⌘ espacio) o Launchpad.
+2. La bienvenida te deja elegir tema y mascota.
+3. Para dejarla en el Dock: clic derecho en el ícono › Opciones › Mantener en el Dock.
+4. La config queda en `~/.config/nictalope/config.toml` (⌘, la abre).
+
+### Actualizar
+
+La app avisa cuando hay una versión nueva, y «Cómo actualizar» copia el comando. Es este:
+
+```bash
+cd nictalope && git pull && ./scripts/install.sh
+```
+
+### Desinstalar
+
+```bash
+rm -rf ~/Applications/nictalope.app ~/.config/nictalope ~/Library/Application\ Support/nictalope
+```
+
+Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (por ejemplo `~/.claude`).
+
+### Problemas comunes
+
+| Síntoma | Solución |
+|---|---|
+| «No se puede abrir porque es de un desarrollador no identificado» | Corre el `xattr` de la opción 2, o clic derecho › Abrir. |
+| `claude` o `gh` «command not found» dentro de nictalope | nictalope abre un shell de login (`zsh -l -i`). Revisa que tu `PATH` esté en `~/.zprofile` o `~/.zshrc`. |
+| No veo tokens en la barra | Solo aparecen en paneles con Claude Code, después de su primera respuesta. |
+| Tildes o ñ raras | Revisa `LANG` en tu shell; si falta, nictalope usa `es_ES.UTF-8`. |
+| La config no carga | El error aparece abajo en la barra de estado; mientras tanto sigue la config anterior. |
 
 ## Atajos por defecto
 
@@ -119,7 +168,8 @@ Es un proyecto joven. [ROADMAP.md](ROADMAP.md) tiene lo que viene: cambio rápid
 
 ## Contribuir
 
-- [CONTRIBUTING.md](CONTRIBUTING.md): flujo y reglas de commits (Conventional Commits).
+- [CONTRIBUTING.md](CONTRIBUTING.md): ramas (`main` = producción, `develop` = desarrollo), flujo y reglas de commits (Conventional Commits).
+- [Guía de code review](docs/REVIEW.md).
 - [Principios del proyecto](docs/PRINCIPLES.md).
 - [Código de conducta](CODE_OF_CONDUCT.md).
 - [Seguridad](SECURITY.md).
