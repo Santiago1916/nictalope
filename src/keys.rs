@@ -34,6 +34,8 @@ pub enum Action {
     Record,
     Share,
     Metrics,
+    Attempts,
+    CompareAttempts,
     GotoTab(usize),
 }
 
@@ -68,6 +70,8 @@ impl Action {
             "record" => Self::Record,
             "share" => Self::Share,
             "metrics" => Self::Metrics,
+            "attempts" => Self::Attempts,
+            "compare_attempts" => Self::CompareAttempts,
             _ => return None,
         })
     }

@@ -420,6 +420,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("record", "cmd+shift+o"),
     // Panel de métricas: tokens y costo de Claude Code por día, proyecto, modelo, agente y perfil.
     ("metrics", "cmd+shift+u"),
+    // Mismo prompt a varios agentes, cada uno en su worktree, para comparar y quedarse con uno.
+    ("attempts", "cmd+shift+n"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -677,6 +679,8 @@ input = false                   # true = graba también lo que tecleas (cuidado:
 # record = "cmd+shift+o"         # grabar el panel en asciicast / detener la grabación
 # share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
 # metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
+# attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
+# compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"

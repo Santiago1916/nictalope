@@ -72,7 +72,6 @@ impl App {
         let can_mention = self.ide.connected(r.pane) || !self.ide.recent.is_empty();
         let c = &self.ui;
         let (text, muted, accent, surface, bg) = (c.text, c.muted, c.accent, c.surface, c.bg);
-        let (green, red) = (self.theme.ansi[2], self.theme.ansi[1]);
         let radius = CornerRadius::same(self.cfg.ui.corner_radius);
 
         egui::Panel::top("review-head")
@@ -143,75 +142,20 @@ impl App {
                     for &i in &visible {
                         let f = &r.files[i];
                         let selected = i == r.selected;
-                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-                        let painter = ui.painter();
-                        if selected || resp.hovered() {
-                            painter.rect_filled(rect, radius, if selected { surface } else { surface.gamma_multiply(0.5) });
-                        }
-                        if selected {
-                            let bar = Rect::from_min_size(rect.left_top() + vec2(0.0, 7.0), vec2(2.0, 22.0));
-                            painter.rect_filled(bar, CornerRadius::same(1), accent);
-                        }
-                        let path = std::path::Path::new(&f.path);
-                        let file = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(f.path.clone());
-                        let dir = path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-                        let mark = match f.status {
-                            FileStatus::Added => "+ ",
-                            FileStatus::Deleted => "− ",
-                            FileStatus::Renamed(_) => "→ ",
-                            FileStatus::Modified => "",
-                        };
-                        let max = ((rect.width() - 80.0) / 6.8).max(6.0) as usize;
-                        painter.text(
-                            rect.left_top() + vec2(10.0, 5.0),
-                            Align2::LEFT_TOP,
-                            truncate(&format!("{mark}{file}"), max),
-                            FontId::proportional(12.5),
-                            if f.by_agent || !any_agent { text } else { muted },
-                        );
-                        painter.text(
-                            rect.left_top() + vec2(10.0, 21.0),
-                            Align2::LEFT_TOP,
-                            truncate(&dir, max + 6),
-                            FontId::proportional(10.0),
-                            muted,
-                        );
-                        let counts = if f.binary { "bin".to_string() } else { format!("+{} −{}", f.added, f.removed) };
-                        let g = painter.text(
-                            rect.right_top() + vec2(-8.0, 5.0),
-                            Align2::RIGHT_TOP,
-                            counts,
-                            FontId::monospace(10.5),
-                            if f.added >= f.removed { green } else { red },
-                        );
                         let notes = r.comments.iter().filter(|c| c.file == f.path).count();
-                        if notes > 0 {
-                            painter.text(
-                                g.right_bottom() + vec2(0.0, 2.0),
-                                Align2::RIGHT_TOP,
-                                format!("✎ {notes}"),
-                                FontId::proportional(10.0),
-                                accent,
-                            );
-                        }
-                        if f.by_agent {
-                            painter.circle_filled(rect.left_top() + vec2(5.0, 12.0), 2.0, accent);
-                        }
+                        let resp = self.diff_file_row(ui, f, selected, !(f.by_agent || !any_agent), notes);
                         if resp.clicked() && !selected {
                             r.selected = i;
                             r.draft = None;
                             r.scroll_to_top = true;
                         }
-                        resp.on_hover_text(&f.path);
                     }
                 });
             });
 
         // El diff del archivo elegido.
-        let mono = FontId::monospace((self.font_size - 1.0).clamp(9.0, 22.0));
-        let (cw, row_h) = ui.ctx().fonts_mut(|f| (f.glyph_width(&mono, 'M'), f.row_height(&mono)));
-        let row_h = (row_h + 3.0).round();
-        let gutter = cw * 10.0 + 12.0;
+        let m = self.diff_metrics(ui);
+        let (cw, row_h, gutter) = (m.cw, m.row_h, m.gutter);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg)).show(ui, |ui| {
             let Some(fi) = visible.contains(&r.selected).then_some(r.selected).or(visible.first().copied()) else {
                 ui.centered_and_justified(|ui| ui.label(RichText::new(t("review.empty")).color(muted)));
@@ -242,46 +186,10 @@ impl App {
                         self.review_notes(ui, &mut r, &f.path, l, width);
                         continue;
                     }
-                    let painter = ui.painter();
-                    let (fill, sign, color) = match l.kind {
-                        LineKind::Added => (green.gamma_multiply(0.16), "+", self.theme.fg),
-                        LineKind::Removed => (red.gamma_multiply(0.16), "−", self.theme.fg),
-                        LineKind::Hunk => (surface.gamma_multiply(0.6), "", muted),
-                        LineKind::Context => (Color32::TRANSPARENT, "", self.theme.fg.gamma_multiply(0.8)),
-                    };
                     let commented = r.comments.iter().any(|c| c.is_on(&f.path, l));
                     let hot = resp.hovered() && l.kind != LineKind::Hunk;
-                    painter.rect_filled(rect, 0.0, if hot { fill.gamma_multiply(1.8).max_alpha(accent, 0.10) } else { fill });
-                    if commented || r.draft.as_ref().is_some_and(|d| d.0 == fi && d.1 == li) {
-                        painter.rect_filled(Rect::from_min_size(rect.left_top(), vec2(3.0, row_h)), 0.0, accent);
-                    }
-                    let y = rect.center().y;
-                    let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
-                    if l.kind != LineKind::Hunk {
-                        painter.text(
-                            egui::pos2(rect.left() + cw * 4.5, y),
-                            Align2::RIGHT_CENTER,
-                            num(l.old),
-                            mono.clone(),
-                            muted.gamma_multiply(0.7),
-                        );
-                        painter.text(
-                            egui::pos2(rect.left() + cw * 9.0, y),
-                            Align2::RIGHT_CENTER,
-                            num(l.new),
-                            mono.clone(),
-                            muted.gamma_multiply(0.7),
-                        );
-                        painter.text(
-                            egui::pos2(rect.left() + cw * 9.6, y),
-                            Align2::LEFT_CENTER,
-                            sign,
-                            mono.clone(),
-                            if l.kind == LineKind::Added { green } else { red },
-                        );
-                    }
-                    let shown = if l.kind == LineKind::Hunk { l.text.clone() } else { l.text.replace('\t', "    ") };
-                    painter.text(egui::pos2(rect.left() + gutter, y), Align2::LEFT_CENTER, shown, mono.clone(), color);
+                    let marked = commented || r.draft.as_ref().is_some_and(|d| d.0 == fi && d.1 == li);
+                    self.diff_line(ui.painter(), rect, l, &m, hot, marked);
                     if hot {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -393,6 +301,118 @@ impl App {
         }
     }
 
+    /// Medidas del diff (las comparte la comparación de intentos).
+    pub(super) fn diff_metrics(&self, ui: &egui::Ui) -> DiffMetrics {
+        let mono = FontId::monospace((self.font_size - 1.0).clamp(9.0, 22.0));
+        let (cw, row_h) = ui.ctx().fonts_mut(|f| (f.glyph_width(&mono, 'M'), f.row_height(&mono)));
+        DiffMetrics { mono, cw, row_h: (row_h + 3.0).round(), gutter: cw * 10.0 + 12.0 }
+    }
+
+    /// Una fila de la lista de archivos: nombre, carpeta, +/− y los comentarios que tiene.
+    pub(super) fn diff_file_row(
+        &self,
+        ui: &mut egui::Ui,
+        f: &review::FileDiff,
+        selected: bool,
+        dim: bool,
+        notes: usize,
+    ) -> egui::Response {
+        let c = &self.ui;
+        let (text, muted, accent, surface) = (c.text, c.muted, c.accent, c.surface);
+        let (green, red) = (self.theme.ansi[2], self.theme.ansi[1]);
+        let radius = CornerRadius::same(self.cfg.ui.corner_radius);
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+        let painter = ui.painter();
+        if selected || resp.hovered() {
+            painter.rect_filled(rect, radius, if selected { surface } else { surface.gamma_multiply(0.5) });
+        }
+        if selected {
+            let bar = Rect::from_min_size(rect.left_top() + vec2(0.0, 7.0), vec2(2.0, 22.0));
+            painter.rect_filled(bar, CornerRadius::same(1), accent);
+        }
+        let path = std::path::Path::new(&f.path);
+        let file = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(f.path.clone());
+        let dir = path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let mark = match f.status {
+            FileStatus::Added => "+ ",
+            FileStatus::Deleted => "− ",
+            FileStatus::Renamed(_) => "→ ",
+            FileStatus::Modified => "",
+        };
+        let max = ((rect.width() - 80.0) / 6.8).max(6.0) as usize;
+        painter.text(
+            rect.left_top() + vec2(10.0, 5.0),
+            Align2::LEFT_TOP,
+            truncate(&format!("{mark}{file}"), max),
+            FontId::proportional(12.5),
+            if dim { muted } else { text },
+        );
+        painter.text(
+            rect.left_top() + vec2(10.0, 21.0),
+            Align2::LEFT_TOP,
+            truncate(&dir, max + 6),
+            FontId::proportional(10.0),
+            muted,
+        );
+        let counts = if f.binary { "bin".to_string() } else { format!("+{} −{}", f.added, f.removed) };
+        let g = painter.text(
+            rect.right_top() + vec2(-8.0, 5.0),
+            Align2::RIGHT_TOP,
+            counts,
+            FontId::monospace(10.5),
+            if f.added >= f.removed { green } else { red },
+        );
+        if notes > 0 {
+            painter.text(
+                g.right_bottom() + vec2(0.0, 2.0),
+                Align2::RIGHT_TOP,
+                format!("✎ {notes}"),
+                FontId::proportional(10.0),
+                accent,
+            );
+        }
+        if f.by_agent {
+            painter.circle_filled(rect.left_top() + vec2(5.0, 12.0), 2.0, accent);
+        }
+        resp.on_hover_text(&f.path)
+    }
+
+    /// Una línea del diff: fondo según el tipo, números viejo y nuevo, signo y texto.
+    pub(super) fn diff_line(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        l: &review::Line,
+        m: &DiffMetrics,
+        hot: bool,
+        marked: bool,
+    ) {
+        let (muted, accent, surface) = (self.ui.muted, self.ui.accent, self.ui.surface);
+        let (green, red) = (self.theme.ansi[2], self.theme.ansi[1]);
+        let (mono, cw) = (&m.mono, m.cw);
+        let (fill, sign, color) = match l.kind {
+            LineKind::Added => (green.gamma_multiply(0.16), "+", self.theme.fg),
+            LineKind::Removed => (red.gamma_multiply(0.16), "−", self.theme.fg),
+            LineKind::Hunk => (surface.gamma_multiply(0.6), "", muted),
+            LineKind::Context => (Color32::TRANSPARENT, "", self.theme.fg.gamma_multiply(0.8)),
+        };
+        painter.rect_filled(rect, 0.0, if hot { fill.gamma_multiply(1.8).max_alpha(accent, 0.10) } else { fill });
+        if marked {
+            painter.rect_filled(Rect::from_min_size(rect.left_top(), vec2(3.0, m.row_h)), 0.0, accent);
+        }
+        let y = rect.center().y;
+        let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+        if l.kind != LineKind::Hunk {
+            let faint = muted.gamma_multiply(0.7);
+            painter.text(egui::pos2(rect.left() + cw * 4.5, y), Align2::RIGHT_CENTER, num(l.old), mono.clone(), faint);
+            painter.text(egui::pos2(rect.left() + cw * 9.0, y), Align2::RIGHT_CENTER, num(l.new), mono.clone(), faint);
+            let sign_c = if l.kind == LineKind::Added { green } else { red };
+            painter.text(egui::pos2(rect.left() + cw * 9.6, y), Align2::LEFT_CENTER, sign, mono.clone(), sign_c);
+        }
+        let shown = if l.kind == LineKind::Hunk { l.text.clone() } else { l.text.replace('\t', "    ") };
+        painter.text(egui::pos2(rect.left() + m.gutter, y), Align2::LEFT_CENTER, shown, mono.clone(), color);
+    }
+
     /// Los comentarios ya hechos sobre la línea `l`, cada uno con su ✕.
     fn review_notes(&self, ui: &mut egui::Ui, r: &mut Review, file: &str, l: &review::Line, width: f32) {
         let mut drop = None;
@@ -419,6 +439,14 @@ impl App {
             r.comments.remove(ci);
         }
     }
+}
+
+/// Medidas de una línea de diff con la fuente actual.
+pub(super) struct DiffMetrics {
+    pub(super) mono: FontId,
+    pub(super) cw: f32,
+    pub(super) row_h: f32,
+    pub(super) gutter: f32,
 }
 
 trait MaxAlpha {

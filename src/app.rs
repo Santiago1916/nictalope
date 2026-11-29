@@ -30,6 +30,7 @@ use crate::themes;
 use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
+mod attempts_view;
 mod composer_view;
 mod ide_view;
 mod metrics_view;
@@ -142,6 +143,8 @@ pub struct App {
     review: Option<crate::review::Review>,
     /// Orquestar: envíos pendientes (pegado + Enter aparte), colas, paneles elegidos y layouts del proyecto.
     orch: orchestrate_view::Orch,
+    /// Mismo prompt a varios agentes en worktrees: los grupos de intentos, su cuadro y la comparación.
+    attempts: attempts_view::Attempts,
     /// Comentarios sin mandar de la última revisión cerrada (vuelven si se reabre el mismo panel).
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
@@ -310,6 +313,7 @@ impl App {
             scroll_acc: HashMap::new(),
             last_click: None,
             term_search: Search::default(),
+            attempts: Default::default(),
             review: None,
             orch: Default::default(),
             review_kept: None,
@@ -806,6 +810,9 @@ impl App {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
         for (a, key) in [(Action::Broadcast, "act.broadcast"), (Action::ProjectLayout, "act.project_layout")] {
+            items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        }
+        for (a, key) in [(Action::Attempts, "act.attempts"), (Action::CompareAttempts, "act.compare_attempts")] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
         items.push(Item {
@@ -1371,6 +1378,7 @@ impl App {
         self.panes.remove(&id);
         self.procs.remove(&id);
         self.orch_forget(id);
+        self.attempts_forget(id);
         if let Some(ti) = self.tabs.iter().position(|t| leaves(&t.root).contains(&id)) {
             let root = std::mem::replace(&mut self.tabs[ti].root, Node::Leaf(0));
             match root.remove(id) {
@@ -1768,6 +1776,7 @@ impl App {
         // Cola «cuando termines, haz X»: sale lo siguiente.
         if stopped {
             self.on_agent_stop(ev.pane);
+            self.attempts_on_stop(ev.pane);
         }
     }
 
@@ -2076,6 +2085,8 @@ impl App {
                 }
             }
             Action::Broadcast => self.open_broadcast(String::new()),
+            Action::Attempts => self.open_attempts(),
+            Action::CompareAttempts => self.open_compare(None),
             Action::ProjectLayout => {
                 let cwd = self.focused_cwd();
                 self.open_project_layout(cwd);
@@ -2314,6 +2325,7 @@ impl App {
         self.ide_card(ui);
         self.background_section(ui);
         self.layout_card(ui);
+        self.attempts_card(ui);
         self.picked_bar(ui);
 
         let q = self.search.to_lowercase();
@@ -3207,6 +3219,7 @@ impl App {
         let started = *self.dev.started.get_or_insert_with(Instant::now);
         let t = started.elapsed();
         self.dev_orchestrate(t);
+        self.dev_attempts(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
@@ -3586,6 +3599,13 @@ impl App {
             }
             return;
         }
+        // Intentos: con su cuadro, la comparación o una confirmación abiertos, el teclado es suyo.
+        if self.review.is_none() && self.attempts_own_keyboard(&events) {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         let nothing_focused = ui.memory(|m| m.focused().is_none());
         if nothing_focused {
             ui.memory_mut(|m| m.request_focus(term_id));
@@ -3799,6 +3819,7 @@ impl eframe::App for App {
         self.drain_bridge(focused_now);
         self.tick_outbox();
         self.ide_tick(focused_now);
+        self.tick_attempts();
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
 
@@ -3834,6 +3855,8 @@ impl eframe::App for App {
                 self.ide_diff_ui(ui)
             } else if self.review.is_some() {
                 self.review_ui(ui)
+            } else if self.comparing() {
+                self.compare_ui(ui)
             } else if self.reader.is_some() {
                 self.reader_ui(ui)
             } else if self.metrics.is_some() {
@@ -3853,6 +3876,7 @@ impl eframe::App for App {
         self.confirm_modal(ui);
         self.plugins_frame(ui);
         self.broadcast_ui(ui);
+        self.attempts_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
         self.workflow_modals(ui);

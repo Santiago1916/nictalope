@@ -5,6 +5,7 @@ use eframe::egui;
 
 mod agent_bridge;
 mod app;
+mod attempts;
 mod bridge;
 mod cauce;
 // Solo para activar sus fuentes de emoji (ver Cargo.toml).
