@@ -6,6 +6,9 @@ use eframe::egui;
 mod app;
 mod bridge;
 mod cauce;
+// Solo para activar sus fuentes de emoji (ver Cargo.toml).
+use epaint as _;
+
 mod composer;
 mod config;
 mod finder;
@@ -19,6 +22,7 @@ mod pane;
 mod pet;
 mod platform;
 mod profiles;
+mod reader;
 mod review;
 mod secrets;
 mod sessions;

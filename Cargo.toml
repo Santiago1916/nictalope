@@ -15,6 +15,9 @@ anyhow = "1.0.105"
 arboard = { version = "3.7.0", default-features = false }
 dirs = "7.0.0"
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+egui_commonmark = { version = "0.26.0", default-features = false, features = ["pulldown_cmark"] }
+# Emoji monocromos para la interfaz (el botón de copiar del lector, títulos con emoji).
+epaint = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 keyring = "4.2.0"
 notify = "9.0.0"
 serde = { version = "1.0.229", features = ["derive"] }

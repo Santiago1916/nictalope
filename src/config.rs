@@ -385,6 +385,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("review", "cmd+shift+r"),
     // Compositor de prompts: escribir con el ratón, @archivos, biblioteca e historial.
     ("compose", "cmd+shift+e"),
+    // Lector en markdown de las respuestas del agente (con copiar en cada bloque de código).
+    ("reader", "cmd+shift+m"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -608,6 +610,7 @@ kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en lo
 # quick_select = "cmd+e"         # etiquetas sobre links, rutas y hashes: la letra copia, en mayúscula pega
 # review = "cmd+shift+r"         # revisar los cambios del agente y comentarle por línea
 # compose = "cmd+shift+e"        # compositor de prompts: @archivos, biblioteca (prompts/*.md) e historial
+# reader = "cmd+shift+m"         # leer las respuestas del agente en markdown
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
