@@ -166,6 +166,10 @@ impl App {
             Sink::Send(ids) => {
                 let enter = Instant::now() + crate::orchestrate::ENTER_DELAY;
                 for id in ids {
+                    // Confirmado el secreto, el freno de gasto sigue mandando: retenido, va a su cola.
+                    if self.budget_gate_send(id, &text) {
+                        continue;
+                    }
                     if let Some(p) = self.panes.get_mut(&id) {
                         p.paste(&text);
                         self.orch.outbox.enter_at(id, enter);

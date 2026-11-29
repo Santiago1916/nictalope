@@ -27,7 +27,7 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 | Tokens por sesión de agente | ✓ (Claude) | ~ | ✗ | ? | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Perfiles de cuenta (Claude + GitHub + git) | ✓ | ✗ | ✗ | ~ (perfiles de terminal) | ~ | ~ | ✗ | ~ | ~ | ✗ | ✗ |
 | Notificación al terminar | ✓ | ✓ | ~ | ✓ | ~ | ~ | ✗ | ~ | ? | ✓ | ✓ |
-| Notificaciones OSC 9/99/777 | ✗ | ? | ✓ | ~ | ✓ | ✓ | ✗ | ? | ? | ✓ | ? |
+| Notificaciones OSC 9/99/777 | ✓ | ? | ✓ | ~ | ✓ | ✓ | ✗ | ? | ? | ✓ | ? |
 | Quick terminal con hotkey | ✓ (salvo Wayland) | ✓ | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ? | ✗ |
 | Temas con vista previa | ✓ (en vivo) | ✓ | ~ | ✓ | ~ | ✓ | ~ | ✓ | ✓ | ~ | ✓ |
 | Config con recarga en caliente | ✓ | ~ | ✓ | ~ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ |
@@ -49,6 +49,7 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 ## Lo que nictalope ya tiene y las demás no
 
 - **Tokens, cuotas y costo por rama:** contexto (con aviso y `/compact` en un clic), total, modelo y cuotas reales de 5 h y 7 días en el sidebar y la barra de estado, más el **costo acumulado de la rama** en cada tarjeta junto a su PR, su CI y sus puertos.
+- **Gasto y vuelta atrás por turno:** **costo por PR** (suma las sesiones de todas sus ramas y worktrees), **freno de gasto por panel** (aviso al 80 % y, al 100 %, permisos, cola y relevos retenidos), **puntos de control por turno** para cualquier agente sin tocar el índice ni el stash, y **verificación al terminar el turno** declarada por el repo, que con un clic le devuelve el fallo al agente.
 - **Perfiles de cuenta y bóveda local:** cada perfil junta Claude (`CLAUDE_CONFIG_DIR`), GitHub (`gh`) y la identidad de git por panel o carpeta sin tocar la cuenta global, y **Ajustes › Claves** guarda secretos en el llavero del sistema (`secret:nombre` en `mcp.toml` y perfiles) mostrando dónde se usa cada uno y cuál falta.
 - **Vigilancia, permisos y seguridad por panel:** bandeja para aprobar permisos desde el sidebar (Claude, Codex, opencode y `agy` por OSC 7501 contrastado contra la pantalla), detector y recuperación de **agente atascado**, **guardia de secretos** que tapa API keys en la grilla, en `read-screen`, en lectores de pantalla y en notificaciones y avisa antes de copiarlas, pegarlas o mandarlas a un agente, **grabadora de vuelo** (línea de tiempo de turnos y herramientas), choques entre agentes que tocan el mismo archivo, y API local con **token secreto por panel** (leer o escribir en otros paneles viene apagado).
 - **Trabajo desatendido sin nube:** **modo despierto** (`☕`, automático mientras trabaja un agente o se acerca un disparo, con IOKit, Win32 o `systemd-inhibit`) y **activadores programados** (`[[schedule]]` y vista Horario de 24 h para abrir ventanas de uso de 5 h o mandar mensajes a una hora).
@@ -63,11 +64,8 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 1. **Detach/attach (daemon dueño de los PTY):** un daemon (p. ej. con `launchd` en macOS) para cerrar la ventana y volver sin perder procesos. Hoy al cerrar se restauran el layout, la carpeta y la conversación con `claude --resume`, pero los procesos mueren. Modelos: herdr y WezTerm. *(alta)*
 2. **Imágenes en la grilla (kitty / sixel):** protocolo gráfico de kitty y sixel para ver en la grilla capturas y gráficos que imprimen los programas y los agentes (hoy solo hay miniatura al pegar o soltar una imagen sobre `[Image #1]`). *(alta)*
 3. **Ligaduras y emoji a color:** el texto de la grilla sale de las fuentes de egui, sin shaping (las ligaduras no se arman) y con emoji monocromos. *(alta)*
-4. **Checkpoints por turno, verificación al cerrar turno y freno de gasto por sesión:** guardar un punto de vuelta en cada turno, correr una verificación automática cuando el agente termina y frenar la sesión al llegar a un tope de gasto (hoy hay detector de atasco y aviso de contexto, pero no presupuesto con corte ni snapshots por turno). *(media)*
-5. **Costo por PR:** sumar lo gastado en todas las sesiones, ramas y worktrees de un mismo PR; hoy la tarjeta muestra el costo por rama. *(baja-media)*
-6. **Tokens por sesión fuera de Claude:** Codex, `agy` y opencode tienen estado exacto, archivos tocados y permisos, pero no su consumo de tokens. *(media)*
-7. **Avisos OSC 9 / 99 / 777:** los programas que notifican al escritorio con esas secuencias (como en Ghostty, Kitty, WezTerm o cmux) hoy se pierden. Es el arreglo más barato de la lista. *(baja)*
-8. **Quick terminal en Wayland:** Wayland no permite atajos globales directos a las apps; habría que pasar por el portal `GlobalShortcuts`. *(media)*
+4. **Tokens por sesión fuera de Claude:** Codex, `agy` y opencode tienen estado exacto, archivos tocados y permisos, pero no su consumo de tokens. *(media)*
+5. **Quick terminal en Wayland:** Wayland no permite atajos globales directos a las apps; habría que pasar por el portal `GlobalShortcuts`. *(media)*
 
 Está priorizado en [ROADMAP.md](../ROADMAP.md).
 

@@ -321,15 +321,22 @@ pub struct RecPty<P> {
     /// Lector de los avisos OSC 7501 de agy (ver agy_osc.rs).
     watch: Option<crate::agy_osc::Watch>,
     marks: Option<crate::shell_marks::Tracker>,
+    /// Lector de los avisos OSC 9, 99 y 777 (ver osc_notify.rs).
+    notify: Option<crate::osc_notify::Watch>,
 }
 
 impl<P> RecPty<P> {
     pub fn new(inner: P, tap: Tap) -> Self {
-        Self { inner, tap, watch: None, marks: None }
+        Self { inner, tap, watch: None, marks: None, notify: None }
     }
 
     pub fn with_watch(mut self, watch: crate::agy_osc::Watch) -> Self {
         self.watch = Some(watch);
+        self
+    }
+
+    pub fn with_notify(mut self, notify: crate::osc_notify::Watch) -> Self {
+        self.notify = Some(notify);
         self
     }
 
@@ -342,12 +349,15 @@ impl<P> RecPty<P> {
 
 impl<P: EventedReadWrite> io::Read for RecPty<P> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Self { inner, tap, watch, marks } = self;
+        let Self { inner, tap, watch, marks, notify } = self;
         // La grabación y el lector de agy reciben los bytes tal como salen del PTY.
         let mut raw_out = |raw: &[u8]| {
             tap.output(raw);
             if let Some(w) = watch {
                 w.output(raw);
+            }
+            if let Some(n) = notify {
+                n.output(raw);
             }
         };
         if let Some(m) = marks {

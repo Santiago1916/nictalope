@@ -322,6 +322,7 @@ impl Pane {
         let marks = crate::shell_marks::Marks::default();
         let pty = crate::record::RecPty::new(pty, rec.clone())
             .with_watch(crate::agy_osc::Watch::new(id, ctx.clone()))
+            .with_notify(crate::osc_notify::Watch::new(id, ctx.clone()))
             .with_marks(marks.clone());
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());

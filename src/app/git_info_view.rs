@@ -1,5 +1,6 @@
 //! La línea de git y red de cada tarjeta del sidebar: rama (⎇, con ⧉ si es un worktree), PR con su
-//! CI, puertos que escuchan (clic abre `http://localhost:PUERTO`) y costo de la rama.
+//! CI, puertos que escuchan (clic abre `http://localhost:PUERTO`) y costo: el de la rama o, con un
+//! PR abierto, el del PR (Σ, todas sus ramas y worktrees).
 //! Los datos los junta `crate::git_info` en hilos aparte; acá solo se dibujan.
 
 use super::*;
@@ -58,12 +59,14 @@ impl App {
         }
         if !cfg.pr {
             g.pr = None;
+            g.pr_cost = None;
         }
         if !cfg.ports {
             g.ports.clear();
         }
         if !cfg.cost {
             g.cost = None;
+            g.pr_cost = None;
         }
         (!g.is_empty()).then_some(g)
     }
@@ -77,15 +80,36 @@ impl App {
         let top = rect.top() + y;
         let width = |text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
 
-        // Lo de la derecha primero (costo), para saber cuánto queda para la rama.
+        // Lo de la derecha primero (costo), para saber cuánto queda para la rama. Con un PR abierto
+        // se muestra el del PR (Σ: todas sus ramas y worktrees) y el de la rama queda en el tooltip.
         let mut right_x = right;
-        if let Some((cost, tokens)) = g.cost {
-            let text = crate::share::fmt_cost(cost);
+        let shown = match (&g.pr_cost, &g.pr) {
+            (Some(s), Some(pr)) => {
+                let here = g.cost.map(|(c, _)| c).unwrap_or(0.0);
+                let hover = tf(
+                    "git.pr_cost",
+                    &[
+                        ("n", &pr.number.to_string()),
+                        ("cost", &format!("${:.2}", s.cost)),
+                        ("tokens", &fmt_tokens(s.tokens.total())),
+                        ("branches", &s.branches.join(", ")),
+                        ("folders", &s.folders.to_string()),
+                        ("here", &format!("${here:.2}")),
+                    ],
+                );
+                Some((format!("Σ {}", crate::share::fmt_cost(s.cost)), hover))
+            }
+            _ => g.cost.map(|(cost, tokens)| {
+                let hover = tf("git.cost", &[("cost", &format!("${cost:.2}")), ("tokens", &fmt_tokens(tokens))]);
+                (crate::share::fmt_cost(cost), hover)
+            }),
+        };
+        if let Some((text, hover)) = shown {
             let w = width(&text);
             let r = Rect::from_min_size(egui::pos2(right_x - w, top), vec2(w, 13.0));
             ui.painter().text(r.left_top(), Align2::LEFT_TOP, &text, font.clone(), self.ui.muted);
             let resp = ui.interact(r, Id::unique(("git-cost", id)), Sense::hover());
-            resp.on_hover_text(tf("git.cost", &[("cost", &format!("${cost:.2}")), ("tokens", &fmt_tokens(tokens))]));
+            resp.on_hover_text(hover);
             right_x -= w + 8.0;
         }
 

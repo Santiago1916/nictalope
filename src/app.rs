@@ -36,7 +36,9 @@ mod a11y_view;
 mod agy_view;
 mod api_view;
 mod attempts_view;
+mod budget_view;
 mod cauce_view;
+mod checkpoints_view;
 mod composer_view;
 mod distribution_view;
 mod flight_view;
@@ -45,6 +47,7 @@ mod ide_view;
 mod image_preview_view;
 mod metrics_view;
 mod orchestrate_view;
+mod osc_notify_view;
 mod plugin_agent_view;
 mod plugins_view;
 mod project_view;
@@ -63,6 +66,7 @@ mod translucency_view;
 mod ui_kit_view;
 mod unattended_view;
 mod vault_view;
+mod verify_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -246,18 +250,24 @@ pub struct App {
     share: Option<crate::share::Job>,
     /// Formulario para cerrar una tarea de cauce con su evidencia.
     cauce_done: Option<cauce_view::DoneForm>,
+    /// Puntos de control por turno: el hilo que los guarda y la ventana con la lista.
+    checkpoints: checkpoints_view::Checkpoints,
     /// Último cuadro pedido con la ventana escondida (ver `logic`).
     hidden_tick: Instant,
     /// Rama, PR, puertos y costo de la rama de cada panel (hilos de `git_info`).
     git: git_info_view::GitSide,
     /// Agente atascado: el hilo que lee los transcripts y lo que se detectó por panel.
     stuck: stuck_view::StuckWatch,
+    /// Verificar al terminar el turno: las corridas por repo y sus avisos (ver verify.rs).
+    verify: verify_view::VerifyWatch,
     /// Lo que ven los lectores de pantalla de cada panel (ver a11y.rs).
     a11y: crate::a11y::Cache,
     /// Terminal rápida: atajo global, su panel y su ventana.
     quick: quick_view::Quick,
     /// Modo despierto y activadores programados (vista Horario).
     unattended: unattended_view::Unattended,
+    /// Freno de gasto de cada panel (ver budget.rs y budget_view.rs).
+    budget: HashMap<PaneId, crate::budget::Brake>,
 }
 
 struct Approval {
@@ -417,9 +427,12 @@ impl App {
             }),
             share: None,
             cauce_done: None,
+            checkpoints: Default::default(),
             hidden_tick: Instant::now(),
             git: Default::default(),
             stuck: Default::default(),
+            budget: HashMap::new(),
+            verify: Default::default(),
             a11y: Default::default(),
             quick: quick_view::Quick::new(&ctx),
             unattended: Default::default(),
@@ -765,7 +778,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 25] = [
+        let actions: [(Action, &'static str); 26] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -791,6 +804,7 @@ impl App {
             (Action::NextPrompt, "act.next_prompt"),
             (Action::CopyLastOutput, "act.copy_last_output"),
             (Action::Flight, "act.flight"),
+            (Action::Checkpoints, "act.checkpoints"),
         ];
         for (a, key) in actions {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
@@ -1583,6 +1597,7 @@ impl App {
             return;
         };
         let stopped = ev.event == "Stop";
+        let stop_cwd = pay["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from);
         let h = p.hook.get_or_insert_with(Default::default);
         if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
             h.transcript = Some(PathBuf::from(tp));
@@ -1682,10 +1697,13 @@ impl App {
                     _ => short_path(std::path::Path::new(&summary)),
                 };
                 let approvals_on = self.cfg.integrations.claude.approvals;
+                // Sin presupuesto, el pedido espera en la bandeja aunque la bandeja o el IDE lo soltarían.
+                let held = self.budget_holds(ev.pane);
                 match ev.reply {
-                    Some(reply) if approvals_on && !self.ide_takes_edit(ev.pane, &tool) => {
+                    Some(reply) if held || (approvals_on && !self.ide_takes_edit(ev.pane, &tool)) => {
                         if !window_focused {
-                            let msg = tf("approvals.notify", &[("agent", &name), ("tool", &tool)]);
+                            let key = if held { "budget.held_notify" } else { "approvals.notify" };
+                            let msg = tf(key, &[("agent", &name), ("tool", &tool)]);
                             platform::notify("nictalope", &msg);
                             if self.cfg.integrations.push.enabled {
                                 platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
@@ -1710,6 +1728,7 @@ impl App {
                 let q = &mut h.quota;
                 q.model = pay["model"]["display_name"].as_str().map(str::to_string);
                 q.cost_usd = pay["cost"]["total_cost_usd"].as_f64();
+                let cost = q.cost_usd;
                 q.context_pct = pay["context_window"]["used_percentage"].as_f64();
                 let window = |w: &str| -> Option<(f64, i64)> {
                     let r = &pay["rate_limits"][w];
@@ -1731,18 +1750,29 @@ impl App {
                         }
                     }
                 }
+                self.budget_observe(ev.pane, pay["session_id"].as_str(), cost, window_focused);
             }
             _ => {}
+        }
+        // Empezó un turno: punto de control del árbol de trabajo (en un hilo).
+        if ev.event == "UserPromptSubmit" {
+            self.checkpoint_turn(ev.pane, &ev.payload);
         }
         // Cola «cuando termines, haz X»: sale lo siguiente.
         if stopped {
             self.on_agent_stop(ev.pane);
             self.attempts_on_stop(ev.pane);
+            self.verify_on_stop(ev.pane, stop_cwd);
         }
     }
 
     fn answer_approval(&mut self, index: usize, decision: &str) {
         if index >= self.approvals.len() {
+            return;
+        }
+        // Retenido por el presupuesto: solo se puede denegar (ninguna regla ni atajo lo aprueba).
+        if decision != "deny" && self.budget_holds(self.approvals[index].pane) {
+            self.toast(t("budget.locked"));
             return;
         }
         let a = self.approvals.remove(index);
@@ -1768,6 +1798,7 @@ impl App {
         }
         let mut answer = None;
         let mut jump = None;
+        let mut budget_act = None;
         self.kit().side_card(self.ui.working.gamma_multiply(0.7)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -1791,15 +1822,29 @@ impl App {
                         .size(11.0)
                         .color(self.ui.text),
                 );
+                // Panel sin presupuesto: el permiso queda retenido (ver budget_view.rs).
+                let held = self.budget_holds(a.pane);
+                if held {
+                    self.budget_tray_tag(ui, a.pane);
+                }
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(egui::Button::new(RichText::new(t("approvals.allow")).size(11.0)).fill(lift(self.ui.surface, 0.06)))
-                        .clicked()
-                    {
-                        answer = Some((i, "allow"));
-                    }
-                    if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
-                        answer = Some((i, "session"));
+                    if held {
+                        if let Some(b) = self.budget_tray_buttons(ui, a.pane) {
+                            budget_act = Some(b);
+                        }
+                    } else {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(t("approvals.allow")).size(11.0))
+                                    .fill(lift(self.ui.surface, 0.06)),
+                            )
+                            .clicked()
+                        {
+                            answer = Some((i, "allow"));
+                        }
+                        if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
+                            answer = Some((i, "session"));
+                        }
                     }
                     if ui
                         .add(
@@ -1814,6 +1859,9 @@ impl App {
             }
         });
         ui.add_space(8.0);
+        if let Some(b) = budget_act {
+            self.budget_apply(b);
+        }
         if let Some((i, d)) = answer {
             self.answer_approval(i, d);
         }
@@ -2038,6 +2086,11 @@ impl App {
             }
             Action::Metrics => self.toggle_metrics(),
             Action::Flight => self.toggle_flight(),
+            Action::Checkpoints => {
+                if let Some(id) = self.focused_id() {
+                    self.open_checkpoints(id);
+                }
+            }
             Action::Review => {
                 if self.review.is_some() {
                     self.review = None;
@@ -2262,6 +2315,10 @@ impl App {
                     0 => sub,
                     n => format!("{sub} · {}", tf("queue.count", &[("n", &n.to_string())])),
                 };
+                let sub = match self.verify_badge(id) {
+                    Some(b) => format!("{sub} · {b}"),
+                    None => sub,
+                };
                 let sub = if self.ide_pending(id) { t("ide.pending_sub").to_string() } else { sub };
                 let sub = match (agent, &task) {
                     (Some(a), Some(t)) => format!("{a} · {sub} · {t}"),
@@ -2309,6 +2366,7 @@ impl App {
         ui.add_space(8.0);
 
         self.approvals_card(ui);
+        self.verify_card(ui);
         self.ide_card(ui);
         self.background_section(ui);
         self.layout_card(ui);
@@ -2339,12 +2397,14 @@ impl App {
         let mut review_pane = None;
         let mut reader_pane = None;
         let mut flight_pane = None;
+        let mut checkpoints_pane = None;
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
         let mut orch_act = None;
         let mut extra = None;
         let mut compact = None;
         let mut new_here = None;
         let mut stuck_act = None;
+        let mut budget_act = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved(ui.available_width()))
@@ -2445,10 +2505,9 @@ impl App {
                         let git = self.git_of(e.id);
                         // Filas extra de la tarjeta: aviso de atascado, git y contexto.
                         let stuck_row = if e.stuck.is_some() { 16.0 } else { 0.0 };
-                        let h = 38.0
-                            + stuck_row
-                            + if git.is_some() { 14.0 } else { 0.0 }
-                            + if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
+                        let ctx_row = if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
+                        let budget_row = self.budget_row_h(e.id);
+                        let h = 38.0 + stuck_row + if git.is_some() { 14.0 } else { 0.0 } + ctx_row + budget_row;
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
                         let role = Some(Role::Button);
                         a11y_view::name_node(ui.ctx(), resp.id, role, || format!("{}, {}", e.name, e.sub), Some(selected));
@@ -2480,10 +2539,17 @@ impl App {
                                 flight_pane = Some(eid);
                                 ui.close();
                             }
+                            if ui.button(t("menu.checkpoints")).clicked() {
+                                checkpoints_pane = Some(eid);
+                                ui.close();
+                            }
                             if let Some(a) = self.orch_menu(ui, eid) {
                                 orch_act = Some(a);
                             }
                             self.pane_menu_extras(ui, eid, &mut extra);
+                            if let Some(b) = self.budget_menu(ui, eid) {
+                                budget_act = Some(b);
+                            }
                             if self.context_menu_compact(ui, eid) {
                                 compact = Some(eid);
                             }
@@ -2575,6 +2641,11 @@ impl App {
                         {
                             compact = Some(e.id);
                         }
+                        if budget_row > 0.0
+                            && let Some(b) = self.paint_budget_row(ui, rect, e.id, ctx_row)
+                        {
+                            budget_act = Some(b);
+                        }
                         let resp = match &e.stuck {
                             Some((label, detail)) => resp.on_hover_text(format!("{label}\n{detail}")),
                             None => resp,
@@ -2606,6 +2677,9 @@ impl App {
         if let Some(id) = flight_pane {
             self.open_flight(id);
         }
+        if let Some(id) = checkpoints_pane {
+            self.open_checkpoints(id);
+        }
         if let Some((root, op, task, runner)) = cauce_req {
             self.open_cauce(root, op, task, runner);
         }
@@ -2623,6 +2697,9 @@ impl App {
         }
         if let Some(a) = stuck_act {
             self.apply_stuck(a);
+        }
+        if let Some(b) = budget_act {
+            self.budget_apply(b);
         }
 
         let mut open_settings = false;
@@ -2839,7 +2916,7 @@ impl App {
                         }
                     }
                     if let Some(c) = q.cost_usd {
-                        ui.label(small(format!("${c:.2} ·")));
+                        ui.label(self.budget_cost_text(id, c));
                     }
                 }
                 if let Some(c) = proc.and_then(|x| x.claude.as_ref()) {
@@ -3321,6 +3398,8 @@ impl App {
         self.dev_sidebar(t);
         self.dev_cauce();
         self.dev_stuck(t);
+        self.dev_budget(t);
+        self.dev_verify(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
@@ -3471,6 +3550,7 @@ impl App {
                 Some("reader") => self.run_action(Action::Reader),
                 Some("flight") => self.run_action(Action::Flight),
                 Some("schedule") => self.run_action(Action::Schedule),
+                Some("checkpoints") => self.run_action(Action::Checkpoints),
                 // "menu:col:fila": abre el menú del clic derecho en esa celda del panel enfocado.
                 Some(a) if a.starts_with("menu:") => self.demo_term_menu(&a["menu:".len()..]),
                 // "cauce:claim|release|worktree|done:tarea:runner": abre la confirmación de esa acción de
@@ -3907,13 +3987,16 @@ impl eframe::App for App {
         }
         self.drain_bridge(focused_now);
         self.drain_agy(focused_now);
+        self.drain_osc_notify(focused_now);
         self.tick_outbox();
+        self.budget_tick();
         self.ide_tick(focused_now);
         self.tick_attempts();
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
         self.shell_marks_tick(window_focused);
         self.stuck_tick(window_focused);
+        self.verify_tick(window_focused);
         self.flight_tick();
         self.unattended_tick();
 
@@ -3984,6 +4067,7 @@ impl eframe::App for App {
         self.stuck_ui(ui);
         self.workflow_modals(ui);
         self.cauce_done_ui(ui);
+        self.checkpoints_ui(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.quick_frame(ui);
@@ -3996,6 +4080,7 @@ impl eframe::App for App {
         self.save_state(true);
         self.ide.shutdown();
         self.unattended_shutdown();
+        self.verify_shutdown();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
