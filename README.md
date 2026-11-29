@@ -56,12 +56,15 @@ Acciones, sesiones, archivos, temas, mascotas, idiomas, secretos y servidores MC
 - **⌘ + clic** sobre un link lo abre en el navegador, y sobre `archivo:línea` abre tu editor justo en esa línea (VS Code, Cursor, Zed o el que pongas en `[terminal] editor`).
 - **⌘E** pone una etiqueta sobre cada link, ruta, hash o IP en pantalla. Escribes la letra y se copia; en mayúscula, se pega en el prompt.
 - **Arrastra archivos o imágenes** sobre un panel y su ruta queda en el prompt, lista para pasársela a Claude.
+- **Ves lo que pegaste:** al pegar una imagen (⌃V o ⌘V) o soltarla sobre el panel, su miniatura aparece encima del `[Image #1]` del prompt; al pasar el ratón se agranda y con un clic se abre (`[terminal] image_previews`).
 
 En Linux y Windows, ⌘ es Ctrl+Shift (⌘F = Ctrl+Shift+F) y el clic de los links va con Ctrl.
 
 ![Búsqueda en el historial con las coincidencias resaltadas](docs/img/search.png)
 
 ![Selección rápida: una etiqueta sobre cada ruta, link, hash e IP](docs/img/hints.png)
+
+![Miniaturas de dos imágenes pegadas sobre sus marcadores [Image #1] y [Image #2], con la primera agrandada](docs/img/image-previews.png)
 
 ### Salta entre comandos y copia su salida
 nictalope reconoce las marcas de prompt del shell (OSC 133), y en zsh y bash las agrega solo, sin tocar tu `~/.zshrc`.

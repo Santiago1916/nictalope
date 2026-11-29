@@ -316,6 +316,8 @@ pub struct TerminalConfig {
     pub editor: Option<String>,
     /// Protocolo de teclado kitty para los programas que lo piden (⇧⏎, Esc y Ctrl+letra sin ambigüedad).
     pub kitty_keyboard: bool,
+    /// Miniatura de las imágenes pegadas junto a su marcador (`[Image #1]`). Ver pasted_images.rs.
+    pub image_previews: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -438,6 +440,7 @@ impl Default for TerminalConfig {
             restore_sessions: true,
             editor: None,
             kitty_keyboard: true,
+            image_previews: true,
         }
     }
 }
@@ -725,6 +728,7 @@ idle_after_ms = 1500            # sin salida durante esto => la sesión pasa a "
 close_on_exit = true
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
 kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
+image_previews = true           # miniatura de las imágenes pegadas junto a su [Image #1]; pasar el ratón la agranda
 # editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
 
 # Grabar un panel (⌘⇧O): asciicast v2, se reproduce con `asciinema play archivo.cast`.

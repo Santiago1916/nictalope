@@ -32,6 +32,7 @@ mod metrics;
 mod orchestrate;
 mod palette;
 mod pane;
+mod pasted_images;
 mod pet;
 mod platform;
 mod plugins;

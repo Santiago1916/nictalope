@@ -42,6 +42,7 @@ mod distribution_view;
 mod flight_view;
 mod git_info_view;
 mod ide_view;
+mod image_preview_view;
 mod metrics_view;
 mod orchestrate_view;
 mod plugins_view;
@@ -221,6 +222,8 @@ pub struct App {
     update: Option<Release>,
     /// Seguridad de pegado y secretos: lo retenido hasta confirmar y lo que se tapa en pantalla.
     guard: secrets_view::Guard,
+    /// Imágenes pegadas en los paneles y sus miniaturas (ver image_preview_view.rs).
+    images: image_preview_view::Images,
     palette: Palette,
     /// Idioma elegido en la app (se guarda en state.json).
     lang_override: Option<String>,
@@ -401,6 +404,7 @@ impl App {
             update_rx: None,
             update: None,
             guard: Default::default(),
+            images: Default::default(),
             palette: Palette::default(),
             lang_override: saved.as_ref().and_then(|s| s.language.clone()),
             mcp: Vec::new(),
@@ -1311,6 +1315,7 @@ impl App {
             b.tokens.revoke(id);
         }
         self.procs.remove(&id);
+        self.images_forget(id);
         self.orch_forget(id);
         self.attempts_forget(id);
         if let Some(ti) = self.tabs.iter().position(|t| leaves(&t.root).contains(&id)) {
@@ -1566,6 +1571,9 @@ impl App {
     fn handle_bridge(&mut self, ev: crate::bridge::BridgeEvent, window_focused: bool) {
         self.plugins.on_event(&ev.event, &ev.payload);
         let pay = &ev.payload;
+        if ev.event == "SessionStart" {
+            self.images_session(ev.pane, pay["session_id"].as_str(), pay["source"].as_str());
+        }
         let name = if self.panes.contains_key(&ev.pane) { self.display_name(ev.pane) } else { String::new() };
         let Some(p) = self.panes.get_mut(&ev.pane) else {
             if let Some(r) = ev.reply {
@@ -2886,6 +2894,7 @@ impl App {
         {
             p.paste(&finder::quote_dropped(&dropped));
             focus_to = Some(id);
+            self.images_dropped(id, &dropped);
         }
         let link_mod = ui.input(|i| if IS_MAC { i.modifiers.mac_cmd } else { i.modifiers.ctrl });
         let mut open_link: Option<(PaneId, Found)> = None;
@@ -3111,6 +3120,8 @@ impl App {
                 painter.rect_filled(*rect, 0.0, Color32::from_black_alpha((50.0 * dim) as u8));
             }
         }
+
+        self.paint_pasted_images(ui, &a11y_panes);
 
         // Divisores arrastrables.
         let mut drag = None;
@@ -3402,6 +3413,9 @@ impl App {
                     let paths: Vec<PathBuf> = a["drop:".len()..].split('|').map(PathBuf::from).collect();
                     if let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id)) {
                         p.paste(&finder::quote_dropped(&paths));
+                    }
+                    if let Some(id) = self.focused_id() {
+                        self.images_dropped(id, &paths);
                     }
                 }
                 // "review" o "review:archivo:línea:texto|…": abre la revisión del panel enfocado con esos
@@ -3849,6 +3863,8 @@ impl App {
             };
             let mut paste_later = None;
             let mut copy_later = None;
+            let mut image_later = None;
+            let agent_here = self.procs.get(&id).and_then(|x| x.agent).is_some();
             if let Some(p) = self.panes.get_mut(&id) {
                 let mode = p.mode();
                 let mut suppress_text = false;
@@ -3878,6 +3894,10 @@ impl App {
                             suppress_text = false;
                             if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
                                 p.write(bytes);
+                                // ⌃V: el agente lee la imagen del portapapeles; nictalope guarda su copia.
+                                if key == Key::V && modifiers.ctrl && !modifiers.shift && !modifiers.alt {
+                                    image_later = Some(image_preview_view::ImageSource::Clipboard);
+                                }
                                 // Con el protocolo kitty en «todas las teclas», la letra ya fue como escape.
                                 let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
                                 suppress_text = (modifiers.alt && opt_alt) || modifiers.ctrl || all_keys;
@@ -3889,6 +3909,13 @@ impl App {
                             }
                         }
                         egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
+                        // Solo una imagen en el portapapeles (⌘V; Ctrl+V fuera de macOS): al agente se le manda ⌃V.
+                        egui::Event::PasteImage(img) => {
+                            if agent_here || p.hook.is_some() {
+                                p.write(ctrl_letter(mode, b'v'));
+                            }
+                            image_later = Some(image_preview_view::ImageSource::Pasted(img));
+                        }
                         egui::Event::Paste(t) => {
                             let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
                             match held(&t, shell) {
@@ -3923,6 +3950,9 @@ impl App {
             }
             if let Some((t, lines)) = paste_later {
                 self.paste_guarded(id, t, lines);
+            }
+            if let Some(src) = image_later {
+                self.image_pasted(id, src);
             }
             if let Some(s) = copy_later {
                 let _ = self.copy_guarded(s);
