@@ -6,11 +6,42 @@
 
 Terminal para macOS, Linux y Windows hecha en Rust, pensada para trabajar con agentes de IA (Claude Code, Codex, Antigravity `agy`, Gemini, opencode, aider…). Liviana, sin telemetría y configurable de punta a punta.
 
-![nictalope con su tema por defecto](docs/img/nictalope-theme.png)
+![nictalope: Claude Code a la izquierda, los tests a la derecha, y el sidebar con las sesiones, la tarea de cauce, el perfil y las mascotas](docs/img/hero.png)
 
-![Bienvenida: elige tema y mascota](docs/img/welcome.png)
+<p align="center"><i>Claude Code trabajando en vista dividida junto a los tests. El sidebar muestra cada sesión con su estado exacto, la tarea que tiene tomada en cauce y el perfil de cuenta, y la barra de abajo las cuotas reales de 5 h y 7 días.</i></p>
 
 **English:** a lightweight, telemetry-free terminal for macOS, Linux and Windows, written in Rust (egui + alacritty_terminal), built around AI coding agents: a sidebar of agent sessions with live status, per-session token usage, and conversations that come back when you reopen the app. Issues and PRs in English or Spanish are welcome.
+
+## Así se ve
+
+### Te necesitan: aprueba desde el sidebar
+Cuando un agente pide permiso, aparece en el sidebar con **Permitir**, **En la sesión** y **Denegar**. No hace falta buscar en qué pestaña está.
+
+<p align="center"><img src="docs/img/approvals-card.png" width="380" alt="Tarjeta Te necesitan con un pedido de Write"></p>
+
+![Claude pide permiso para crear un archivo y nictalope lo muestra en la bandeja](docs/img/approvals.png)
+
+### Busca lo que sea con Ctrl+Espacio
+Acciones, sesiones, archivos, temas, mascotas, idiomas, secretos y servidores MCP. Con `/` buscas archivos, y si eliges uno con Claude en el panel, se inserta como `@ruta`.
+
+| Archivos | Temas |
+|---|---|
+| ![Barra de búsqueda con archivos de src](docs/img/palette.png) | ![Barra de búsqueda filtrando temas](docs/img/palette-themes.png) |
+
+### Temas con vista previa en vivo
+Ocho temas incluidos, con el negro minimalista por defecto. Pasas el mouse por uno y lo ves al instante. Aquí, tokyo-night, catppuccin-mocha, dracula y github-light:
+
+![Cuatro temas lado a lado](docs/img/themes.png)
+
+### Mascotas que reaccionan a tus agentes
+Duermen si no pasa nada, caminan mientras un agente trabaja, preguntan cuando uno te espera y celebran cuando termina. También puedes dibujar la tuya.
+
+<p align="center"><img src="docs/img/pets.png" width="520" alt="Búho, gato, zorro, fantasma y robot en pixel art"></p>
+
+### Bienvenida en tu idioma
+Español, inglés o portugués, con tema y mascota a elección desde el primer minuto.
+
+![Pantalla de bienvenida](docs/img/welcome.png)
 
 ## Qué hace hoy (v0.1)
 
