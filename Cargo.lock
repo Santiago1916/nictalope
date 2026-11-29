@@ -1926,6 +1926,8 @@ dependencies = [
  "keyring",
  "libc",
  "notify",
+ "png",
+ "polling",
  "serde",
  "serde_json",
  "sha2",

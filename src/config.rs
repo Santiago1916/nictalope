@@ -24,6 +24,8 @@ pub struct Config {
     pub window: WindowConfig,
     pub sidebar: SidebarConfig,
     pub terminal: TerminalConfig,
+    /// Grabación de paneles en asciicast (carpeta y si se graba lo tecleado).
+    pub recording: crate::record::RecordingConfig,
     /// acción -> combinación(es), separadas por coma. Ej: `split_right = "cmd+d"`.
     pub keys: HashMap<String, String>,
     /// Comandos que aparecen en "Nueva sesión" del sidebar.
@@ -297,6 +299,7 @@ impl Default for Config {
             window: WindowConfig::default(),
             sidebar: SidebarConfig::default(),
             terminal: TerminalConfig::default(),
+            recording: crate::record::RecordingConfig::default(),
             keys: HashMap::new(),
             profiles: Vec::new(),
             launchers: vec![
@@ -410,6 +413,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("reader", "cmd+shift+m"),
     // Mandarle a Claude la selección del terminal o la línea abierta en la revisión.
     ("send_to_claude", "cmd+alt+k"),
+    // Grabar el panel en asciicast (.cast) y detener la grabación.
+    ("record", "cmd+shift+o"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -607,6 +612,12 @@ restore_sessions = true         # al reabrir, recrea pestañas y retoma las conv
 kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
 # editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
 
+# Grabar un panel (⌘⇧O): asciicast v2, se reproduce con `asciinema play archivo.cast`.
+[recording]
+# dir = "~/Movies/nictalope"    # vacío = ~/Movies/nictalope (macOS), ~/Videos/nictalope (Linux/Windows)
+input = false                   # true = graba también lo que tecleas (cuidado: contraseñas y tokens)
+# share_dir = "~/Pictures/nictalope"   # tarjetas PNG de «Compartir esta sesión»
+
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
 # background = "#0a0a0a"
@@ -646,6 +657,8 @@ kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en lo
 # broadcast = "cmd+alt+enter"    # sin atajo de fábrica: enviar lo mismo a los paneles elegidos (⌘ + clic en el sidebar)
 # project_layout = "cmd+alt+l"   # sin atajo de fábrica: abrir el layout del proyecto (.nictalope.toml)
 # send_to_claude = "cmd+alt+k"   # mandarle a Claude la selección o la línea de la revisión
+# record = "cmd+shift+o"         # grabar el panel en asciicast / detener la grabación
+# share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
@@ -706,5 +719,6 @@ mod tests {
         assert_eq!(cfg.font.size, d.font.size);
         assert_eq!(cfg.terminal.option_as_alt, d.terminal.option_as_alt);
         assert_eq!(cfg.launchers.len(), d.launchers.len());
+        assert_eq!(cfg.recording.input, d.recording.input);
     }
 }

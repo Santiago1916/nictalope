@@ -55,6 +55,23 @@ impl Species {
     fn height(&self) -> usize {
         self.frame.len()
     }
+
+    /// Tamaño en puntos con `scale` puntos por pixel.
+    pub fn size(&self, scale: f32) -> egui::Vec2 {
+        vec2(self.width() as f32 * scale, self.height() as f32 * scale)
+    }
+
+    /// Pinta la mascota quieta, con los ojos abiertos (para la tarjeta de compartir).
+    pub fn paint_still(&self, painter: &Painter, origin: egui::Pos2, scale: f32) {
+        for (row, line) in self.frame.iter().enumerate() {
+            for (col, ch) in line.iter().enumerate() {
+                if let Some(color) = self.colors.get(ch) {
+                    let p = origin + vec2(col as f32 * scale, row as f32 * scale);
+                    painter.rect_filled(Rect::from_min_size(p, vec2(scale, scale)), 0.0, *color);
+                }
+            }
+        }
+    }
 }
 
 pub const BUILTIN: &[&str] = &["buho", "gato", "zorro", "fantasma", "robot"];

@@ -224,6 +224,10 @@ pub struct Pane {
     pub mouse_held: Option<u8>,
     /// Última celda reportada (el movimiento se avisa solo al cambiar de celda).
     pub mouse_last: Option<(usize, usize)>,
+    /// Shell con el que se abrió (va en el encabezado de las grabaciones).
+    pub shell: String,
+    /// Grabación asciicast del panel (ver record.rs).
+    pub rec: crate::record::Tap,
 }
 
 impl Pane {
@@ -273,6 +277,7 @@ impl Pane {
             None => (None, None),
         };
         let args = shell_args(&shell, command.as_deref());
+        let shell_name = shell.clone();
         // En Windows Options tiene además `escape_args`.
         #[allow(clippy::needless_update)]
         let opts = tty::Options {
@@ -293,6 +298,9 @@ impl Pane {
         let pgrp_fd = pty.file().try_clone().ok();
         #[cfg(not(unix))]
         let pgrp_fd: Option<std::fs::File> = None;
+        // El PTY va envuelto: así la salida se puede grabar sin tocar el parser de alacritty.
+        let rec = crate::record::Tap::default();
+        let pty = crate::record::RecPty::new(pty, rec.clone());
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
@@ -320,6 +328,8 @@ impl Pane {
             selecting: false,
             mouse_held: None,
             mouse_last: None,
+            shell: shell_name,
+            rec,
         })
     }
 
@@ -713,6 +723,8 @@ fn strip_session_flag(cmd: &str) -> String {
 
 impl Drop for Pane {
     fn drop(&mut self) {
+        // Cerrar el panel cierra su grabación (y la deja válida) antes de soltar el PTY.
+        let _ = self.rec.stop();
         let _ = self.notifier.0.send(Msg::Shutdown);
     }
 }

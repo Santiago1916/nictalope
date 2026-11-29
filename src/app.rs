@@ -37,6 +37,7 @@ mod plugins_view;
 mod project_view;
 mod reader_view;
 mod review_view;
+mod share_view;
 
 pub struct Tab {
     pub root: Node,
@@ -200,6 +201,8 @@ pub struct App {
     plugins: crate::plugins::Runtime,
     /// nictalope como IDE de Claude Code: servidores por panel y diffs esperando decisión.
     ide: crate::ide::Hub,
+    /// Tarjeta para compartir en pantalla, esperando su captura.
+    share: Option<crate::share::Job>,
 }
 
 struct Approval {
@@ -350,6 +353,7 @@ impl App {
                 let ctx = ctx.clone();
                 Arc::new(move || ctx.request_repaint())
             }),
+            share: None,
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -766,13 +770,16 @@ impl App {
             return;
         }
         let mut items = Vec::new();
-        let actions: [(Action, &'static str); 18] = [
+        let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
+        let actions: [(Action, &'static str); 20] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
             (Action::Compose, "act.compose"),
             (Action::Reader, "act.reader"),
             (Action::SendToClaude, "act.send_to_claude"),
+            (Action::Record, rec_key),
+            (Action::Share, "act.share"),
             (Action::NewTab, "act.new_tab"),
             (Action::NewClaude, "act.new_claude"),
             (Action::SplitRight, "act.split_right"),
@@ -2054,6 +2061,16 @@ impl App {
                 let cwd = self.focused_cwd();
                 self.open_project_layout(cwd);
             }
+            Action::Record => {
+                if let Some(id) = self.focused_id() {
+                    self.toggle_recording(id);
+                }
+            }
+            Action::Share => {
+                if let Some(id) = self.focused_id() {
+                    self.share_session(id);
+                }
+            }
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -2305,6 +2322,7 @@ impl App {
         let mut reader_pane = None;
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
         let mut orch_act = None;
+        let mut extra = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
@@ -2419,6 +2437,7 @@ impl App {
                             if let Some(a) = self.orch_menu(ui, eid) {
                                 orch_act = Some(a);
                             }
+                            self.pane_menu_extras(ui, eid, &mut extra);
                         });
                         let hover = ui.ctx().animate_bool(Id::unique(("entry-hover", e.id)), resp.hovered() || selected);
                         let painter = ui.painter();
@@ -2451,6 +2470,9 @@ impl App {
                         }
                         if e.status == Status::Done {
                             painter.circle_filled(rect.right_top() + vec2(-10.0, 26.0), 3.0, self.ui.done);
+                        }
+                        if self.is_recording(e.id) {
+                            self.paint_rec_dot(painter, rect.left_top() + vec2(12.0, 28.0), 3.0);
                         }
                         if let Some((pname, pcolor)) = &e.profile {
                             let x = if e.status == Status::Done { -20.0 } else { -8.0 };
@@ -2519,6 +2541,9 @@ impl App {
         }
         if let Some(a) = orch_act {
             self.apply_orch(a);
+        }
+        if let Some(e) = extra {
+            self.apply_pane_extra(e);
         }
 
         let mut pick = None;
@@ -2630,6 +2655,11 @@ impl App {
                         ui.horizontal(|ui| {
                             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                             ui.painter().circle_filled(dot.center(), 3.0, self.status_color(status));
+                            if leaves(&tab.root).iter().any(|id| self.is_recording(*id)) {
+                                let (rec, r) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                self.paint_rec_dot(ui.painter(), rec.center(), 3.5);
+                                r.on_hover_text(t("rec.active"));
+                            }
                             ui.label(RichText::new(name).size(12.0).color(if active { self.ui.text } else { self.ui.muted }));
                             if ui
                                 .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
@@ -3315,6 +3345,9 @@ impl App {
                         self.confirm = Some(Confirm::Cauce { root, op, task, runner });
                     }
                 }
+                // "record": empieza a grabar el panel enfocado; "share": la tarjeta de su sesión.
+                Some("record") => self.run_action(Action::Record),
+                Some("share") => self.run_action(Action::Share),
                 Some(a) if a.starts_with("search:") => {
                     self.term_search.query = a["search:".len()..].to_string();
                     self.run_action(Action::Search);
@@ -3758,6 +3791,7 @@ impl eframe::App for App {
         self.plugins_frame(ui);
         self.broadcast_ui(ui);
         self.layout_trust_ui(ui);
+        self.share_ui(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.paint_toast(ui);
@@ -3765,6 +3799,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_recordings();
         self.save_state(true);
         self.ide.shutdown();
     }
