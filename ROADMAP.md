@@ -40,6 +40,7 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
   - permisos de agy en la bandeja (OSC 7501);
   - grupos de intentos que sobreviven al reinicio.
 - **Épica 005** (hecha):
+  - panel de ajustes con 8 diseños y vista previa, transparencia en % en vivo y opciones de privacidad;
   - quick terminal con hotkey global;
   - transparencia y blur;
   - accesibilidad con AccessKit (texto de la grilla para lectores de pantalla);
@@ -51,7 +52,6 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 
 ## En curso
 
-- **Panel de ajustes con diseños.**
 - **Modo despierto y activadores programados.**
 
 ## Después

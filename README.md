@@ -220,12 +220,17 @@ El de Playwright trae los tests con UI, `codegen`, el último reporte y el MCP d
 ### Terminal rápida con un atajo global
 Un atajo de todo el sistema (⌃\` por defecto; funciona aunque nictalope no tenga el foco) baja una terminal desde el borde superior de la pantalla, encima de todo, con su propio panel que sigue vivo mientras la app corre. El mismo atajo la esconde y el foco vuelve a la app que estabas usando; Esc también, si el shell está en su prompt.
 
-Viene apagada porque el atajo le gana a las demás apps: actívala con `enabled = true` en `[quick_terminal]`, donde también van el atajo y el alto. Sin activarla, se abre desde la barra de búsqueda («Terminal rápida»). En macOS no pide permisos de accesibilidad; en Linux funciona con X11 (Wayland no permite atajos globales).
+Viene apagada porque el atajo le gana a las demás apps (⌃\` es también el de la terminal de VS Code): actívala en **Ajustes › Privacidad**, donde puedes grabar otro atajo (por ejemplo ⌥Espacio), o con `enabled = true` en `[quick_terminal]`, donde también va el alto. Sin activarla, se abre desde la barra de búsqueda («Terminal rápida»). En macOS no pide permisos de accesibilidad; en Linux funciona con X11 (Wayland no permite atajos globales).
 
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
+### Ajustes con vista previa
+El botón **⚙ Ajustes** del pie del sidebar (o ⌘⌥,) abre un panel con cinco secciones. En **Diseño** eliges entre 8 diseños (Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico, Pastel): cada tarjeta es una mini terminal con sus colores, su letra y su mascota, y al pasar el ratón la ventana entera se pone así. **Colores** y **Mascota** son el tema y las mascotas de siempre. En **Ventana** está la transparencia en % (de 0 a 70), el desenfoque de macOS, la letra y las esquinas. **Privacidad** reúne la terminal rápida (con su atajo), lo que la API les permite a los agentes y la guardia de secretos, cada opción con una línea que explica qué hace. «Guardar» escribe solo lo que cambió en `config.toml`, sin borrar tus comentarios; Esc deja todo como estaba.
+
+![Panel de ajustes con la galería de diseños](docs/img/settings.png)
+
 ### Fondo translúcido
-Con `opacity` en `[window]` (de 0.3 a 1.0) el fondo del terminal deja ver lo que hay detrás; el texto sigue opaco y el sidebar queda un poco más opaco para que se lea. En macOS, `blur = true` desenfoca el fondo. La primera vez que la bajas de 1.0 pide reiniciar la app.
+Con la transparencia de **Ajustes › Ventana** (o `opacity` en `[window]`, de 0.3 a 1.0) el fondo del terminal deja ver lo que hay detrás; el texto sigue opaco y el sidebar queda un poco más opaco para que se lea. En macOS, `blur = true` desenfoca el fondo y el cambio se ve en vivo; en Linux y Windows, la primera vez que la bajas de 1.0 pide reiniciar la app.
 
 ![Ventana translúcida que deja ver lo que hay detrás](docs/img/translucent.png)
 
@@ -256,7 +261,8 @@ nictalope se puede usar con VoiceOver, Narrador u Orca. Cada panel se publica co
 - **Tokens por sesión** (Claude Code): contexto actual, total de la conversación y modelo, leídos de forma incremental y sin duplicados desde `~/.claude/projects`.
 - **Las conversaciones no se pierden**: al lanzar `claude`, nictalope le asigna un `--session-id`. Al cerrar guarda pestañas, splits y carpetas, y al reabrir retoma cada conversación con `claude --resume <id>`.
 - **Notificación de macOS** cuando un agente termina y la ventana no está al frente.
-- **Temas incluidos** con selector en vivo (sidebar o ⌘⌥T): nictalope (negro minimalista con acento verde, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
+- **Ajustes con vista previa** (⚙ en el sidebar o ⌘⌥,): 8 diseños listos (tema + letra + esquinas + transparencia + mascota) que se ven en la ventana al pasar el ratón, % de transparencia y los interruptores de privacidad, guardados en tu `config.toml` sin tocar tus comentarios.
+- **Temas incluidos** con selector en vivo (Ajustes o ⌘⌥T): nictalope (negro minimalista con acento verde, por defecto), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord y github-light.
 - **Varias sesiones y varias cuentas**: abre tantas sesiones de Claude (o Codex, agy…) como quieras, cada una en su pestaña o split. Con **perfiles**, cada panel usa su propia cuenta de Claude (`CLAUDE_CONFIG_DIR`), su cuenta de GitHub (token de `gh` solo en ese panel) y su identidad de git, elegidos al abrir la sesión o según la carpeta. La cuenta global del sistema no se toca.
 - **Mascotas en pixel art** que reaccionan a tus agentes: duermen si no pasa nada, caminan mientras uno trabaja, preguntan cuando uno te espera y celebran cuando termina. Al hacer clic te cuentan cómo van tus sesiones. Trae búho, gato, zorro, fantasma y robot, y puedes dibujar las tuyas en `[[pet.custom]]`.
 - **Amigable desde el primer minuto**: bienvenida para elegir tema y mascota, tarjetas de «prueba esto» con un botón para aplicarlo, y vista previa en vivo de los temas al pasar el mouse.
@@ -385,6 +391,7 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 |---|---|
 | Nueva pestaña | ⌘T |
 | Nueva pestaña con Claude Code | ⌘⇧T |
+| Ajustes (diseños, colores, mascota, ventana, privacidad) | ⌘⌥, |
 | Dividir a la derecha / abajo | ⌘D / ⌘⇧D |
 | Ver otra pestaña al lado | arrastrar la pestaña al terminal, o clic derecho › Ver junto a la pestaña actual |
 | Cerrar panel | ⌘W |
