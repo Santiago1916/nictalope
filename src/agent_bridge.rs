@@ -736,7 +736,9 @@ mod tests {
             "tool_use_id": "c1", "tool_input": {"command": patch}, "tool_response": "ok"});
         let files: Vec<Value> =
             Codex.translate("PostToolUse", post).into_iter().map(|o| o.payload["tool_input"]["file_path"].clone()).collect();
-        assert_eq!(files, vec![json!("/w/src/main.rs"), json!("/w/docs/x.md")]);
+        // La ruta se une con el separador de la plataforma (en Windows queda `/w\src/main.rs`).
+        let w = |rel: &str| json!(std::path::Path::new("/w").join(rel).to_string_lossy());
+        assert_eq!(files, vec![w("src/main.rs"), w("docs/x.md")]);
 
         let bash = json!({"cwd": "/w", "tool_name": "Bash", "tool_input": {"command": "ls"}});
         assert!(Codex.translate("PostToolUse", bash).is_empty());
@@ -861,7 +863,8 @@ mod tests {
         let read = json!({"tool": "read", "input": {"filePath": "/w/x"}, "cwd": "/w"});
         assert!(OpenCode.translate("tool.after", read).is_empty());
         let patch = json!({"tool": "apply_patch", "cwd": "/w", "input": {"patchText": "*** Begin Patch\n*** Update File: a.rs\n*** End Patch"}});
-        assert_eq!(OpenCode.translate("tool.after", patch)[0].payload["tool_input"]["file_path"], "/w/a.rs");
+        let joined = std::path::Path::new("/w").join("a.rs").to_string_lossy().into_owned();
+        assert_eq!(OpenCode.translate("tool.after", patch)[0].payload["tool_input"]["file_path"], joined.as_str());
 
         // `permission.hook("evaluate")`: action + resources.
         let perm = json!({"sessionID": "ses_1", "action": "bash", "resources": ["git push"], "cwd": "/w"});
