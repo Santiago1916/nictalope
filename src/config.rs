@@ -260,6 +260,8 @@ pub struct WindowConfig {
 pub struct SidebarConfig {
     pub visible: bool,
     pub width: f32,
+    /// Porcentaje de la ventana de contexto desde el que la tarjeta avisa y ofrece `/compact` (0 = nunca).
+    pub context_warn: u8,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -374,7 +376,7 @@ impl Default for WindowConfig {
 
 impl Default for SidebarConfig {
     fn default() -> Self {
-        Self { visible: true, width: 250.0 }
+        Self { visible: true, width: 250.0, context_warn: crate::context::DEFAULT_THRESHOLD }
     }
 }
 
@@ -623,6 +625,7 @@ height = 800.0
 [sidebar]
 visible = true
 width = 250.0
+context_warn = 80               # % de la ventana de contexto desde el que la tarjeta avisa y ofrece /compact (0 = nunca)
 
 [terminal]
 # shell = "/bin/zsh"            # vacío = $SHELL
@@ -752,5 +755,6 @@ mod tests {
         assert_eq!(cfg.terminal.option_as_alt, d.terminal.option_as_alt);
         assert_eq!(cfg.launchers.len(), d.launchers.len());
         assert_eq!(cfg.recording.input, d.recording.input);
+        assert_eq!(cfg.sidebar.context_warn, d.sidebar.context_warn);
     }
 }

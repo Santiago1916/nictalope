@@ -41,6 +41,7 @@ mod project_view;
 mod reader_view;
 mod review_view;
 mod share_view;
+mod sidebar_context_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -2238,6 +2239,8 @@ impl App {
             agent: bool,
             age: Duration,
             profile: Option<(String, Color32)>,
+            /// Carpeta del grupo (la del repo con cauce), para «Nueva sesión de Claude aquí».
+            dir: Option<PathBuf>,
         }
         let mut entries = Vec::new();
         for tab in &self.tabs {
@@ -2255,6 +2258,7 @@ impl App {
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_else(|| "~".into())
                     });
+                let dir = proc.and_then(|x| x.cauce.as_ref().map(|c| c.repo.clone()).or_else(|| x.cwd.clone()));
                 let agent = proc.and_then(|x| x.agent);
                 let sub = match (p.status, agent) {
                     (Status::Working, _) => t("status.working").to_string(),
@@ -2305,6 +2309,7 @@ impl App {
                     (name.clone(), color)
                 });
                 entries.push(Entry {
+                    dir,
                     profile,
                     id,
                     group,
@@ -2364,6 +2369,8 @@ impl App {
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
         let mut orch_act = None;
         let mut extra = None;
+        let mut compact = None;
+        let mut new_here = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
@@ -2371,7 +2378,8 @@ impl App {
                 for (group, items) in &groups {
                     let cauce = items.iter().find_map(|e| self.procs.get(&e.id).and_then(|p| p.cauce.clone()));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(group).size(11.0).color(self.ui.muted));
+                        let label =
+                            ui.add(egui::Label::new(RichText::new(group).size(11.0).color(self.ui.muted)).sense(Sense::click()));
                         if let Some(c) = &cauce {
                             let mut parts = Vec::new();
                             if c.human_pending > 0 {
@@ -2446,11 +2454,15 @@ impl App {
                             };
                             r.on_hover_text(detail);
                         }
+                        if let Some(d) = self.group_new_here(ui, &label, items.first().and_then(|e| e.dir.as_deref())) {
+                            new_here = Some(d);
+                        }
                     });
                     ui.add_space(2.0);
                     for e in items {
                         let selected = Some(e.id) == focused;
-                        let h = 38.0;
+                        let ctx_warn = self.context_warn(e.id);
+                        let h = 38.0 + if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
                         resp.dnd_set_drag_payload(DragItem::Pane(e.id));
                         let eid = e.id;
@@ -2479,6 +2491,9 @@ impl App {
                                 orch_act = Some(a);
                             }
                             self.pane_menu_extras(ui, eid, &mut extra);
+                            if self.context_menu_compact(ui, eid) {
+                                compact = Some(eid);
+                            }
                         });
                         let hover = ui.ctx().animate_bool(Id::unique(("entry-hover", e.id)), resp.hovered() || selected);
                         let painter = ui.painter();
@@ -2553,6 +2568,11 @@ impl App {
                         if self.is_picked(e.id) {
                             self.paint_picked(painter, rect);
                         }
+                        if let Some(pct) = ctx_warn
+                            && self.paint_context_row(ui, rect, e.id, pct)
+                        {
+                            compact = Some(e.id);
+                        }
                         // ⌘ + clic (Ctrl + clic fuera de macOS) elige el panel para la difusión.
                         if resp.clicked() {
                             if ui.input(|i| i.modifiers.command) {
@@ -2585,6 +2605,12 @@ impl App {
         }
         if let Some(e) = extra {
             self.apply_pane_extra(e);
+        }
+        if let Some(id) = compact {
+            self.send_compact(id);
+        }
+        if let Some(dir) = new_here {
+            self.new_claude_here(dir);
         }
 
         let mut pick = None;
@@ -3230,6 +3256,7 @@ impl App {
         let t = started.elapsed();
         self.dev_orchestrate(t);
         self.dev_attempts(t);
+        self.dev_sidebar(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
