@@ -101,6 +101,12 @@ Se apaga por agente en `[integrations.agents]`.
 
 ![Layout del proyecto con Claude, el dev server y los tests](docs/img/layout-proyecto.png)
 
+### Grabar y compartir
+- **Grabar:** ⌘⇧O graba el panel en [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/). Guarda la salida con sus tiempos en `~/Movies/nictalope`, y se reproduce con `asciinema play archivo.cast`. Lo que tecleas no se graba, salvo que pongas `[recording] input = true`. Mientras graba, un punto rojo marca la pestaña y la tarjeta.
+- **Compartir:** «Compartir esta sesión» (⌘P o clic derecho en la tarjeta) genera una imagen con el agente, el modelo, la duración, los tokens, el costo, los archivos tocados y tu mascota. La guarda en `~/Pictures/nictalope` y la copia al portapapeles.
+
+![Tarjeta para compartir una sesión](docs/img/share-card.png)
+
 ### Plugins: suma lo que quieras sin que pese
 Lo opcional no vive en el binario. Un plugin es una carpeta con un `plugin.toml` en `~/.config/nictalope/plugins/` que puede sumar:
 - acciones a ⌘P;
@@ -164,6 +170,7 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Claude Code usa nictalope como su IDE:** cada edición llega como un diff nativo para aceptar o rechazar, y ⌘⌥K le pasa a Claude la selección del terminal o una línea de la revisión.
 - **Estado exacto también para Codex, agy y opencode:** trabajando o listo, archivos tocados, último mensaje y aprobaciones desde el sidebar (Codex y opencode).
 - **Orquestar agentes:** difusión a los paneles elegidos, cola de prompts para cuando el agente termine, relevo de la última respuesta a otro agente y layouts por proyecto con `.nictalope.toml`.
+- **Grabar y compartir:** graba un panel en asciicast (⌘⇧O) y saca una tarjeta PNG de la sesión del agente.
 - **Plugins declarativos**: acciones en ⌘P, MCP para los agentes, prompts, comandos ante eventos y segmentos en la barra de estado; nada corre hasta que lo apruebas. Viene uno de Playwright.
 - **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
   - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.
