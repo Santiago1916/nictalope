@@ -122,6 +122,10 @@ impl App {
     }
 
     /// En cada cuadro: el clic del ☕, si hay agentes trabajando y los pedidos de los activadores `pane`.
+    pub(super) fn unattended_has_pending(&self) -> bool {
+        !self.unattended.pending.is_empty()
+    }
+
     pub(super) fn unattended_tick(&mut self) {
         if self.unattended.click.take() {
             self.awake_cycle();
@@ -137,7 +141,8 @@ impl App {
         }
         self.schedule_pending();
         if self.unattended.open {
-            self.ctx.request_repaint_after(Duration::from_secs(1));
+            let secs = if self.unattended.pending.is_empty() { 15 } else { 1 };
+            self.ctx.request_repaint_after(Duration::from_secs(secs));
         }
     }
 

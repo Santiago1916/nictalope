@@ -162,11 +162,12 @@ impl App {
         if f.refresh(flight::current_run(live), mask) {
             self.ctx.request_repaint();
         }
-        // La sesión sigue: la barra crece hasta «ahora».
-        self.ctx.request_repaint_after(Duration::from_millis(1000));
+        // Mientras el agente trabaja, la barra crece segundo a segundo; en reposo basta cada 5 s.
+        let busy = self.panes.get(&f.pane).is_some_and(|p| p.status == Status::Working);
+        self.ctx.request_repaint_after(Duration::from_millis(if busy { 1000 } else { 5000 }));
         let now = flight::now_ms();
-        let tl = flight::build(&f.parsed, &f.past, live, now, mask);
-        let sum = flight::summary(&tl);
+        let view = f.cached_view(live, now, mask);
+        let (tl, sum) = (&view.0, &view.1);
         let name = self.display_name(f.pane);
         let muted = self.ui.muted;
         let mut open_turn = None;
@@ -210,9 +211,9 @@ impl App {
             ui,
             |ui| {
                 egui::ScrollArea::vertical().id_salt("flight-body").auto_shrink([false, false]).show(ui, |ui| {
-                    self.flight_cards(ui, &sum);
+                    self.flight_cards(ui, sum);
                     ui.add_space(ui_kit::SPACE_L);
-                    open_turn = self.flight_canvas(ui, &mut f, &tl);
+                    open_turn = self.flight_canvas(ui, &mut f, tl, sum);
                     // NICTALOPE_DEMO_FLIGHT_OPEN=<n>: abre el prompt n en el lector, como el clic (una vez).
                     static DEMO_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if let Some(pr) = std::env::var("NICTALOPE_DEMO_FLIGHT_OPEN")
@@ -297,7 +298,7 @@ impl App {
     }
 
     /// La línea de tiempo. Devuelve el prompt en el que se hizo clic (texto y ocurrencia).
-    fn flight_canvas(&self, ui: &mut egui::Ui, f: &mut Flight, tl: &Timeline) -> Option<(String, usize)> {
+    fn flight_canvas(&self, ui: &mut egui::Ui, f: &mut Flight, tl: &Timeline, sum: &flight::Summary) -> Option<(String, usize)> {
         let c = &self.ui;
         // Un poco de aire a los lados, para que las marcas de los bordes no queden cortadas.
         let pad = ((tl.end - tl.start) as f64 * 0.015).max(500.0);
@@ -309,7 +310,7 @@ impl App {
         }
 
         // Carriles de herramientas: las más usadas con nombre propio, el resto junto.
-        let mut names: Vec<(String, usize)> = flight::summary(tl).tools;
+        let mut names: Vec<(String, usize)> = sum.tools.clone();
         let others = names.len() > TOOL_ROWS;
         names.truncate(if others { TOOL_ROWS - 1 } else { TOOL_ROWS });
         let row_of = |tool: &Tool| names.iter().position(|(n, _)| *n == tool.name).unwrap_or(names.len());

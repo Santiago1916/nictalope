@@ -12,10 +12,12 @@
 //! tramos se usa lo reconstruido del transcript.
 
 use std::collections::HashMap;
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::layout::PaneId;
@@ -249,8 +251,13 @@ pub fn tool_text(input: &Value, cwd: Option<&str>) -> String {
 }
 
 fn summarize_text(text: &str, mask: bool) -> String {
-    // Tapar antes de cortar: el pedazo de un secreto cortado ya no se reconoce.
-    if mask { one_line(&crate::secrets_guard::redact(text), 90) } else { one_line(text, 90) }
+    // Acotar antes de tapar: `one_line` solo conserva 90 caracteres, no hace falta escanear cientos de KB.
+    let bounded: std::borrow::Cow<'_, str> = if text.len() > 1024 {
+        std::borrow::Cow::Owned(text.chars().take(1024).collect())
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    if mask { one_line(&crate::secrets_guard::redact(&bounded), 90) } else { one_line(&bounded, 90) }
 }
 
 /// La entrada de una herramienta en pocas palabras (rutas relativas a la carpeta del agente), con
@@ -279,18 +286,95 @@ fn asked_you(v: &Value) -> bool {
         || v["toolDenialKind"] == "user-rejected"
 }
 
-/// Reconstruye la sesión desde las líneas JSONL del transcript. `now` decide si un turno sin cierre
-/// sigue en marcha o quedó abandonado; `mask` tapa los secretos en las entradas y errores mostrados.
-pub fn parse_transcript(jsonl: &str, now: Ms, mask: bool) -> Transcript {
-    let mut t = Transcript::default();
-    let mut pending: HashMap<String, usize> = HashMap::new();
-    // Tokens por respuesta (Claude repite la misma respuesta en varias líneas): (turno, tokens).
-    let mut usage: HashMap<u64, (usize, Tokens)> = HashMap::new();
-    let mut loose: Vec<(usize, Tokens)> = Vec::new();
-    let mut seen_prompts: HashMap<String, usize> = HashMap::new();
-    let (mut open, mut last, mut ended) = (false, 0, false);
+#[derive(Deserialize)]
+struct FastFlightLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    subtype: Option<String>,
+    timestamp: Option<String>,
+    cwd: Option<String>,
+    #[serde(rename = "requestId")]
+    request_id: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    is_sidechain: bool,
+    #[serde(rename = "isMeta", default)]
+    is_meta: bool,
+    #[serde(rename = "isCompactSummary", default)]
+    is_compact: bool,
+    #[serde(rename = "permissionDecision")]
+    perm: Option<FastPerm>,
+    #[serde(rename = "toolDenialKind")]
+    denial_kind: Option<String>,
+    message: Option<FastFlightMsg>,
+}
 
-    fn close(t: &mut Transcript, open: &mut bool, at: Ms) {
+#[derive(Deserialize)]
+struct FastPerm {
+    source: Option<String>,
+    #[serde(rename = "reasonCode")]
+    reason_code: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FastFlightMsg {
+    id: Option<String>,
+    stop_reason: Option<String>,
+    usage: Option<FastUsage>,
+    content: Option<crate::reader::ContentBlocks<FastBlock>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct FastUsage {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_creation_input_tokens: u64,
+    cache_read_input_tokens: u64,
+    cache_creation: Option<FastCache>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct FastCache {
+    ephemeral_1h_input_tokens: u64,
+}
+
+#[derive(Deserialize)]
+struct FastBlock {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+    id: Option<String>,
+    name: Option<String>,
+    input: Option<Value>,
+    tool_use_id: Option<String>,
+}
+
+fn fast_asked_you(perm: Option<&FastPerm>, denial: Option<&str>) -> bool {
+    let source = perm.and_then(|p| p.source.as_deref()).unwrap_or("");
+    let reason = perm.and_then(|p| p.reason_code.as_deref()).unwrap_or("");
+    source.starts_with("user") || (source == "hook" && reason != "hook:PreToolUse") || denial == Some("user-rejected")
+}
+
+#[derive(Default)]
+struct TranscriptParser {
+    t: Transcript,
+    pending: HashMap<String, usize>,
+    usage: HashMap<u64, (usize, Tokens)>,
+    loose: Vec<(usize, Tokens)>,
+    seen_prompts: HashMap<String, usize>,
+    open: bool,
+    last: Ms,
+    ended: bool,
+    mask: bool,
+}
+
+impl TranscriptParser {
+    fn new(mask: bool) -> Self {
+        Self { mask, ..Default::default() }
+    }
+
+    fn close_turn(t: &mut Transcript, open: &mut bool, at: Ms) {
         if let Some(turn) = t.turns.last_mut() {
             turn.end = turn.end.max(at);
         }
@@ -298,127 +382,243 @@ pub fn parse_transcript(jsonl: &str, now: Ms, mask: bool) -> Transcript {
         *open = false;
     }
 
-    for line in jsonl.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+    fn feed(&mut self, line: &str) {
+        if !line.contains("\"user\"") && !line.contains("\"assistant\"") && !line.contains("\"system\"") {
+            return;
+        }
+        if line.contains("\"is_error\"") && line.contains("true") {
+            self.feed_error_line(line);
+        } else {
+            self.feed_fast_line(line);
+        }
+    }
+
+    fn feed_fast_line(&mut self, line: &str) {
+        let Ok(v) = serde_json::from_str::<FastFlightLine>(line) else { return };
+        let kind = v.kind.as_deref().unwrap_or("");
+        if !matches!(kind, "user" | "assistant" | "system") || v.is_sidechain || v.is_meta || v.is_compact {
+            return;
+        }
+        let Some(ts) = v.timestamp.as_deref().and_then(parse_ms) else { return };
+        self.t.first = Some(self.t.first.map_or(ts, |f| f.min(ts)));
+        self.t.last = Some(self.t.last.map_or(ts, |l| l.max(ts)));
+        match kind {
+            "user" => {
+                let asked = fast_asked_you(v.perm.as_ref(), v.denial_kind.as_deref());
+                let mut texts = Vec::new();
+                if let Some(msg) = v.message {
+                    match msg.content {
+                        Some(crate::reader::ContentBlocks::Text(s)) => texts.push(s),
+                        Some(crate::reader::ContentBlocks::Blocks(items)) => {
+                            for b in items {
+                                match b.kind.as_deref() {
+                                    Some("tool_result") => {
+                                        let Some(&i) = b.tool_use_id.as_deref().and_then(|id| self.pending.get(id)) else {
+                                            continue;
+                                        };
+                                        let tool = &mut self.t.tools[i];
+                                        tool.end = Some(ts);
+                                        if asked {
+                                            self.t.marks.push((tool.at, Mark::Asking));
+                                            self.t.marks.push((ts, Mark::Working));
+                                        }
+                                        self.last = self.last.max(ts);
+                                        self.ended = false;
+                                    }
+                                    Some("text") => {
+                                        if let Some(t) = b.text {
+                                            texts.push(t);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                self.handle_user_prompt(&texts.join("\n\n"), ts);
+            }
+            "assistant" => {
+                if !self.open {
+                    self.t.turns.push(Turn { start: ts, end: ts, tokens: Tokens::default() });
+                    self.t.marks.push((ts, Mark::Working));
+                    self.open = true;
+                }
+                let cwd = v.cwd.as_deref();
+                let req_id = v.request_id.unwrap_or_default();
+                if let Some(msg) = v.message {
+                    if let Some(crate::reader::ContentBlocks::Blocks(items)) = msg.content {
+                        for b in items.into_iter().filter(|b| b.kind.as_deref() == Some("tool_use")) {
+                            let id = b.id.unwrap_or_default();
+                            if !id.is_empty() && self.pending.contains_key(&id) {
+                                continue;
+                            }
+                            let input = b.input.unwrap_or(Value::Null);
+                            self.t.tools.push(Tool {
+                                at: ts,
+                                name: b.name.unwrap_or_else(|| "?".into()),
+                                summary: summarize(&input, cwd, self.mask),
+                                ..Default::default()
+                            });
+                            self.pending.insert(id, self.t.tools.len() - 1);
+                        }
+                    }
+                    let turn = self.t.turns.len() - 1;
+                    if let Some(u) = msg.usage {
+                        let one_hour = u
+                            .cache_creation
+                            .as_ref()
+                            .map(|c| c.ephemeral_1h_input_tokens)
+                            .unwrap_or(0)
+                            .min(u.cache_creation_input_tokens);
+                        let tokens = Tokens {
+                            input: u.input_tokens,
+                            cache_write: u.cache_creation_input_tokens - one_hour,
+                            cache_write_1h: one_hour,
+                            cache_read: u.cache_read_input_tokens,
+                            output: u.output_tokens,
+                            messages: 1,
+                        };
+                        if tokens.total() > 0 {
+                            let id = msg.id.unwrap_or_default();
+                            if !id.is_empty() || !req_id.is_empty() {
+                                let k = crate::metrics::fnv(&format!("{id}:{req_id}"));
+                                let e = self.usage.entry(k).or_insert((turn, Tokens::default()));
+                                if tokens.total() >= e.1.total() {
+                                    *e = (e.0, tokens);
+                                }
+                            } else {
+                                self.loose.push((turn, tokens));
+                            }
+                        }
+                    }
+                    self.ended = msg.stop_reason.as_deref() == Some("end_turn");
+                } else {
+                    self.ended = false;
+                }
+                self.last = self.last.max(ts);
+            }
+            _ => {
+                let sub = v.subtype.as_deref().unwrap_or("");
+                if self.open && matches!(sub, "turn_duration" | "stop_hook_summary") {
+                    self.last = self.last.max(ts);
+                    self.ended = true;
+                }
+            }
+        }
+    }
+
+    fn feed_error_line(&mut self, line: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         let kind = v["type"].as_str().unwrap_or("");
         if !matches!(kind, "user" | "assistant" | "system") {
-            continue;
+            return;
         }
-        // Los subagentes y los mensajes internos no son parte de la conversación que ves.
         if v["isSidechain"] == true || v["isMeta"] == true || v["isCompactSummary"] == true {
-            continue;
+            return;
         }
-        let Some(ts) = v["timestamp"].as_str().and_then(parse_ms) else { continue };
-        t.first = Some(t.first.map_or(ts, |f| f.min(ts)));
-        t.last = Some(t.last.map_or(ts, |l| l.max(ts)));
+        let Some(ts) = v["timestamp"].as_str().and_then(parse_ms) else { return };
+        self.t.first = Some(self.t.first.map_or(ts, |f| f.min(ts)));
+        self.t.last = Some(self.t.last.map_or(ts, |l| l.max(ts)));
         let content = &v["message"]["content"];
         match kind {
             "user" => {
                 if let Value::Array(items) = content {
                     for b in items.iter().filter(|b| b["type"] == "tool_result") {
-                        let Some(&i) = b["tool_use_id"].as_str().and_then(|id| pending.get(id)) else { continue };
-                        let tool = &mut t.tools[i];
+                        let Some(&i) = b["tool_use_id"].as_str().and_then(|id| self.pending.get(id)) else { continue };
+                        let tool = &mut self.t.tools[i];
                         tool.end = Some(ts);
                         if b["is_error"] == true {
                             tool.failed = true;
                             let raw = result_text(&b["content"]);
-                            let text = if mask { crate::secrets_guard::redact(&raw) } else { raw };
-                            tool.error = text.lines().find(|l| !l.trim().is_empty()).map(|l| one_line(l, 120));
+                            tool.error = raw.lines().find(|l| !l.trim().is_empty()).map(|first| {
+                                let bounded: String = first.chars().take(1024).collect();
+                                let text = if self.mask { crate::secrets_guard::redact(&bounded) } else { bounded };
+                                one_line(&text, 120)
+                            });
                         }
                         if asked_you(&v) {
-                            t.marks.push((tool.at, Mark::Asking));
-                            t.marks.push((ts, Mark::Working));
+                            self.t.marks.push((tool.at, Mark::Asking));
+                            self.t.marks.push((ts, Mark::Working));
                         }
-                        last = last.max(ts);
-                        ended = false;
+                        self.last = self.last.max(ts);
+                        self.ended = false;
                     }
                 }
                 let text = crate::reader::text_blocks(content).join("\n\n");
-                if text.trim_start().starts_with("[Request interrupted") {
-                    if open {
-                        close(&mut t, &mut open, ts);
-                    }
-                    continue;
-                }
-                if crate::reader::is_noise(&text) {
-                    continue;
-                }
-                if open {
-                    close(&mut t, &mut open, last);
-                }
-                if t.marks.is_empty()
-                    && let Some(f) = t.first.filter(|f| *f < ts)
-                {
-                    t.marks.push((f, Mark::Idle));
-                }
-                let text = text.trim().to_string();
-                let nth = seen_prompts.entry(text.clone()).or_insert(0);
-                t.prompts.push(Prompt { at: ts, text, nth: *nth });
-                *nth += 1;
-                t.turns.push(Turn { start: ts, end: ts, tokens: Tokens::default() });
-                t.marks.push((ts, Mark::Working));
-                (open, last, ended) = (true, ts, false);
+                self.handle_user_prompt(&text, ts);
             }
-            "assistant" => {
-                if !open {
-                    // Transcript cortado (solo se lee el final) o respuesta sin prompt visible.
-                    t.turns.push(Turn { start: ts, end: ts, tokens: Tokens::default() });
-                    t.marks.push((ts, Mark::Working));
-                    open = true;
-                }
-                let cwd = v["cwd"].as_str();
-                if let Value::Array(items) = content {
-                    for b in items.iter().filter(|b| b["type"] == "tool_use") {
-                        let id = b["id"].as_str().unwrap_or("").to_string();
-                        if !id.is_empty() && pending.contains_key(&id) {
-                            continue;
-                        }
-                        t.tools.push(Tool {
-                            at: ts,
-                            name: b["name"].as_str().unwrap_or("?").to_string(),
-                            summary: summarize(&b["input"], cwd, mask),
-                            ..Default::default()
-                        });
-                        pending.insert(id, t.tools.len() - 1);
-                    }
-                }
-                let turn = t.turns.len() - 1;
-                if let Some(u) = crate::metrics::parse_line(line) {
-                    match u.key {
-                        Some(k) => {
-                            let e = usage.entry(k).or_insert((turn, Tokens::default()));
-                            if u.tokens.total() >= e.1.total() {
-                                *e = (e.0, u.tokens);
-                            }
-                        }
-                        None => loose.push((turn, u.tokens)),
-                    }
-                }
-                last = last.max(ts);
-                ended = v["message"]["stop_reason"] == "end_turn";
-            }
+            "assistant" => self.feed_fast_line(line),
             _ => {
-                // `system`: Claude anota el fin del turno (duración y hooks de Stop).
                 let sub = v["subtype"].as_str().unwrap_or("");
-                if open && matches!(sub, "turn_duration" | "stop_hook_summary") {
-                    last = last.max(ts);
-                    ended = true;
+                if self.open && matches!(sub, "turn_duration" | "stop_hook_summary") {
+                    self.last = self.last.max(ts);
+                    self.ended = true;
                 }
             }
         }
     }
-    if open && (ended || now - last > STALE) {
-        close(&mut t, &mut open, last);
-    } else if let Some(turn) = t.turns.last_mut() {
-        turn.end = turn.end.max(last);
-    }
-    for (turn, tokens) in usage.into_values().chain(loose) {
-        if let Some(x) = t.turns.get_mut(turn) {
-            x.tokens.add(&tokens);
+
+    fn handle_user_prompt(&mut self, text: &str, ts: Ms) {
+        if text.trim_start().starts_with("[Request interrupted") {
+            if self.open {
+                Self::close_turn(&mut self.t, &mut self.open, ts);
+            }
+            return;
         }
+        if crate::reader::is_noise(text) {
+            return;
+        }
+        if self.open {
+            Self::close_turn(&mut self.t, &mut self.open, self.last);
+        }
+        if self.t.marks.is_empty()
+            && let Some(f) = self.t.first.filter(|f| *f < ts)
+        {
+            self.t.marks.push((f, Mark::Idle));
+        }
+        let text = text.trim().to_string();
+        let nth = self.seen_prompts.entry(text.clone()).or_insert(0);
+        self.t.prompts.push(Prompt { at: ts, text, nth: *nth });
+        *nth += 1;
+        self.t.turns.push(Turn { start: ts, end: ts, tokens: Tokens::default() });
+        self.t.marks.push((ts, Mark::Working));
+        (self.open, self.last, self.ended) = (true, ts, false);
     }
-    t.marks.sort_by_key(|(at, _)| *at);
-    t
+
+    fn snapshot(&self, now: Ms) -> Transcript {
+        let mut out = self.t.clone();
+        let mut open = self.open;
+        if open && (self.ended || now - self.last > STALE) {
+            Self::close_turn(&mut out, &mut open, self.last);
+        } else if let Some(turn) = out.turns.last_mut() {
+            turn.end = turn.end.max(self.last);
+        }
+        for (turn, tokens) in self.usage.values() {
+            if let Some(x) = out.turns.get_mut(*turn) {
+                x.tokens.add(tokens);
+            }
+        }
+        for (turn, tokens) in &self.loose {
+            if let Some(x) = out.turns.get_mut(*turn) {
+                x.tokens.add(tokens);
+            }
+        }
+        out.marks.sort_by_key(|(at, _)| *at);
+        out
+    }
+}
+
+/// Reconstruye la sesión desde las líneas JSONL del transcript. `now` decide si un turno sin cierre
+/// sigue en marcha o quedó abandonado; `mask` tapa los secretos en las entradas y errores mostrados.
+#[cfg(test)]
+pub fn parse_transcript(jsonl: &str, now: Ms, mask: bool) -> Transcript {
+    let mut parser = TranscriptParser::new(mask);
+    for line in jsonl.lines() {
+        parser.feed(line);
+    }
+    parser.snapshot(now)
 }
 
 // ------------------------------------------------------------------ registro en vivo
@@ -490,9 +690,18 @@ impl Recorder {
     }
 
     fn append(&self, session: Option<&str>, line: Value) {
+        const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+        const KEEP_LOG_BYTES: usize = 1024 * 1024;
         let Some(path) = session.and_then(|s| self.path(s)) else { return };
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            let start = bytes.len().saturating_sub(KEEP_LOG_BYTES);
+            let cut = bytes[start..].iter().position(|&b| b == b'\n').map_or(start, |i| start + i + 1);
+            let _ = std::fs::write(&path, &bytes[cut..]);
         }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
             let _ = writeln!(f, "{line}");
@@ -736,16 +945,21 @@ pub fn tick_step(span_ms: f64, width_px: f32, min_px: f32) -> Ms {
 
 // ------------------------------------------------------------------ estado de la vista
 
-/// La vista abierta: de qué panel, su transcript (releído al crecer) y el zoom.
+type ViewCacheKey = (u64, u64, bool, usize, usize, Ms);
+
+/// La vista abierta: de qué panel, su transcript (releído incrementalmente al crecer) y el zoom.
 pub struct Flight {
     pub pane: PaneId,
     pub transcript: Option<PathBuf>,
     /// Archivo de lo registrado en vivo de esta sesión.
     pub saved: Option<PathBuf>,
     pub len: u64,
+    saved_len: u64,
     pub mask: bool,
+    parser: TranscriptParser,
     pub parsed: Transcript,
     pub past: Past,
+    cached: Option<(ViewCacheKey, Arc<(Timeline, Summary)>)>,
     /// None: se ajusta a toda la sesión (y sigue creciendo con ella).
     pub window: Option<Window>,
     pub checked: Instant,
@@ -758,9 +972,12 @@ impl Flight {
             transcript,
             saved,
             len: 0,
+            saved_len: 0,
             mask,
+            parser: TranscriptParser::new(mask),
             parsed: Transcript::default(),
             past: Past::default(),
+            cached: None,
             window: None,
             checked: Instant::now(),
         };
@@ -769,15 +986,75 @@ impl Flight {
     }
 
     fn reload(&mut self, run: Option<Ms>) {
+        self.parser = TranscriptParser::new(self.mask);
         if let Some(path) = &self.transcript {
-            self.len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-            if let Some(text) = crate::reader::read_tail(path) {
-                self.parsed = parse_transcript(&text, now_ms(), self.mask);
+            if let Some((text, end_offset)) = crate::reader::read_tail_with_len(path) {
+                self.len = end_offset;
+                for line in text.lines() {
+                    self.parser.feed(line);
+                }
+                self.parsed = self.parser.snapshot(now_ms());
+            } else {
+                self.len = 0;
+                self.parsed = Transcript::default();
             }
         }
-        if let Some(text) = self.saved.as_deref().and_then(|p| std::fs::read_to_string(p).ok()) {
-            self.past = load_past(&text, run);
+        self.reload_past(run, true);
+        self.cached = None;
+    }
+
+    fn reload_past(&mut self, run: Option<Ms>, force: bool) {
+        let Some(path) = self.saved.as_deref() else { return };
+        let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if !force && len == self.saved_len {
+            return;
         }
+        self.saved_len = len;
+        if let Ok(text) = std::fs::read_to_string(path) {
+            self.past = load_past(&text, run);
+            self.cached = None;
+        }
+    }
+
+    fn read_appended(&mut self, path: &Path, len: u64) -> bool {
+        let Ok(mut f) = std::fs::File::open(path) else { return false };
+        if f.seek(SeekFrom::Start(self.len)).is_err() {
+            return false;
+        }
+        let mut reader = BufReader::new(f.take(len - self.len));
+        let mut buf = Vec::new();
+        let mut changed = false;
+        loop {
+            buf.clear();
+            let Ok(n) = reader.read_until(b'\n', &mut buf) else { break };
+            if n == 0 || buf.last() != Some(&b'\n') {
+                break;
+            }
+            self.len += n as u64;
+            self.parser.feed(&String::from_utf8_lossy(&buf));
+            changed = true;
+        }
+        if changed {
+            self.parsed = self.parser.snapshot(now_ms());
+            self.cached = None;
+        }
+        changed
+    }
+
+    /// Reutiliza `Timeline` y `Summary` entre cuadros mientras no cambien los datos ni el segundo actual.
+    pub fn cached_view(&mut self, live: Option<&Live>, now: Ms, mask: bool) -> Arc<(Timeline, Summary)> {
+        let key =
+            (self.len, self.saved_len, mask, live.map_or(0, |l| l.marks.len()), live.map_or(0, |l| l.tools.len()), now / 1000);
+        if let Some((k, view)) = &self.cached
+            && *k == key
+        {
+            return view.clone();
+        }
+        let tl = build(&self.parsed, &self.past, live, now, mask);
+        let sum = summary(&tl);
+        let arc = Arc::new((tl, sum));
+        self.cached = Some((key, arc.clone()));
+        arc
     }
 
     /// Relee si cambió `mask` o si el transcript creció (como mucho una vez por segundo).
@@ -792,13 +1069,16 @@ impl Flight {
             return false;
         }
         self.checked = Instant::now();
-        let Some(path) = &self.transcript else { return false };
-        let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let Some(path) = self.transcript.clone() else { return false };
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if len == self.len {
             return false;
         }
-        self.reload(run);
-        true
+        if len < self.len || self.len == 0 {
+            self.reload(run);
+            return true;
+        }
+        self.read_appended(&path, len)
     }
 }
 
@@ -1177,5 +1457,33 @@ mod tests {
         assert_eq!(summarize(&json!({"todos": [1]}), None, true), r#"{"todos":[1]}"#);
         assert_eq!(summarize(&Value::Null, None, true), "");
         assert_eq!(summarize(&json!({"command": "x".repeat(200)}), None, true).chars().count(), 91);
+    }
+
+    #[test]
+    fn incremental_flight_refresh_and_cached_view_reuse() {
+        let path = std::env::temp_dir().join(format!("nictalope-flight-inc-{}", uuid::Uuid::new_v4().simple()));
+        let l1 = json!({"type":"user","timestamp":"2026-11-29T10:00:00Z","message":{"content":"Hola"}});
+        let l2 = json!({"type":"assistant","timestamp":"2026-11-29T10:00:02Z","requestId":"r1","message":{"id":"m1","stop_reason":"tool_use","usage":{"input_tokens":100,"output_tokens":20},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.rs"}}]}} );
+        std::fs::write(&path, format!("{l1}\n{l2}\n")).unwrap();
+
+        let mut f = Flight::new(1, Some(path.clone()), None, None, true);
+        assert_eq!(f.parsed.tools.len(), 1);
+        assert!(f.parsed.tools[0].end.is_none());
+
+        let v1 = f.cached_view(None, 1_700_000_000_100, true);
+        let v2 = f.cached_view(None, 1_700_000_000_900, true);
+        assert!(Arc::ptr_eq(&v1, &v2), "misma caché dentro del mismo segundo");
+
+        let l3 = json!({"type":"user","timestamp":"2026-11-29T10:00:03Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"x".repeat(50_000)}]}} );
+        let mut out = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(out, "{l3}").unwrap();
+        drop(out);
+
+        f.checked = Instant::now() - std::time::Duration::from_secs(2);
+        assert!(f.refresh(None, true));
+        assert!(f.parsed.tools[0].end.is_some());
+        let v3 = f.cached_view(None, 1_700_000_000_900, true);
+        assert!(!Arc::ptr_eq(&v1, &v3));
+        let _ = std::fs::remove_file(&path);
     }
 }

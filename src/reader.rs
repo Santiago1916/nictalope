@@ -1,9 +1,10 @@
 //! Lector en markdown: las respuestas del agente, sacadas del transcript de Claude Code, para leerlas
 //! con formato (la TUI corta los bloques de código y no deja copiarlos enteros).
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::layout::PaneId;
@@ -25,16 +26,25 @@ pub struct Reader {
     pub turns: Vec<Turn>,
     /// Turno que se está viendo.
     pub index: usize,
-    /// Tamaño del transcript la última vez que se leyó (para recargar cuando crece).
+    /// Offset hasta donde se leyó el transcript (para leer solo lo nuevo cuando crece).
     pub len: u64,
+    pending_prompt: Option<String>,
     pub cache: egui_commonmark::CommonMarkCache,
     pub scroll_to_top: bool,
 }
 
 impl Reader {
     pub fn new(pane: PaneId, transcript: Option<PathBuf>, fallback: Option<String>) -> Self {
-        let mut r =
-            Self { pane, transcript, turns: Vec::new(), index: 0, len: 0, cache: Default::default(), scroll_to_top: true };
+        let mut r = Self {
+            pane,
+            transcript,
+            turns: Vec::new(),
+            index: 0,
+            len: 0,
+            pending_prompt: None,
+            cache: Default::default(),
+            scroll_to_top: true,
+        };
         r.reload();
         if r.turns.is_empty()
             && let Some(text) = fallback.filter(|t| !t.trim().is_empty())
@@ -47,30 +57,57 @@ impl Reader {
 
     /// Vuelve a leer si el transcript creció. Si estabas en el último turno, sigue en el último.
     pub fn refresh(&mut self) -> bool {
-        let Some(path) = &self.transcript else { return false };
-        let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let Some(path) = self.transcript.clone() else { return false };
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if len == self.len {
             return false;
         }
         let at_last = self.index + 1 >= self.turns.len();
-        self.reload();
-        if at_last {
-            self.index = self.turns.len().saturating_sub(1);
+        if len < self.len || self.len == 0 {
+            self.reload();
+        } else if !self.read_appended(&path, len) {
+            return false;
+        }
+        if at_last && !self.turns.is_empty() {
+            self.index = self.turns.len() - 1;
             self.scroll_to_top = true;
+        } else if !self.turns.is_empty() {
+            self.index = self.index.min(self.turns.len() - 1);
         }
         true
     }
 
     fn reload(&mut self) {
         let Some(path) = &self.transcript else { return };
-        self.len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        if let Some(text) = read_tail(path) {
-            let turns = parse(&text);
-            if !turns.is_empty() {
-                self.turns = turns;
-                self.index = self.index.min(self.turns.len() - 1);
-            }
+        let Some((text, end_offset)) = read_tail_with_len(path) else { return };
+        self.len = end_offset;
+        let (turns, pending) = parse_state(&text);
+        self.pending_prompt = pending;
+        if !turns.is_empty() {
+            self.turns = turns;
+            self.index = self.index.min(self.turns.len() - 1);
         }
+    }
+
+    fn read_appended(&mut self, path: &Path, len: u64) -> bool {
+        let Ok(mut f) = std::fs::File::open(path) else { return false };
+        if f.seek(SeekFrom::Start(self.len)).is_err() {
+            return false;
+        }
+        let mut reader = BufReader::new(f.take(len - self.len));
+        let mut buf = Vec::new();
+        let mut changed = false;
+        loop {
+            buf.clear();
+            let Ok(n) = reader.read_until(b'\n', &mut buf) else { break };
+            if n == 0 || buf.last() != Some(&b'\n') {
+                break;
+            }
+            self.len += n as u64;
+            feed_line(&mut self.turns, &mut self.pending_prompt, &String::from_utf8_lossy(&buf));
+            changed = true;
+        }
+        changed
     }
 
     pub fn current(&self) -> Option<&Turn> {
@@ -78,20 +115,29 @@ impl Reader {
     }
 }
 
-pub(crate) fn read_tail(path: &Path) -> Option<String> {
+pub(crate) fn read_tail_with_len(path: &Path) -> Option<(String, u64)> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let start = len.saturating_sub(TAIL_BYTES);
     f.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
+    let mut buf = Vec::with_capacity((len - start) as usize);
     f.read_to_end(&mut buf).ok()?;
-    let mut text = String::from_utf8_lossy(&buf).into_owned();
-    if start > 0 {
-        // La primera línea quedó cortada.
-        let cut = text.find('\n').map(|i| i + 1).unwrap_or(text.len());
-        text.drain(..cut);
-    }
-    Some(text)
+    // Si la última línea no termina en `\n` y todavía no es JSON válido (escritura a medias),
+    // dejamos el offset antes de ella para releerla entera cuando llegue su salto de línea.
+    let usable_end = if !buf.is_empty() && buf.last() != Some(&b'\n') {
+        let line_start = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        if serde_json::from_slice::<serde::de::IgnoredAny>(&buf[line_start..]).is_ok() { buf.len() } else { line_start }
+    } else {
+        buf.len()
+    };
+    let final_offset = start + usable_end as u64;
+    let cut = if start > 0 { buf[..usable_end].iter().position(|&b| b == b'\n').map_or(usable_end, |i| i + 1) } else { 0 };
+    let text = if cut == 0 && usable_end == buf.len() {
+        String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned())
+    } else {
+        String::from_utf8_lossy(&buf[cut..usable_end]).into_owned()
+    };
+    Some((text, final_offset))
 }
 
 /// Texto de un `content` que puede ser una cadena o una lista de bloques.
@@ -116,42 +162,140 @@ pub(crate) fn is_noise(text: &str) -> bool {
         || t.starts_with("[Request interrupted")
 }
 
-/// Arma los turnos (prompt → respuesta) de las líneas JSONL del transcript.
-pub fn parse(jsonl: &str) -> Vec<Turn> {
-    let mut turns: Vec<Turn> = Vec::new();
-    for line in jsonl.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        // Los subagentes y los mensajes internos no son parte de la conversación que ves.
-        if v["isSidechain"] == true || v["isMeta"] == true || v["isCompactSummary"] == true {
-            continue;
-        }
-        match v["type"].as_str() {
-            Some("user") => {
-                // Los resultados de herramientas también llegan como "user": no abren turno.
-                let prompt = text_blocks(&v["message"]["content"]).join("\n\n");
-                if !is_noise(&prompt) {
-                    turns.push(Turn { prompt: prompt.trim().to_string(), answer: String::new() });
-                }
+#[derive(Deserialize)]
+struct ReaderLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    is_sidechain: bool,
+    #[serde(rename = "isMeta", default)]
+    is_meta: bool,
+    #[serde(rename = "isCompactSummary", default)]
+    is_compact: bool,
+    message: Option<ReaderMessage>,
+}
+
+#[derive(Deserialize)]
+struct ReaderMessage {
+    content: Option<ContentBlocks<ReaderBlock>>,
+}
+
+/// Deserializador en streaming para `message.content` (cadena o arreglo de bloques) sin
+/// `#[serde(untagged)]`, que en `serde` copia todo el árbol JSON en memoria antes de elegir variante.
+pub(crate) enum ContentBlocks<B> {
+    Text(String),
+    Blocks(Vec<B>),
+    Other,
+}
+
+impl<'de, B: Deserialize<'de>> Deserialize<'de> for ContentBlocks<B> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V<B>(std::marker::PhantomData<B>);
+        impl<'de, B: Deserialize<'de>> serde::de::Visitor<'de> for V<B> {
+            type Value = ContentBlocks<B>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("string or array of blocks")
             }
-            Some("assistant") => {
-                let Some(turn) = turns.last_mut() else { continue };
-                for t in text_blocks(&v["message"]["content"]) {
-                    let t = t.trim();
-                    // Claude repite el mismo bloque en varias líneas mientras transmite.
-                    if t.is_empty() || turn.answer.ends_with(t) {
-                        continue;
-                    }
-                    if !turn.answer.is_empty() {
-                        turn.answer.push_str("\n\n");
-                    }
-                    turn.answer.push_str(t);
-                }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(ContentBlocks::Text(v.to_string()))
             }
-            _ => {}
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(ContentBlocks::Text(v))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(16));
+                while let Some(item) = seq.next_element::<B>()? {
+                    out.push(item);
+                }
+                Ok(ContentBlocks::Blocks(out))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ContentBlocks::Other)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ContentBlocks::Other)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(ContentBlocks::Other)
+            }
         }
+        deserializer.deserialize_any(V(std::marker::PhantomData))
     }
-    turns.retain(|t| !t.answer.is_empty());
-    turns
+}
+
+#[derive(Deserialize)]
+struct ReaderBlock {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+}
+
+fn content_texts(content: Option<ContentBlocks<ReaderBlock>>) -> Vec<String> {
+    match content {
+        Some(ContentBlocks::Text(s)) => vec![s],
+        Some(ContentBlocks::Blocks(items)) => {
+            items.into_iter().filter(|b| b.kind.as_deref() == Some("text")).filter_map(|b| b.text).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn feed_line(turns: &mut Vec<Turn>, pending_prompt: &mut Option<String>, line: &str) {
+    if !line.contains("\"user\"") && !line.contains("\"assistant\"") {
+        return;
+    }
+    let Ok(v) = serde_json::from_str::<ReaderLine>(line) else { return };
+    // Los subagentes y los mensajes internos no son parte de la conversación que ves.
+    if v.is_sidechain || v.is_meta || v.is_compact {
+        return;
+    }
+    let content = v.message.and_then(|m| m.content);
+    match v.kind.as_deref() {
+        Some("user") => {
+            // Los resultados de herramientas también llegan como "user": no abren turno.
+            let prompt = content_texts(content).join("\n\n");
+            if !is_noise(&prompt) {
+                *pending_prompt = Some(prompt.trim().to_string());
+            }
+        }
+        Some("assistant") => {
+            for t in content_texts(content) {
+                let t = t.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if let Some(prompt) = pending_prompt.take() {
+                    turns.push(Turn { prompt, answer: String::new() });
+                }
+                let Some(turn) = turns.last_mut() else { continue };
+                // Claude repite el mismo bloque en varias líneas mientras transmite.
+                if turn.answer.ends_with(t) {
+                    continue;
+                }
+                if !turn.answer.is_empty() {
+                    turn.answer.push_str("\n\n");
+                }
+                turn.answer.push_str(t);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_state(jsonl: &str) -> (Vec<Turn>, Option<String>) {
+    let mut turns: Vec<Turn> = Vec::new();
+    let mut pending: Option<String> = None;
+    for line in jsonl.lines() {
+        feed_line(&mut turns, &mut pending, line);
+    }
+    (turns, pending)
+}
+
+/// Arma los turnos (prompt → respuesta) de las líneas JSONL del transcript.
+#[cfg(test)]
+pub fn parse(jsonl: &str) -> Vec<Turn> {
+    parse_state(jsonl).0
 }
 
 #[cfg(test)]
@@ -192,5 +336,30 @@ mod tests {
         let r = Reader::new(1, None, Some("**hola**".into()));
         assert_eq!(r.current().map(|t| t.answer.as_str()), Some("**hola**"));
         assert_eq!(Reader::new(1, None, None).turns.len(), 0);
+    }
+
+    #[test]
+    fn incremental_refresh_appends_turns_without_full_reload() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("nictalope-reader-inc-{}", uuid::Uuid::new_v4().simple()));
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(f, r#"{{"type":"user","message":{{"content":"Hola"}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Mundo"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"user","message":{{"content":"Segundo turno"}}}}"#).unwrap();
+        drop(f);
+
+        let mut r = Reader::new(1, Some(path.clone()), None);
+        assert_eq!(r.turns.len(), 1);
+        assert!(!r.refresh());
+
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Respuesta 2"}}]}}}}"#).unwrap();
+        drop(f);
+
+        assert!(r.refresh());
+        assert_eq!(r.turns.len(), 2);
+        assert_eq!(r.turns[1].prompt, "Segundo turno");
+        assert_eq!(r.turns[1].answer, "Respuesta 2");
+        let _ = std::fs::remove_file(&path);
     }
 }

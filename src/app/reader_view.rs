@@ -34,8 +34,9 @@ impl App {
         if r.refresh() {
             self.ctx.request_repaint();
         }
-        // Mientras el agente trabaja, se revisa seguido si hay respuesta nueva.
-        self.ctx.request_repaint_after(Duration::from_millis(700));
+        // Mientras el agente trabaja se revisa seguido; en reposo basta cada pocos segundos.
+        let busy = self.panes.get(&r.pane).is_some_and(|p| p.status == Status::Working);
+        self.ctx.request_repaint_after(Duration::from_millis(if busy { 700 } else { 3000 }));
         let name = self.display_name(r.pane);
         let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
         let radius = CornerRadius::same(self.cfg.ui.corner_radius);
@@ -92,10 +93,14 @@ impl App {
         );
         let close = head.close;
 
-        let turn = r.current().cloned().unwrap_or_default();
+        let idx = r.index;
+        let scroll_top = std::mem::take(&mut r.scroll_to_top);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg)).show(ui, |ui| {
-            let mut area = egui::ScrollArea::vertical().id_salt(("reader", r.index)).auto_shrink([false, false]);
-            if std::mem::take(&mut r.scroll_to_top) {
+            let (turns, cache) = (&r.turns, &mut r.cache);
+            let empty_turn = crate::reader::Turn::default();
+            let turn = turns.get(idx).unwrap_or(&empty_turn);
+            let mut area = egui::ScrollArea::vertical().id_salt(("reader", idx)).auto_shrink([false, false]);
+            if scroll_top {
                 area = area.vertical_scroll_offset(0.0);
             }
             area.show(ui, |ui| {
@@ -136,7 +141,7 @@ impl App {
                         ui.visuals_mut().override_text_color = Some(text);
                         egui_commonmark::CommonMarkViewer::new().default_implicit_uri_scheme("https://").show(
                             ui,
-                            &mut r.cache,
+                            cache,
                             &turn.answer,
                         );
                         ui.add_space(40.0);
@@ -145,7 +150,10 @@ impl App {
             });
         });
 
-        if copy && self.copy_guarded(turn.answer.clone()) {
+        if copy
+            && let Some(ans) = r.current().map(|t| t.answer.clone())
+            && self.copy_guarded(ans)
+        {
             self.toast(t("reader.copied"));
         }
         if close {

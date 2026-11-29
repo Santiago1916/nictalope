@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CauceInfo {
     /// Carpeta de la instancia (la que tiene `planning/` y `tools/ops.js`).
     pub root: PathBuf,
@@ -80,6 +80,23 @@ pub struct Watcher {
     roots: Arc<Mutex<RootCache>>,
 }
 
+const MAX_ROOT_CACHE: usize = 256;
+const UNCHANGED_TTL: Duration = Duration::from_secs(300);
+
+type PlanningStamp = Vec<(Option<std::time::SystemTime>, usize)>;
+
+fn planning_stamp(root: &Path) -> PlanningStamp {
+    let planning = root.join("planning");
+    let mut out = Vec::with_capacity(8);
+    for sub in ["", "claims", "human", "inbox", "backlog", "done", "recurring"] {
+        let d = if sub.is_empty() { planning.clone() } else { planning.join(sub) };
+        let mtime = std::fs::metadata(&d).ok().and_then(|m| m.modified().ok());
+        let count = std::fs::read_dir(&d).map(|rd| rd.count()).unwrap_or(0);
+        out.push((mtime, count));
+    }
+    out
+}
+
 impl Watcher {
     pub fn spawn(interval: Duration) -> Self {
         let w = Watcher { wanted: Arc::default(), results: Arc::default(), roots: Arc::default() };
@@ -87,35 +104,65 @@ impl Watcher {
         std::thread::Builder::new()
             .name("nictalope-cauce".into())
             .spawn(move || {
-                let mut last: HashMap<PathBuf, Instant> = HashMap::new();
+                let mut last: HashMap<PathBuf, (Instant, PlanningStamp)> = HashMap::new();
                 loop {
-                    let wanted: Vec<PathBuf> = worker.wanted.lock().map(|s| s.iter().cloned().collect()).unwrap_or_default();
-                    for root in wanted {
-                        if last.get(&root).is_some_and(|t| t.elapsed() < interval) {
+                    let wanted_set: HashSet<PathBuf> = worker.wanted.lock().map(|s| s.clone()).unwrap_or_default();
+                    last.retain(|r, _| wanted_set.contains(r));
+                    for root in &wanted_set {
+                        let stamp = planning_stamp(root);
+                        let skip = last.get(root).is_some_and(|(t, prev_stamp)| {
+                            t.elapsed() < interval || (*prev_stamp == stamp && t.elapsed() < UNCHANGED_TTL)
+                        });
+                        if skip {
                             continue;
                         }
-                        last.insert(root.clone(), Instant::now());
+                        last.insert(root.clone(), (Instant::now(), stamp));
                         let repo = worker
                             .roots
                             .lock()
                             .ok()
-                            .and_then(|r| r.values().flatten().find(|(o, _)| *o == root).map(|(_, rp)| rp.clone()));
-                        let info = read(&root, repo.unwrap_or_else(|| root.clone()));
+                            .and_then(|r| r.values().flatten().find(|(o, _)| o == root).map(|(_, rp)| rp.clone()));
+                        let info = read(root, repo.unwrap_or_else(|| root.clone()));
                         if let Ok(mut res) = worker.results.lock() {
-                            res.insert(root, info);
+                            res.insert(root.clone(), info);
                         }
                     }
-                    std::thread::sleep(Duration::from_secs(2));
+                    std::thread::sleep(Duration::from_secs(if wanted_set.is_empty() { 5 } else { 2 }));
                 }
             })
             .ok();
         w
     }
 
+    /// Mantiene solo las instancias de cauce presentes en las carpetas de paneles abiertos.
+    pub fn retain_cwds(&self, active_cwds: &[&Path]) {
+        let mut active_roots = HashSet::new();
+        if let Ok(mut roots) = self.roots.lock() {
+            if roots.len() > MAX_ROOT_CACHE {
+                let keep: HashSet<PathBuf> = active_cwds.iter().map(|p| p.to_path_buf()).collect();
+                roots.retain(|k, _| keep.contains(k));
+            }
+            for &cwd in active_cwds {
+                if let Some((root, _)) = roots.entry(cwd.to_path_buf()).or_insert_with(|| find_root(cwd)).clone() {
+                    active_roots.insert(root);
+                }
+            }
+        }
+        if let Ok(mut w) = self.wanted.lock() {
+            *w = active_roots.clone();
+        }
+        if let Ok(mut res) = self.results.lock() {
+            res.retain(|r, _| active_roots.contains(r));
+        }
+    }
+
     /// Estado de la instancia que contiene `cwd`, si hay una (la primera lectura llega a los pocos segundos).
     pub fn info_for(&self, cwd: &Path) -> Option<CauceInfo> {
         let found = {
             let mut roots = self.roots.lock().ok()?;
+            if roots.len() >= MAX_ROOT_CACHE && !roots.contains_key(cwd) {
+                roots.clear();
+            }
             roots.entry(cwd.to_path_buf()).or_insert_with(|| find_root(cwd)).clone()
         };
         let (root, repo) = found?;
@@ -920,5 +967,27 @@ mod tests {
         let info = CauceInfo { claims: vec![("antigravity".into(), "007-login".into())], ..Default::default() };
         assert_eq!(info.task_for("agy"), Some("007-login"));
         assert_eq!(info.task_for("claude"), None);
+    }
+
+    #[test]
+    fn retain_cwds_evicts_closed_repos_and_detects_planning_changes() {
+        let dir = std::env::temp_dir().join(format!("nictalope-cauce-retain-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::create_dir_all(dir.join("planning").join("inbox")).unwrap();
+        std::fs::write(dir.join("tools").join("ops.js"), "").unwrap();
+        std::fs::write(dir.join("planning").join("FLOW.md"), "").unwrap();
+
+        let s1 = planning_stamp(&dir);
+        std::fs::write(dir.join("planning").join("inbox").join("m1.md"), "hola").unwrap();
+        let s2 = planning_stamp(&dir);
+        assert_ne!(s1, s2);
+
+        let w = Watcher { wanted: Arc::default(), results: Arc::default(), roots: Arc::default() };
+        assert!(w.info_for(&dir).is_some());
+        assert_eq!(w.wanted.lock().unwrap().len(), 1);
+        w.retain_cwds(&[]);
+        assert!(w.wanted.lock().unwrap().is_empty());
+        assert!(w.results.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

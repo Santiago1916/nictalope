@@ -362,10 +362,14 @@ pub struct Hidden {
     pub cols: Range<usize>,
 }
 
-/// Lo que tapa la grilla: caché por fila (por su texto) y el «mostrar unos segundos».
+/// Clave de la caché por panel: (cambios, scroll, columnas, filas, ¿mostrar temporalmente?).
+type PaneViewKey = (u64, usize, usize, usize, bool);
+
+/// Lo que tapa la grilla: caché por fila (por su texto), caché por panel quieto y el «mostrar unos segundos».
 #[derive(Default)]
 pub struct Screen {
     cache: HashMap<u64, Vec<Range<usize>>>,
+    panes: HashMap<u64, (PaneViewKey, std::sync::Arc<[Hidden]>)>,
     revealed_until: Option<Instant>,
 }
 
@@ -401,6 +405,31 @@ impl Screen {
 
     pub fn hide(&mut self) {
         self.revealed_until = None;
+    }
+
+    pub fn forget_pane(&mut self, pane: u64) {
+        self.panes.remove(&pane);
+    }
+
+    /// Versión con caché por panel: si `changes`, el scroll, el tamaño y el estado de ocultamiento
+    /// no cambiaron desde el último cuadro, devuelve la tajada anterior en O(1) sin recorrer celdas.
+    pub fn hidden_cells_cached<T>(&mut self, pane: u64, changes: u64, term: &Term<T>, enabled: bool) -> std::sync::Arc<[Hidden]> {
+        let revealed = self.revealed().is_some();
+        if !enabled || revealed {
+            return std::sync::Arc::from(&[][..]);
+        }
+        let key = (changes, term.grid().display_offset(), term.columns(), term.screen_lines(), revealed);
+        if let Some((k, cached)) = self.panes.get(&pane)
+            && *k == key
+        {
+            return cached.clone();
+        }
+        if self.panes.len() > 128 {
+            self.panes.clear();
+        }
+        let fresh: std::sync::Arc<[Hidden]> = self.hidden_cells(term, enabled).into();
+        self.panes.insert(pane, (key, fresh.clone()));
+        fresh
     }
 
     /// Mientras se muestran: hasta cuándo.
@@ -464,9 +493,11 @@ impl Screen {
                 _ => out.push(Hidden { line: vl, cols: c..c + 1 }),
             }
         };
+        let mut text = String::with_capacity(cols);
+        let mut map: Vec<(i32, usize)> = Vec::with_capacity(cols);
         while line < top + rows {
-            let mut text = String::new();
-            let mut map: Vec<(i32, usize)> = Vec::new();
+            text.clear();
+            map.clear();
             loop {
                 let row = &grid[Line(line)];
                 for c in 0..cols {
@@ -638,5 +669,13 @@ mod tests {
         assert!(screen.hidden_cells(&term, true).is_empty());
         screen.hide();
         assert_eq!(screen.hidden_cells(&term, true).len(), 2);
+
+        let a = screen.hidden_cells_cached(7, 1, &term, true);
+        let b = screen.hidden_cells_cached(7, 1, &term, true);
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        let c = screen.hidden_cells_cached(7, 2, &term, true);
+        assert!(!std::sync::Arc::ptr_eq(&a, &c));
+        screen.forget_pane(7);
+        assert!(!screen.panes.contains_key(&7));
     }
 }
