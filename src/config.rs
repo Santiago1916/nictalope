@@ -118,11 +118,13 @@ pub struct ClaudeIntegration {
     pub approvals: bool,
     /// Listar las sesiones en segundo plano (`claude agents`).
     pub background: bool,
+    /// Que Claude use nictalope como su IDE: diffs nativos para aceptar o rechazar y contexto.
+    pub ide: bool,
 }
 
 impl Default for ClaudeIntegration {
     fn default() -> Self {
-        Self { hooks: true, approvals: true, background: true }
+        Self { hooks: true, approvals: true, background: true, ide: true }
     }
 }
 
@@ -406,6 +408,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("compose", "cmd+shift+e"),
     // Lector en markdown de las respuestas del agente (con copiar en cada bloque de código).
     ("reader", "cmd+shift+m"),
+    // Mandarle a Claude la selección del terminal o la línea abierta en la revisión.
+    ("send_to_claude", "cmd+alt+k"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -568,6 +572,7 @@ interval_secs = 30
 hooks = true
 approvals = true
 background = true               # sesiones en segundo plano (claude agents)
+ide = true                      # nictalope como IDE de Claude: diff nativo de cada edición y contexto (⌘⌥K)
 
 # El mismo puente para Codex, agy y opencode abiertos desde nictalope (sin tocar su configuración):
 # trabajando / listo, archivos editados (choques y revisión) y último mensaje. Codex y opencode
@@ -640,6 +645,7 @@ kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en lo
 # reader = "cmd+shift+m"         # leer las respuestas del agente en markdown
 # broadcast = "cmd+alt+enter"    # sin atajo de fábrica: enviar lo mismo a los paneles elegidos (⌘ + clic en el sidebar)
 # project_layout = "cmd+alt+l"   # sin atajo de fábrica: abrir el layout del proyecto (.nictalope.toml)
+# send_to_claude = "cmd+alt+k"   # mandarle a Claude la selección o la línea de la revisión
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"

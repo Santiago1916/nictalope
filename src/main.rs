@@ -14,6 +14,7 @@ mod composer;
 mod config;
 mod finder;
 mod i18n;
+mod ide;
 mod image;
 mod keys;
 mod layout;

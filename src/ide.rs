@@ -1,0 +1,1026 @@
+//! nictalope como «IDE» de Claude Code: el mismo protocolo que usan la extensión de VS Code y
+//! claudecode.nvim (un servidor WebSocket local que habla MCP / JSON-RPC 2.0).
+//!
+//! - Cada `claude` lanzado desde un panel tiene su propio servidor en `127.0.0.1` (así se sabe de
+//!   qué panel viene cada pedido) y un lock file `<CLAUDE_CONFIG_DIR o ~/.claude>/ide/<puerto>.lock`
+//!   con el pid, la carpeta, el nombre del IDE y un token; Claude lo encuentra por
+//!   `CLAUDE_CODE_SSE_PORT` y se autentica con el header `x-claude-code-ide-authorization`.
+//! - `openDiff` es bloqueante: el pedido se le pasa a la interfaz, que muestra el diff con
+//!   Aceptar / Rechazar y contesta `FILE_SAVED` (con el contenido) o `DIFF_REJECTED`. Claude escribe
+//!   el archivo; nictalope no lo toca.
+//! - nictalope le manda contexto a Claude con `selection_changed` y `at_mentioned`.
+//!
+//! Protocolo: <https://github.com/coder/claudecode.nvim/blob/main/PROTOCOL.md>.
+
+use std::collections::HashMap;
+use std::io::{self, ErrorKind};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tungstenite::Message;
+use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+
+use crate::layout::PaneId;
+use crate::review::{FileDiff, FileStatus, Line, LineKind};
+
+/// Así aparece en `/ide` de Claude.
+pub const IDE_NAME: &str = "nictalope";
+const AUTH_HEADER: &str = "x-claude-code-ide-authorization";
+/// Versión de MCP si Claude no dice la suya.
+const MCP_VERSION: &str = "2025-03-26";
+/// Cada cuánto mira la conexión si hay algo para mandarle a Claude.
+const POLL: Duration = Duration::from_millis(40);
+/// Líneas de contexto alrededor de cada cambio.
+const CONTEXT: usize = 3;
+/// Tope de líneas del diff (como en el modo revisión).
+const MAX_LINES: usize = 4000;
+/// Más allá de esta distancia de edición el diff se muestra como «todo lo de en medio cambió».
+const MAX_EDIT: usize = 2000;
+/// Archivos más grandes no se leen para el diff.
+const MAX_FILE: u64 = 4 * 1024 * 1024;
+
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Lo que el servidor le pide a la interfaz.
+pub enum Event {
+    Connected {
+        pane: PaneId,
+    },
+    Disconnected {
+        pane: PaneId,
+    },
+    /// Claude propone una edición y espera la decisión.
+    OpenDiff {
+        pane: PaneId,
+        client: u64,
+        diff: Box<DiffRequest>,
+        reply: Reply,
+    },
+    /// Claude cierra un diff (p. ej. porque se respondió en su terminal).
+    CloseTab {
+        pane: PaneId,
+        client: u64,
+        tab: String,
+    },
+    CloseAll {
+        pane: PaneId,
+        client: u64,
+    },
+    OpenFile {
+        path: PathBuf,
+        line: Option<u32>,
+    },
+}
+
+pub struct DiffRequest {
+    pub tab: String,
+    /// Contenido propuesto: es lo que vuelve con `FILE_SAVED`.
+    pub contents: String,
+    /// El diff ya armado (ruta corta, líneas, +/−).
+    pub file: FileDiff,
+}
+
+/// Respuesta pendiente a un pedido de Claude; se manda por la conexión que lo hizo.
+pub struct Reply {
+    id: Value,
+    out: Sender<String>,
+    /// Pestaña de diff que se da por cerrada al contestar.
+    tab: Option<(Arc<Mutex<Shared>>, u64, String)>,
+}
+
+impl Reply {
+    fn send(self, result: Value) {
+        if let Some((shared, client, tab)) = &self.tab {
+            lock(shared).tabs.retain(|(c, t)| !(c == client && t == tab));
+        }
+        let _ = self.out.send(json!({"jsonrpc": "2.0", "id": self.id, "result": result}).to_string());
+    }
+
+    /// El usuario aceptó: Claude escribe `contents` en el archivo.
+    pub fn accept(self, contents: &str) {
+        self.send(texts(&["FILE_SAVED", contents]));
+    }
+
+    pub fn reject(self, tab: &str) {
+        self.send(texts(&["DIFF_REJECTED", tab]));
+    }
+
+    /// Claude cerró el diff por su cuenta (se respondió en su terminal): ni sí ni no.
+    pub fn closed(self) {
+        self.send(text("TAB_CLOSED"));
+    }
+}
+
+fn texts(items: &[&str]) -> Value {
+    json!({"content": items.iter().map(|t| json!({"type": "text", "text": t})).collect::<Vec<_>>()})
+}
+
+fn text(s: impl Into<String>) -> Value {
+    json!({"content": [{"type": "text", "text": s.into()}]})
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Estado que comparten las conexiones de un servidor.
+#[derive(Default)]
+pub struct Shared {
+    folder: PathBuf,
+    /// Última selección mandada (para `getCurrentSelection` / `getLatestSelection`).
+    selection: Option<Value>,
+    /// Conexiones abiertas: su id y por dónde se les escribe.
+    clients: Vec<(u64, Sender<String>)>,
+    /// Diffs abiertos (cliente, `tab_name`), para `closeAllDiffTabs`.
+    tabs: Vec<(u64, String)>,
+}
+
+/// Servidor de un panel. Al soltarlo se cierra y se borra su lock file.
+pub struct Server {
+    pub port: u16,
+    lock: PathBuf,
+    shared: Arc<Mutex<Shared>>,
+    stop: Arc<AtomicBool>,
+}
+
+static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
+
+impl Server {
+    /// Abre el servidor del panel `pane` y escribe su lock file en `lock_dir` (`…/.claude/ide`).
+    pub fn start(pane: PaneId, folder: PathBuf, lock_dir: &Path, tx: Sender<Event>, wake: Wake) -> io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        let lock = write_lock(lock_dir, port, &folder, &token)?;
+        let shared = Arc::new(Mutex::new(Shared { folder, ..Default::default() }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sh, st) = (shared.clone(), stop.clone());
+        let spawned = std::thread::Builder::new().name(format!("nictalope-ide-{pane}")).spawn(move || {
+            for stream in listener.incoming() {
+                if st.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(stream) = stream else { continue };
+                let conn = Conn {
+                    pane,
+                    client: NEXT_CLIENT.fetch_add(1, Ordering::Relaxed),
+                    tx: tx.clone(),
+                    shared: sh.clone(),
+                    wake: wake.clone(),
+                    stop: st.clone(),
+                };
+                let token = token.clone();
+                let _ = std::thread::Builder::new().name("nictalope-ide-conn".into()).spawn(move || conn.serve(stream, &token));
+            }
+        });
+        if let Err(e) = spawned {
+            let _ = std::fs::remove_file(&lock);
+            return Err(e);
+        }
+        Ok(Self { port, lock, shared, stop })
+    }
+
+    pub fn connected(&self) -> bool {
+        !lock(&self.shared).clients.is_empty()
+    }
+
+    /// Notificación a todos los Claude conectados a este panel.
+    pub fn notify(&self, method: &str, params: Value) -> bool {
+        let msg = json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string();
+        let sh = lock(&self.shared);
+        sh.clients.iter().filter(|(_, out)| out.send(msg.clone()).is_ok()).count() > 0
+    }
+
+    /// Le muestra a Claude una selección (`text` vacío la borra) y la deja para `getLatestSelection`.
+    pub fn select(&self, file: &Path, text: &str) -> bool {
+        let mut params = selection(file, text);
+        if text.is_empty()
+            && let Some(o) = params.as_object_mut()
+        {
+            // Sin archivo: si no, Claude lo toma como «archivo abierto» y lo adjunta al próximo prompt.
+            o.remove("filePath");
+            o.remove("fileUrl");
+        }
+        lock(&self.shared).selection = (!text.is_empty()).then(|| params.clone());
+        self.notify("selection_changed", params)
+    }
+
+    /// `@archivo#L<a>-<b>` en el prompt de Claude (`line_*` desde 1; se mandan desde 0).
+    pub fn mention(&self, file: &Path, line_start: Option<u32>, line_end: Option<u32>) -> bool {
+        let mut params = json!({"filePath": file.to_string_lossy()});
+        if let Some(a) = line_start {
+            params["lineStart"] = json!(a.saturating_sub(1));
+            params["lineEnd"] = json!(line_end.unwrap_or(a).max(a).saturating_sub(1));
+        }
+        self.notify("at_mentioned", params)
+    }
+
+    #[cfg(test)]
+    pub fn lock_path(&self) -> &Path {
+        &self.lock
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = std::fs::remove_file(&self.lock);
+        // Despierta al hilo que espera conexiones para que vea `stop` y termine.
+        let _ = TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_millis(200));
+    }
+}
+
+/// Los parámetros de `selection_changed` (posiciones desde 0, `end` exclusivo como en VS Code).
+fn selection(file: &Path, text: &str) -> Value {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let last = lines.len().saturating_sub(1);
+    let end_char = lines.last().map(|l| l.len()).unwrap_or(0);
+    json!({
+        "text": text,
+        "filePath": file.to_string_lossy(),
+        "fileUrl": file_url(file),
+        "selection": {
+            "start": {"line": 0, "character": 0},
+            "end": {"line": last, "character": end_char},
+            "isEmpty": text.is_empty(),
+        }
+    })
+}
+
+fn file_url(p: &Path) -> String {
+    format!("file://{}", p.to_string_lossy())
+}
+
+/// Carpeta de los lock files: la de la cuenta del panel o la normal (`$CLAUDE_CONFIG_DIR`, `~/.claude`).
+pub fn lock_dir(claude_dir: Option<&Path>) -> Option<PathBuf> {
+    let base = match claude_dir {
+        Some(d) => d.to_path_buf(),
+        None => std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))?,
+    };
+    Some(base.join("ide"))
+}
+
+/// Escribe `<dir>/<puerto>.lock` (0600, en una carpeta 0700) de una vez: primero a un temporal.
+fn write_lock(dir: &Path, port: u16, folder: &Path, token: &str) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let body = json!({
+        "pid": std::process::id(),
+        "workspaceFolders": [folder.to_string_lossy()],
+        "ideName": IDE_NAME,
+        "transport": "ws",
+        "runningInWindows": cfg!(windows),
+        "authToken": token,
+    });
+    let path = dir.join(format!("{port}.lock"));
+    let tmp = dir.join(format!(".{port}.lock.{}", std::process::id()));
+    std::fs::write(&tmp, body.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
+/// Comparación de tokens que no se corta en el primer byte distinto.
+fn same_token(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+// ------------------------------------------------------------------ una conexión
+
+struct Conn {
+    pane: PaneId,
+    client: u64,
+    tx: Sender<Event>,
+    shared: Arc<Mutex<Shared>>,
+    wake: Wake,
+    stop: Arc<AtomicBool>,
+}
+
+impl Conn {
+    fn emit(&self, ev: Event) {
+        let _ = self.tx.send(ev);
+        (self.wake)();
+    }
+
+    fn serve(self, stream: TcpStream, token: &str) {
+        if self.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        debug("conexión nueva");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        // El tipo del error lo fija tungstenite.
+        #[allow(clippy::result_large_err)]
+        let auth = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
+            let given = req.headers().get(AUTH_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");
+            debug(&format!("handshake: token {}", if same_token(given, token) { "ok" } else { "inválido" }));
+            if same_token(given, token) {
+                // Claude pide el subprotocolo `mcp`: se confirma.
+                let wants_mcp = req
+                    .headers()
+                    .get("sec-websocket-protocol")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.split(',').any(|p| p.trim() == "mcp"));
+                if wants_mcp {
+                    resp.headers_mut().insert("sec-websocket-protocol", tungstenite::http::HeaderValue::from_static("mcp"));
+                }
+                Ok(resp)
+            } else {
+                let mut deny = ErrorResponse::new(Some("unauthorized".into()));
+                *deny.status_mut() = tungstenite::http::StatusCode::UNAUTHORIZED;
+                Err(deny)
+            }
+        };
+        let mut ws = match tungstenite::accept_hdr(stream, auth) {
+            Ok(ws) => ws,
+            Err(e) => {
+                debug(&format!("handshake fallido: {e}"));
+                return;
+            }
+        };
+        let _ = ws.get_mut().set_read_timeout(Some(POLL));
+        let _ = ws.get_mut().set_nodelay(true);
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        lock(&self.shared).clients.push((self.client, out_tx.clone()));
+        self.emit(Event::Connected { pane: self.pane });
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                let _ = ws.close(None);
+                let _ = ws.flush();
+                break;
+            }
+            let mut failed = false;
+            while let Ok(msg) = out_rx.try_recv() {
+                if ws.send(Message::text(msg)).is_err() {
+                    failed = true;
+                    break;
+                }
+            }
+            if failed {
+                break;
+            }
+            match ws.read() {
+                Ok(Message::Text(t)) => {
+                    if let Some(answer) = self.handle(t.as_str(), &out_tx) {
+                        let _ = out_tx.send(answer);
+                    }
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    // Sin nada que leer: se aprovecha para mandar lo pendiente (pongs incluidos).
+                    let _ = ws.flush();
+                }
+                Err(_) => break,
+            }
+        }
+        {
+            let mut sh = lock(&self.shared);
+            sh.clients.retain(|(c, _)| *c != self.client);
+            sh.tabs.retain(|(c, _)| *c != self.client);
+        }
+        self.emit(Event::Disconnected { pane: self.pane });
+    }
+
+    /// Un mensaje JSON-RPC de Claude; devuelve la respuesta si se contesta ya.
+    fn handle(&self, raw: &str, out: &Sender<String>) -> Option<String> {
+        debug(&format!("← {}", raw.chars().take(300).collect::<String>()));
+        let Ok(msg) = serde_json::from_str::<Value>(raw) else {
+            return Some(error(Value::Null, -32700, "Parse error"));
+        };
+        let id = msg.get("id").cloned();
+        let method = msg["method"].as_str().unwrap_or("");
+        let params = &msg["params"];
+        let Some(id) = id.filter(|i| !i.is_null()) else {
+            // Notificaciones (`notifications/initialized`, `ide_connected`…): no llevan respuesta.
+            return None;
+        };
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion": params["protocolVersion"].as_str().unwrap_or(MCP_VERSION),
+                "capabilities": {"logging": {}, "prompts": {"listChanged": true}, "tools": {"listChanged": true}},
+                "serverInfo": {"name": IDE_NAME, "version": env!("CARGO_PKG_VERSION")},
+            }),
+            "ping" => json!({}),
+            "prompts/list" => json!({"prompts": []}),
+            "resources/list" => json!({"resources": []}),
+            "tools/list" => json!({"tools": tool_list()}),
+            "tools/call" => {
+                let name = params["name"].as_str().unwrap_or("");
+                let args = if params["arguments"].is_object() { params["arguments"].clone() } else { json!({}) };
+                match self.call(name, &args, id.clone(), out) {
+                    Ok(Some(r)) => r,
+                    Ok(None) => return None,
+                    Err((code, m)) => return Some(error(id, code, &m)),
+                }
+            }
+            _ => return Some(error(id, -32601, &format!("Method not found: {method}"))),
+        };
+        Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
+    }
+
+    /// Las herramientas. `Ok(None)`: la respuesta llega después (openDiff).
+    fn call(&self, name: &str, args: &Value, id: Value, out: &Sender<String>) -> Result<Option<Value>, (i64, String)> {
+        let path_arg = |k: &str| args[k].as_str().map(PathBuf::from);
+        let folder = lock(&self.shared).folder.clone();
+        let r = match name {
+            "openDiff" => {
+                let s =
+                    |k: &str| args[k].as_str().map(str::to_string).ok_or((-32602, format!("Missing required parameter: {k}")));
+                let (old, new, contents, tab) =
+                    (s("old_file_path")?, s("new_file_path")?, s("new_file_contents")?, s("tab_name")?);
+                let diff = build_request(Path::new(&old), Path::new(&new), contents, tab.clone(), &folder);
+                lock(&self.shared).tabs.push((self.client, tab.clone()));
+                let reply = Reply { id, out: out.clone(), tab: Some((self.shared.clone(), self.client, tab)) };
+                self.emit(Event::OpenDiff { pane: self.pane, client: self.client, diff: Box::new(diff), reply });
+                return Ok(None);
+            }
+            "close_tab" => {
+                let tab = args["tab_name"].as_str().unwrap_or("").to_string();
+                lock(&self.shared).tabs.retain(|(c, t)| !(*c == self.client && *t == tab));
+                self.emit(Event::CloseTab { pane: self.pane, client: self.client, tab });
+                text("TAB_CLOSED")
+            }
+            "closeAllDiffTabs" => {
+                let n = {
+                    let mut sh = lock(&self.shared);
+                    let before = sh.tabs.len();
+                    sh.tabs.retain(|(c, _)| *c != self.client);
+                    before - sh.tabs.len()
+                };
+                self.emit(Event::CloseAll { pane: self.pane, client: self.client });
+                text(format!("CLOSED_{n}_DIFF_TABS"))
+            }
+            "openFile" => {
+                let Some(path) = path_arg("filePath") else {
+                    return Err((-32602, "Missing required parameter: filePath".into()));
+                };
+                let path = if path.is_absolute() { path } else { folder.join(path) };
+                let line = args["startText"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .and_then(|needle| line_of(&std::fs::read_to_string(&path).ok()?, needle));
+                let shown = path.to_string_lossy().into_owned();
+                self.emit(Event::OpenFile { path: path.clone(), line });
+                if args["makeFrontmost"].as_bool().unwrap_or(true) {
+                    text(format!("Opened file: {shown}"))
+                } else {
+                    let lines = std::fs::read_to_string(&path).map(|t| t.lines().count()).unwrap_or(0);
+                    text(json!({"success": true, "filePath": shown, "languageId": "plaintext", "lineCount": lines}).to_string())
+                }
+            }
+            "getCurrentSelection" | "getLatestSelection" => {
+                let sel = lock(&self.shared).selection.clone();
+                match sel {
+                    Some(mut s) => {
+                        s["success"] = json!(true);
+                        text(s.to_string())
+                    }
+                    None if name == "getCurrentSelection" => {
+                        text(json!({"success": false, "message": "No active editor found"}).to_string())
+                    }
+                    None => text(json!({"success": false, "message": "No selection available"}).to_string()),
+                }
+            }
+            "getOpenEditors" => text(json!({"tabs": []}).to_string()),
+            "getWorkspaceFolders" => {
+                let p = folder.to_string_lossy().into_owned();
+                let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+                text(
+                    json!({"success": true, "folders": [{"name": name, "uri": file_url(&folder), "path": p}], "rootPath": p})
+                        .to_string(),
+                )
+            }
+            "getDiagnostics" => text("[]"),
+            "checkDocumentDirty" | "saveDocument" => {
+                let p = args["filePath"].as_str().unwrap_or("");
+                // nictalope no tiene buffers: nada queda sin guardar.
+                text(json!({"success": false, "message": format!("Document not open: {p}")}).to_string())
+            }
+            _ => return Err((-32601, format!("Tool not found: {name}"))),
+        };
+        Ok(Some(r))
+    }
+}
+
+/// Con `NICTALOPE_IDE_DEBUG=1`, el protocolo se anota en la salida de error (sin contenidos largos).
+fn debug(msg: &str) {
+    if std::env::var_os("NICTALOPE_IDE_DEBUG").is_some() {
+        eprintln!("[ide] {msg}");
+    }
+}
+
+fn error(id: Value, code: i64, message: &str) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
+}
+
+/// Primera línea (desde 1) donde aparece `needle`.
+fn line_of(text: &str, needle: &str) -> Option<u32> {
+    let at = text.find(needle)?;
+    Some(text[..at].matches('\n').count() as u32 + 1)
+}
+
+/// Las herramientas que se le ofrecen a Claude (`close_tab` no se lista: es interna, como en VS Code).
+fn tool_list() -> Value {
+    let path = |d: &str| json!({"type": "string", "description": d});
+    let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
+    json!([
+        {"name": "openDiff", "description": "Open a diff view comparing old file content with new file content",
+         "inputSchema": obj(json!({
+            "old_file_path": path("Path to the old file to compare"),
+            "new_file_path": path("Path to the new file to compare"),
+            "new_file_contents": path("Contents for the new file version"),
+            "tab_name": path("Name for the diff tab/view"),
+         }), &["old_file_path", "new_file_path", "new_file_contents", "tab_name"])},
+        {"name": "openFile", "description": "Open a file in the editor and optionally select a range of text",
+         "inputSchema": obj(json!({
+            "filePath": path("Path to the file to open"),
+            "preview": {"type": "boolean", "default": false},
+            "startText": path("Text pattern to find the selection start"),
+            "endText": path("Text pattern to find the selection end"),
+            "selectToEndOfLine": {"type": "boolean", "default": false},
+            "makeFrontmost": {"type": "boolean", "default": true},
+         }), &["filePath"])},
+        {"name": "getCurrentSelection", "description": "Get the current text selection in the active editor", "inputSchema": obj(json!({}), &[])},
+        {"name": "getLatestSelection", "description": "Get the most recent text selection (even if not in the active editor)", "inputSchema": obj(json!({}), &[])},
+        {"name": "getOpenEditors", "description": "Get information about currently open editors", "inputSchema": obj(json!({}), &[])},
+        {"name": "getWorkspaceFolders", "description": "Get all workspace folders currently open in the IDE", "inputSchema": obj(json!({}), &[])},
+        {"name": "getDiagnostics", "description": "Get language diagnostics from the editor",
+         "inputSchema": obj(json!({"uri": path("Optional file URI to get diagnostics for")}), &[])},
+        {"name": "checkDocumentDirty", "description": "Check if a document has unsaved changes (is dirty)",
+         "inputSchema": obj(json!({"filePath": path("Path to the file to check")}), &["filePath"])},
+        {"name": "saveDocument", "description": "Save a document with unsaved changes",
+         "inputSchema": obj(json!({"filePath": path("Path to the file to save")}), &["filePath"])},
+        {"name": "closeAllDiffTabs", "description": "Close all diff tabs in the editor", "inputSchema": obj(json!({}), &[])},
+    ])
+}
+
+/// Arma el diff de una propuesta: lo que hay en disco contra `contents`.
+fn build_request(old: &Path, new: &Path, contents: String, tab: String, folder: &Path) -> DiffRequest {
+    let exists = old.is_file();
+    let big = std::fs::metadata(old).map(|m| m.len() > MAX_FILE).unwrap_or(false);
+    let before =
+        if exists && !big { std::fs::read(old).ok().map(|b| String::from_utf8(b).ok()) } else { Some(Some(String::new())) };
+    // Ruta corta, relativa a la carpeta del panel (`/tmp` y `/private/tmp` cuentan como la misma).
+    let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    let shown = new
+        .strip_prefix(folder)
+        .or_else(|_| new.strip_prefix(&real))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| new.to_string_lossy().into_owned());
+    let mut file = match before {
+        Some(Some(old_text)) if !big => line_diff(&shown, &old_text, &contents),
+        _ => {
+            let mut f = line_diff(&shown, "", "");
+            f.binary = true;
+            f
+        }
+    };
+    if !exists {
+        file.status = FileStatus::Added;
+    }
+    DiffRequest { tab, contents, file }
+}
+
+// ------------------------------------------------------------------ diff de líneas
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Eq(usize, usize),
+    Del(usize),
+    Ins(usize),
+}
+
+/// Diff unificado de `old` contra `new` como el que dibuja el modo revisión.
+pub fn line_diff(path: &str, old: &str, new: &str) -> FileDiff {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let ops = diff_ops(&a, &b);
+    let mut f = FileDiff {
+        path: path.to_string(),
+        status: FileStatus::Modified,
+        added: 0,
+        removed: 0,
+        lines: Vec::new(),
+        binary: false,
+        truncated: false,
+        by_agent: true,
+    };
+    // Qué operaciones se muestran: los cambios y `CONTEXT` líneas iguales a cada lado.
+    let changed: Vec<usize> = ops.iter().enumerate().filter(|(_, o)| !matches!(o, Op::Eq(..))).map(|(i, _)| i).collect();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for &i in &changed {
+        let (s, e) = (i.saturating_sub(CONTEXT), (i + CONTEXT + 1).min(ops.len()));
+        match ranges.last_mut() {
+            Some(last) if s <= last.1 => last.1 = e,
+            _ => ranges.push((s, e)),
+        }
+    }
+    let line_no = |op: &Op| match *op {
+        Op::Eq(i, j) => (Some(i as u32 + 1), Some(j as u32 + 1)),
+        Op::Del(i) => (Some(i as u32 + 1), None),
+        Op::Ins(j) => (None, Some(j as u32 + 1)),
+    };
+    for (s, e) in ranges {
+        let part = &ops[s..e];
+        let old_n = part.iter().filter(|o| !matches!(o, Op::Ins(_))).count();
+        let new_n = part.iter().filter(|o| !matches!(o, Op::Del(_))).count();
+        // Dónde empieza el tramo en cada lado (las líneas de antes de él).
+        let old_before = ops[..s].iter().filter(|o| !matches!(o, Op::Ins(_))).count();
+        let new_before = ops[..s].iter().filter(|o| !matches!(o, Op::Del(_))).count();
+        let start = |before: usize, n: usize| if n == 0 { before } else { before + 1 };
+        f.lines.push(Line {
+            kind: LineKind::Hunk,
+            old: None,
+            new: None,
+            text: format!("@@ -{},{old_n} +{},{new_n} @@", start(old_before, old_n), start(new_before, new_n)),
+        });
+        for op in part {
+            let (o, n) = line_no(op);
+            let (kind, t) = match *op {
+                Op::Eq(i, _) => (LineKind::Context, a[i]),
+                Op::Del(i) => (LineKind::Removed, a[i]),
+                Op::Ins(j) => (LineKind::Added, b[j]),
+            };
+            if f.lines.len() < MAX_LINES {
+                f.lines.push(Line { kind, old: o, new: n, text: t.to_string() });
+            } else {
+                f.truncated = true;
+            }
+        }
+    }
+    f.added = ops.iter().filter(|o| matches!(o, Op::Ins(_))).count();
+    f.removed = ops.iter().filter(|o| matches!(o, Op::Del(_))).count();
+    f
+}
+
+/// Prefijo y sufijo comunes aparte; lo de en medio, con Myers.
+fn diff_ops(a: &[&str], b: &[&str]) -> Vec<Op> {
+    let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let (ma, mb) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
+    let mut ops: Vec<Op> = (0..pre).map(|i| Op::Eq(i, i)).collect();
+    let middle = myers(ma, mb, MAX_EDIT).unwrap_or_else(|| {
+        // Demasiado distinto: todo lo de en medio sale y entra.
+        (0..ma.len()).map(Op::Del).chain((0..mb.len()).map(Op::Ins)).collect()
+    });
+    ops.extend(middle.into_iter().map(|o| match o {
+        Op::Eq(i, j) => Op::Eq(i + pre, j + pre),
+        Op::Del(i) => Op::Del(i + pre),
+        Op::Ins(j) => Op::Ins(j + pre),
+    }));
+    ops.extend((0..suf).map(|k| Op::Eq(a.len() - suf + k, b.len() - suf + k)));
+    ops
+}
+
+/// Myers (O(ND)): el camino más corto de ediciones; `None` si hacen falta más de `max_d`.
+fn myers(a: &[&str], b: &[&str], max_d: usize) -> Option<Vec<Op>> {
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    let max = (n + m) as usize;
+    if max == 0 {
+        return Some(Vec::new());
+    }
+    let off = max as isize;
+    let mut v = vec![0isize; 2 * max + 2];
+    // Por cada paso d, los x alcanzados en las diagonales -d..=d.
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    for d in 0..=(max.min(max_d) as isize) {
+        let mut k = -d;
+        while k <= d {
+            let at = |k: isize| (off + k) as usize;
+            let mut x = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) { v[at(k + 1)] } else { v[at(k - 1)] + 1 };
+            let mut y = x - k;
+            while x < n && y < m && a[x as usize] == b[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[at(k)] = x;
+            if x >= n && y >= m {
+                trace.push(v[at(-d)..=at(d)].to_vec());
+                return Some(backtrack(&trace, n, m));
+            }
+            k += 2;
+        }
+        trace.push(v[(off - d) as usize..=(off + d) as usize].to_vec());
+    }
+    None
+}
+
+fn backtrack(trace: &[Vec<isize>], n: isize, m: isize) -> Vec<Op> {
+    let (mut x, mut y) = (n, m);
+    let mut ops = Vec::new();
+    for d in (1..trace.len()).rev() {
+        let di = d as isize;
+        let prev = &trace[d - 1];
+        let get = |k: isize| prev[(k + di - 1) as usize];
+        let k = x - y;
+        let pk = if k == -di || (k != di && get(k - 1) < get(k + 1)) { k + 1 } else { k - 1 };
+        let px = get(pk);
+        let py = px - pk;
+        while x > px && y > py {
+            ops.push(Op::Eq((x - 1) as usize, (y - 1) as usize));
+            x -= 1;
+            y -= 1;
+        }
+        if x == px {
+            ops.push(Op::Ins((y - 1) as usize));
+        } else {
+            ops.push(Op::Del((x - 1) as usize));
+        }
+        x = px;
+        y = py;
+    }
+    while x > 0 && y > 0 {
+        ops.push(Op::Eq((x - 1) as usize, (y - 1) as usize));
+        x -= 1;
+        y -= 1;
+    }
+    ops.reverse();
+    ops
+}
+
+// ------------------------------------------------------------------ lo que guarda la interfaz
+
+/// Una edición esperando la decisión del usuario. Si se descarta sin decidir (se cerró el panel o
+/// la app), Claude recibe `DIFF_REJECTED` para no quedarse esperando.
+pub struct Pending {
+    pub pane: PaneId,
+    pub client: u64,
+    pub diff: Box<DiffRequest>,
+    pub reply: Option<Reply>,
+    pub at: Instant,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(r) = self.reply.take() {
+            r.reject(&self.diff.tab);
+        }
+    }
+}
+
+/// Servidores de los paneles, eventos y la cola de diffs.
+pub struct Hub {
+    pub servers: HashMap<PaneId, Server>,
+    pub tx: Sender<Event>,
+    pub rx: Receiver<Event>,
+    pub wake: Wake,
+    pub queue: Vec<Pending>,
+    /// El diff se muestra (Esc lo esconde sin decidir; queda en la tarjeta del sidebar).
+    pub shown: bool,
+    /// Orden en que se conectaron los paneles (el último es el destino por defecto del contexto).
+    pub recent: Vec<PaneId>,
+    /// Paneles a los que se les mandó una selección: (archivo, ¿ya vio un turno?).
+    pub selections: HashMap<PaneId, (PathBuf, bool)>,
+    /// Ganchos de demo ya disparados.
+    pub dev_done: Vec<&'static str>,
+}
+
+impl Hub {
+    pub fn new(wake: Wake) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            servers: HashMap::new(),
+            tx,
+            rx,
+            wake,
+            queue: Vec::new(),
+            shown: false,
+            recent: Vec::new(),
+            selections: HashMap::new(),
+            dev_done: Vec::new(),
+        }
+    }
+
+    /// Abre el servidor de un panel y devuelve las variables para su `claude`.
+    pub fn open(&mut self, pane: PaneId, folder: PathBuf, claude_dir: Option<&Path>) -> Option<HashMap<String, String>> {
+        let dir = lock_dir(claude_dir)?;
+        let server = Server::start(pane, folder, &dir, self.tx.clone(), self.wake.clone()).ok()?;
+        let mut env = HashMap::new();
+        env.insert("CLAUDE_CODE_SSE_PORT".into(), server.port.to_string());
+        env.insert("ENABLE_IDE_INTEGRATION".into(), "true".into());
+        self.servers.insert(pane, server);
+        Some(env)
+    }
+
+    pub fn connected(&self, pane: PaneId) -> bool {
+        self.servers.get(&pane).is_some_and(Server::connected)
+    }
+
+    /// Se cierran los servidores (y se borran sus lock files); los diffs pendientes se rechazan.
+    pub fn shutdown(&mut self) {
+        self.queue.clear();
+        self.servers.clear();
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tungstenite::client::IntoClientRequest;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nictalope-ide-test-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn token_of(lock: &Path) -> String {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(lock).unwrap()).unwrap();
+        v["authToken"].as_str().unwrap().to_string()
+    }
+
+    type Ws = tungstenite::WebSocket<TcpStream>;
+
+    fn connect(port: u16, token: Option<&str>) -> Result<Ws, tungstenite::Error> {
+        let mut req = format!("ws://127.0.0.1:{port}").into_client_request().unwrap();
+        if let Some(t) = token {
+            req.headers_mut().insert(AUTH_HEADER, t.parse().unwrap());
+        }
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        tungstenite::client(req, stream).map(|(ws, _)| ws).map_err(|e| match e {
+            tungstenite::HandshakeError::Failure(e) => e,
+            tungstenite::HandshakeError::Interrupted(_) => tungstenite::Error::ConnectionClosed,
+        })
+    }
+
+    fn rpc(ws: &mut Ws, id: u64, method: &str, params: Value) -> Value {
+        ws.send(Message::text(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string())).unwrap();
+        loop {
+            let m = ws.read().unwrap();
+            if let Message::Text(t) = m {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["id"] == json!(id) {
+                    return v;
+                }
+            }
+        }
+    }
+
+    fn start(name: &str) -> (Server, Receiver<Event>, PathBuf) {
+        let dir = temp(name);
+        let (tx, rx) = mpsc::channel();
+        let s = Server::start(7, dir.clone(), &dir.join("ide"), tx, Arc::new(|| {})).unwrap();
+        (s, rx, dir)
+    }
+
+    #[test]
+    fn writes_and_removes_the_lock_file() {
+        let (s, _rx, dir) = start("lock");
+        let lock = dir.join("ide").join(format!("{}.lock", s.port));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&lock).unwrap()).unwrap();
+        assert_eq!(v["ideName"], IDE_NAME);
+        assert_eq!(v["transport"], "ws");
+        assert_eq!(v["pid"], std::process::id());
+        assert_eq!(v["workspaceFolders"][0], dir.to_string_lossy().as_ref());
+        assert!(v["authToken"].as_str().unwrap().len() >= 32);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        drop(s);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn rejects_a_wrong_token() {
+        let (s, _rx, _dir) = start("auth");
+        assert!(connect(s.port, Some("not-the-token")).is_err());
+        assert!(connect(s.port, None).is_err());
+        assert!(!s.connected());
+    }
+
+    #[test]
+    fn speaks_mcp_and_answers_open_diff() {
+        let (s, rx, dir) = start("proto");
+        let file = dir.join("hola.txt");
+        std::fs::write(&file, "uno\ndos\ntres\n").unwrap();
+        let mut ws = connect(s.port, Some(&token_of(s.lock_path()))).unwrap();
+
+        let init = rpc(&mut ws, 1, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
+        assert_eq!(init["result"]["serverInfo"]["name"], IDE_NAME);
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::Connected { pane: 7 })));
+
+        let tools = rpc(&mut ws, 2, "tools/list", json!({}));
+        let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        for t in ["openDiff", "openFile", "getWorkspaceFolders", "getDiagnostics", "getCurrentSelection", "closeAllDiffTabs"] {
+            assert!(names.contains(&t), "falta {t}");
+        }
+
+        let folders = rpc(&mut ws, 3, "tools/call", json!({"name": "getWorkspaceFolders", "arguments": {}}));
+        let inner: Value = serde_json::from_str(folders["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(inner["rootPath"], dir.to_string_lossy().as_ref());
+
+        // openDiff no contesta hasta que la interfaz decide.
+        let path = file.to_string_lossy();
+        let call = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "openDiff", "arguments": {
+            "old_file_path": path, "new_file_path": path, "new_file_contents": "uno\nDOS\ntres\n", "tab_name": "t1"}}});
+        ws.send(Message::text(call.to_string())).unwrap();
+        let (diff, reply) = loop {
+            match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                Event::OpenDiff { diff, reply, .. } => break (diff, reply),
+                _ => continue,
+            }
+        };
+        assert_eq!(diff.file.path, "hola.txt");
+        assert_eq!((diff.file.added, diff.file.removed), (1, 1));
+        reply.accept(&diff.contents);
+        let answer = loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                break serde_json::from_str::<Value>(t.as_str()).unwrap();
+            }
+        };
+        assert_eq!(answer["id"], 4);
+        assert_eq!(answer["result"]["content"][0]["text"], "FILE_SAVED");
+        assert_eq!(answer["result"]["content"][1]["text"], "uno\nDOS\ntres\n");
+        // nictalope no escribe el archivo: eso lo hace Claude.
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "uno\ndos\ntres\n");
+
+        // Rechazar y cerrar.
+        let call = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "openDiff", "arguments": {
+            "old_file_path": path, "new_file_path": path, "new_file_contents": "x\n", "tab_name": "t2"}}});
+        ws.send(Message::text(call.to_string())).unwrap();
+        let reply = loop {
+            if let Event::OpenDiff { reply, .. } = rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                break reply;
+            }
+        };
+        reply.reject("t2");
+        let answer = loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                break serde_json::from_str::<Value>(t.as_str()).unwrap();
+            }
+        };
+        assert_eq!(answer["result"]["content"][0]["text"], "DIFF_REJECTED");
+        let closed = rpc(&mut ws, 6, "tools/call", json!({"name": "close_tab", "arguments": {"tab_name": "t2"}}));
+        assert_eq!(closed["result"]["content"][0]["text"], "TAB_CLOSED");
+
+        // Contexto hacia Claude.
+        assert!(s.mention(&file, Some(2), Some(3)));
+        let note = loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                break serde_json::from_str::<Value>(t.as_str()).unwrap();
+            }
+        };
+        assert_eq!(note["method"], "at_mentioned");
+        assert_eq!((note["params"]["lineStart"].as_u64(), note["params"]["lineEnd"].as_u64()), (Some(1), Some(2)));
+        assert!(s.select(&file, "a\nbc"));
+        let sel = rpc(&mut ws, 7, "tools/call", json!({"name": "getLatestSelection", "arguments": {}}));
+        let inner: Value = serde_json::from_str(sel["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(inner["text"], "a\nbc");
+        assert_eq!(inner["selection"]["end"]["line"], 1);
+
+        let unknown = rpc(&mut ws, 8, "tools/call", json!({"name": "executeCode", "arguments": {}}));
+        assert_eq!(unknown["error"]["code"], -32601);
+        drop(ws);
+    }
+
+    #[test]
+    fn diffs_lines_like_git() {
+        let f = line_diff("a.rs", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", "a\nb\nc\nd\nE\nf\ng\nh\ni\nj\nk\n");
+        assert_eq!((f.added, f.removed), (2, 1));
+        let shown: Vec<String> = f
+            .lines
+            .iter()
+            .map(|l| match l.kind {
+                LineKind::Hunk => l.text.clone(),
+                LineKind::Added => format!("+{}", l.text),
+                LineKind::Removed => format!("-{}", l.text),
+                LineKind::Context => format!(" {}", l.text),
+            })
+            .collect();
+        assert_eq!(shown, ["@@ -2,9 +2,10 @@", " b", " c", " d", "-e", "+E", " f", " g", " h", " i", " j", "+k"]);
+        let removed = f.lines.iter().find(|l| l.kind == LineKind::Removed).unwrap();
+        assert_eq!((removed.old, removed.new), (Some(5), None));
+        // Archivo nuevo y archivo vaciado.
+        let n = line_diff("n", "", "x\ny\n");
+        assert_eq!(n.lines[0].text, "@@ -0,0 +1,2 @@");
+        let e = line_diff("e", "x\n", "");
+        assert_eq!(e.lines[0].text, "@@ -1,1 +0,0 @@");
+        // Dos cambios lejanos: dos tramos.
+        let old: String = (0..40).map(|i| format!("linea {i}\n")).collect();
+        let new = old.replace("linea 3\n", "tres\n").replace("linea 30\n", "treinta\n");
+        assert_eq!(line_diff("x", &old, &new).lines.iter().filter(|l| l.kind == LineKind::Hunk).count(), 2);
+        // Myers encuentra el camino mínimo.
+        let ops = diff_ops(&["a", "b", "c", "a", "b", "b", "a"], &["c", "b", "a", "b", "a", "c"]);
+        assert_eq!(ops.iter().filter(|o| !matches!(o, Op::Eq(..))).count(), 5);
+    }
+}
