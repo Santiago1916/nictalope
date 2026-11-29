@@ -407,12 +407,12 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 | Grabar el panel | ⌘⇧O |
 | Métricas de uso | ⌘⇧U |
 | Terminal rápida (si la activas) | ⌃\` (global, se cambia en `[quick_terminal] hotkey`) |
-| Siguiente tema | ⌘⌥T |
+| Siguiente tema | ⌘⌥T (Ctrl+Shift+Alt+Y en Linux y Windows) |
 | Tamaño de fuente | ⌘= / ⌘- / ⌘0 |
 | Limpiar pantalla e historial | ⌘K |
 | Abrir la config | ⌘, |
 
-En **Linux y Windows** el ⌘ de la tabla es **Ctrl+Shift** (Ctrl+Shift+T nueva pestaña, Ctrl+Shift+D dividir…), porque Ctrl+letra tiene que llegar al shell, y ⌘⇧ o ⌘⌥ suman Alt (⌘⇧R = Ctrl+Shift+Alt+R). Ctrl+C copia si hay texto seleccionado y si no interrumpe, Ctrl+Shift+C / Ctrl+Shift+V copian y pegan, y Alt+1…9 cambia de pestaña.
+En **Linux y Windows** el ⌘ de la tabla es **Ctrl+Shift** (Ctrl+Shift+T nueva pestaña, Ctrl+Shift+D dividir…), porque Ctrl+letra tiene que llegar al shell, y ⌘⇧ o ⌘⌥ suman Alt (⌘⇧R = Ctrl+Shift+Alt+R). Como ⌘⇧T y ⌘⌥T serían las mismas teclas, ahí «Siguiente tema» es Ctrl+Shift+Alt+Y. Ctrl+C copia si hay texto seleccionado y si no interrumpe, Ctrl+Shift+C / Ctrl+Shift+V copian y pegan, y Alt+1…9 cambia de pestaña.
 
 Todos se cambian en `[keys]`. En teclado español ⌥ escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: ⌥←/⌥→ saltan palabras igual.
 
