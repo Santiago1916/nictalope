@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
+use alacritty_terminal::term::TermMode;
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent,
     Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
@@ -130,6 +131,8 @@ pub struct App {
     /// Selección rápida con etiquetas (⌘E).
     hints: Option<(PaneId, Hints)>,
     patterns: Patterns,
+    /// Foco de la ventana en el cuadro anterior (para avisar a los programas que lo piden).
+    window_focus: bool,
     /// Tema elegido en el selector (se guarda en state.json).
     theme_override: Option<String>,
     /// Área de terminales del último frame (para abrir paneles con el tamaño correcto).
@@ -215,6 +218,7 @@ struct DevHooks {
     arranged: bool,
     palette: bool,
     action: bool,
+    injected: bool,
     shot: Option<PathBuf>,
 }
 
@@ -268,6 +272,7 @@ impl App {
             search_pane: None,
             hints: None,
             patterns: Patterns::new(),
+            window_focus: true,
             theme_override,
             last_area: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0)),
             last_saved: None,
@@ -2617,7 +2622,67 @@ impl App {
             if let Some(f) = &link {
                 marks.push(Mark { range: f.range.clone(), bg: None, fg: Some(self.ui.accent), underline: true });
             }
-            if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+            // El programa pidió el ratón (vim, htop, lazygit...): se le reportan clics, arrastre y
+            // rueda. Con ⇧ se selecciona texto como siempre, igual que en las demás terminales.
+            let mode = p.mode();
+            let mods = ui.input(|i| i.modifiers);
+            let mouse_mode = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift && link.is_none();
+            if mouse_mode {
+                for ev in ui.input(|i| i.events.clone()) {
+                    match ev {
+                        egui::Event::PointerButton { pos, button, pressed, .. }
+                            if inner.contains(pos) || (!pressed && p.mouse_held.is_some()) =>
+                        {
+                            let code = match button {
+                                egui::PointerButton::Primary => 0,
+                                egui::PointerButton::Middle => 1,
+                                egui::PointerButton::Secondary => 2,
+                                _ => continue,
+                            };
+                            let at = p.mouse_cell(inner, self.cell, pos);
+                            p.mouse_report(code, at, pressed, mods);
+                            p.mouse_held = pressed.then_some(code);
+                            if pressed {
+                                focus_to = Some(*id);
+                            }
+                        }
+                        egui::Event::PointerMoved(pos) if inner.contains(pos) => {
+                            let at = p.mouse_cell(inner, self.cell, pos);
+                            if p.mouse_last != Some(at) {
+                                p.mouse_last = Some(at);
+                                match p.mouse_held {
+                                    Some(b) if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => {
+                                        p.mouse_report(b + 32, at, true, mods)
+                                    }
+                                    None if mode.contains(TermMode::MOUSE_MOTION) => p.mouse_report(3 + 32, at, true, mods),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if resp.hovered()
+                    && let Some(pos) = ui.ctx().pointer_hover_pos()
+                {
+                    let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                    let acc = self.scroll_acc.entry(*id).or_default();
+                    *acc += dy;
+                    let lines = (*acc / self.cell.y).trunc() as i32;
+                    if lines != 0 {
+                        *acc -= lines as f32 * self.cell.y;
+                        let at = p.mouse_cell(inner, self.cell, pos);
+                        let wheel = if lines > 0 { 64 } else { 65 };
+                        for _ in 0..lines.unsigned_abs().min(10) {
+                            p.mouse_report(wheel, at, true, mods);
+                        }
+                    }
+                    ui.ctx().set_cursor_icon(CursorIcon::Default);
+                }
+            }
+            if mouse_mode {
+                // Ya lo manejó el programa.
+            } else if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
                 if let Some(f) = link.clone() {
                     open_link = Some((*id, f));
                 } else if let Some(pos) = pointer {
@@ -2631,7 +2696,8 @@ impl App {
                 }
                 focus_to = Some(*id);
             }
-            if resp.dragged()
+            if !mouse_mode
+                && resp.dragged()
                 && let Some(pos) = pointer
             {
                 p.mouse_drag(inner, self.cell, pos);
@@ -2639,7 +2705,7 @@ impl App {
             if ui.input(|i| i.pointer.primary_released()) {
                 p.mouse_up();
             }
-            if resp.hovered() {
+            if resp.hovered() && !mouse_mode {
                 let dy = ui.input(|i| i.smooth_scroll_delta.y);
                 if dy != 0.0 {
                     let acc = self.scroll_acc.entry(*id).or_default();
@@ -2824,6 +2890,54 @@ impl App {
                 })
             });
         }
+    }
+
+    /// NICTALOPE_DEMO_INPUT="shift+enter,ctrl+c,escape,a,click:3:1" a los NICTALOPE_DEMO_INPUT_MS:
+    /// eventos de teclado y ratón como si vinieran del sistema (prueban todo el camino, no solo los bytes).
+    fn dev_inject(&mut self, ui: &egui::Ui) {
+        let Some(started) = self.dev.started else { return };
+        let ms = std::env::var("NICTALOPE_DEMO_INPUT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(4000);
+        if self.dev.injected || started.elapsed() < Duration::from_millis(ms) {
+            return;
+        }
+        self.dev.injected = true;
+        let Ok(spec) = std::env::var("NICTALOPE_DEMO_INPUT") else { return };
+        let inner = self.last_area.shrink(self.cfg.window.padding);
+        let mut events = Vec::new();
+        for item in spec.split(',') {
+            if let Some(rest) = item.strip_prefix("click:") {
+                let mut it = rest.split(':').filter_map(|n| n.parse::<f32>().ok());
+                let (Some(col), Some(row)) = (it.next(), it.next()) else { continue };
+                let pos = inner.min + vec2((col + 0.5) * self.cell.x, (row + 0.5) * self.cell.y);
+                events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                }
+                continue;
+            }
+            let mut m = egui::Modifiers::default();
+            let mut key = None;
+            for part in item.split('+') {
+                match part {
+                    "shift" => m.shift = true,
+                    "ctrl" => m.ctrl = true,
+                    "alt" => m.alt = true,
+                    k => key = crate::keys::parse_key_name(k),
+                }
+            }
+            if let Some(key) = key {
+                events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: m });
+                if item.len() == 1 {
+                    events.push(egui::Event::Text(item.to_string()));
+                }
+            }
+        }
+        ui.ctx().input_mut(|i| i.events.extend(events));
     }
 
     fn dev_hooks(&mut self) {
@@ -3175,14 +3289,20 @@ impl App {
                             }
                         }
                         egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                            // Solo se descarta el texto de esta misma tecla, no el que venga después en el cuadro.
+                            suppress_text = false;
                             if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
                                 p.write(bytes);
-                                if (modifiers.alt && opt_alt) || modifiers.ctrl {
-                                    suppress_text = true;
-                                }
+                                // Con el protocolo kitty en «todas las teclas», la letra ya fue como escape.
+                                let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+                                suppress_text = (modifiers.alt && opt_alt) || modifiers.ctrl || all_keys;
                             }
                         }
-                        egui::Event::Text(t) if !suppress_text && !had_ime => p.write(t.into_bytes()),
+                        egui::Event::Text(t) => {
+                            if !std::mem::take(&mut suppress_text) && !had_ime {
+                                p.write(t.into_bytes());
+                            }
+                        }
                         egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
                         egui::Event::Paste(t) => {
                             let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
@@ -3201,7 +3321,7 @@ impl App {
                                 self.ctx.copy_text(s);
                                 p.clear_selection();
                             }
-                            (false, None) => p.write(vec![0x03]),
+                            (false, None) => p.write(ctrl_letter(mode, b'c')),
                         },
                         egui::Event::Cut => {
                             if IS_MAC {
@@ -3209,7 +3329,7 @@ impl App {
                                     self.ctx.copy_text(s);
                                 }
                             } else {
-                                p.write(vec![0x18]);
+                                p.write(ctrl_letter(mode, b'x'));
                             }
                         }
                         _ => {}
@@ -3234,7 +3354,17 @@ impl eframe::App for App {
             self.reload_config();
         }
         self.drain_events();
+        self.dev_inject(ui);
         let focused_now = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
+        if focused_now != self.window_focus {
+            self.window_focus = focused_now;
+            // Modo 1004: el programa quiere saber cuándo la ventana gana o pierde el foco.
+            if let Some(p) = self.focused_id().and_then(|id| self.panes.get(&id))
+                && p.mode().contains(TermMode::FOCUS_IN_OUT)
+            {
+                p.write_raw(if focused_now { &b"\x1b[I"[..] } else { &b"\x1b[O"[..] });
+            }
+        }
         self.drain_bridge(focused_now);
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
@@ -3290,6 +3420,15 @@ impl eframe::App for App {
 }
 
 // -------------------------------------------------------------------- utilidades
+
+/// Ctrl + letra para el programa: `^C` de siempre o `CSI 99;5u` si pidió el protocolo kitty.
+fn ctrl_letter(mode: alacritty_terminal::term::TermMode, letter: u8) -> Vec<u8> {
+    if mode.intersects(alacritty_terminal::term::TermMode::KITTY_KEYBOARD_PROTOCOL) {
+        format!("\x1b[{};5u", letter).into_bytes()
+    } else {
+        vec![letter & 0x1f]
+    }
+}
 
 /// Link OSC 8 (los que imprimen `ls --hyperlink`, gh, los agentes...) bajo un punto, con su tramo en la línea.
 fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal::index::Point) -> Option<Found> {

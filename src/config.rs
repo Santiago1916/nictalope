@@ -252,6 +252,8 @@ pub struct TerminalConfig {
     /// Comando para abrir `archivo:línea` con ⌘ + clic, con `{file}`, `{line}` y `{col}`.
     /// Vacío = VS Code, Cursor o Zed si están instalados; si no, la app del sistema.
     pub editor: Option<String>,
+    /// Protocolo de teclado kitty para los programas que lo piden (⇧⏎, Esc y Ctrl+letra sin ambigüedad).
+    pub kitty_keyboard: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -356,6 +358,7 @@ impl Default for TerminalConfig {
             close_on_exit: true,
             restore_sessions: true,
             editor: None,
+            kitty_keyboard: true,
         }
     }
 }
@@ -563,6 +566,7 @@ option_as_alt = false           # true = ⌥+letra manda Meta (rompe @ # | en te
 idle_after_ms = 1500            # sin salida durante esto => la sesión pasa a "Waiting"
 close_on_exit = true
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
+kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
 # editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.

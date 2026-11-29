@@ -216,6 +216,10 @@ pub struct Pane {
     pub cols: usize,
     pub rows: usize,
     selecting: bool,
+    /// Botón apretado mientras el programa tiene el ratón (para reportar el arrastre).
+    pub mouse_held: Option<u8>,
+    /// Última celda reportada (el movimiento se avisa solo al cambiar de celda).
+    pub mouse_last: Option<(usize, usize)>,
 }
 
 impl Pane {
@@ -233,7 +237,11 @@ impl Pane {
     ) -> anyhow::Result<Self> {
         let (cols, rows) = (size.0.max(2), size.1.max(1));
         let listener = Listener { id, tx, ctx };
-        let term_cfg = term::Config { scrolling_history: cfg.terminal.scrollback, ..Default::default() };
+        let term_cfg = term::Config {
+            scrolling_history: cfg.terminal.scrollback,
+            kitty_keyboard: cfg.terminal.kitty_keyboard,
+            ..Default::default()
+        };
         let term = Arc::new(FairMutex::new(Term::new(term_cfg, &TermSize::new(cols, rows), listener.clone())));
 
         let shell = cfg.terminal.shell.clone().filter(|s| !s.is_empty()).unwrap_or_else(default_shell);
@@ -306,6 +314,8 @@ impl Pane {
             cols,
             rows,
             selecting: false,
+            mouse_held: None,
+            mouse_last: None,
         })
     }
 
@@ -429,6 +439,25 @@ impl Pane {
         let row = (y as usize).min(term.screen_lines().saturating_sub(1)) as i32;
         let side = if x.fract() < 0.5 { Side::Left } else { Side::Right };
         (Point::new(Line(row - offset), Column(col)), side)
+    }
+
+    /// Celda (columna, fila de la pantalla) bajo una posición, para reportarla al programa.
+    pub fn mouse_cell(&self, rect: Rect, cell: Vec2, pos: Pos2) -> (usize, usize) {
+        let col = (((pos.x - rect.left()) / cell.x).max(0.0) as usize).min(self.cols.saturating_sub(1));
+        let row = (((pos.y - rect.top()) / cell.y).max(0.0) as usize).min(self.rows.saturating_sub(1));
+        (col, row)
+    }
+
+    /// Reporta un evento del ratón al programa que lo pidió (vim, htop, lazygit, las TUIs de los agentes).
+    /// `code`: 0 izquierdo, 1 medio, 2 derecho, 64/65 rueda; +32 si es movimiento.
+    pub fn mouse_report(&mut self, code: u8, (col, row): (usize, usize), pressed: bool, mods: egui::Modifiers) {
+        let mode = self.mode();
+        let mods_bits = (mods.shift as u8) * 4 + (mods.alt as u8) * 8 + (mods.ctrl as u8) * 16;
+        let bytes = mouse_bytes(code + mods_bits, col, row, pressed, mode.contains(TermMode::SGR_MOUSE));
+        if let Some(b) = bytes {
+            self.last_input = Instant::now();
+            self.notifier.notify(b);
+        }
     }
 
     pub fn mouse_down(&mut self, rect: Rect, cell: Vec2, pos: Pos2, clicks: u32) {
@@ -600,6 +629,20 @@ impl Pane {
     }
 }
 
+/// Secuencia de un evento del ratón: SGR (`CSI < b;x;y M/m`) o la clásica X10 (`CSI M` + 3 bytes).
+fn mouse_bytes(code: u8, col: usize, row: usize, pressed: bool, sgr: bool) -> Option<Vec<u8>> {
+    let (x, y) = (col + 1, row + 1);
+    if sgr {
+        return Some(format!("\x1b[<{code};{x};{y}{}", if pressed { 'M' } else { 'm' }).into_bytes());
+    }
+    // X10 no sabe qué botón se soltó (3 = «soltado») y no llega más allá de la columna 223.
+    let code = if pressed { code } else { 3 + (code & 0b1_1100) };
+    if x > 223 || y > 223 {
+        return None;
+    }
+    Some(vec![0x1b, b'[', b'M', 32 + code, 32 + x as u8, 32 + y as u8])
+}
+
 /// Shell por defecto: $SHELL en macOS/Linux (zsh o bash si falta) y PowerShell en Windows.
 fn default_shell() -> String {
     if cfg!(windows) {
@@ -680,6 +723,16 @@ mod tests {
         assert_eq!(shell_args("/bin/zsh", Some("claude"))[3], "claude; exec /bin/zsh -l");
         assert_eq!(shell_args("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", Some("claude"))[1], "-NoExit");
         assert_eq!(shell_args("cmd.exe", Some("codex")), vec!["/K", "codex"]);
+    }
+
+    #[test]
+    fn mouse_reports() {
+        assert_eq!(mouse_bytes(0, 4, 2, true, true), Some(b"\x1b[<0;5;3M".to_vec()));
+        assert_eq!(mouse_bytes(0, 4, 2, false, true), Some(b"\x1b[<0;5;3m".to_vec()));
+        assert_eq!(mouse_bytes(64, 0, 0, true, true), Some(b"\x1b[<64;1;1M".to_vec()));
+        assert_eq!(mouse_bytes(0, 0, 0, true, false), Some(vec![0x1b, b'[', b'M', 32, 33, 33]));
+        assert_eq!(mouse_bytes(16, 0, 0, false, false), Some(vec![0x1b, b'[', b'M', 32 + 3 + 16, 33, 33]));
+        assert_eq!(mouse_bytes(0, 300, 0, true, false), None);
     }
 
     #[test]

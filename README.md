@@ -74,6 +74,7 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Links y rutas clicables** con ⌘ + clic: URLs, enlaces OSC 8 y `archivo:línea:columna`, que abren el navegador o el editor en esa línea.
 - **Selección rápida** (⌘E): etiquetas sobre links, rutas, hashes e IPs para copiarlos o pegarlos sin el ratón.
 - **Arrastrar archivos e imágenes** sobre un panel pega su ruta escapada en el prompt.
+- **Teclado y ratón modernos para las TUIs:** protocolo de teclado kitty (⇧⏎ hace salto de línea en Claude Code; Esc, Tab y Ctrl+letra sin ambigüedad) y ratón SGR con clics, arrastre y rueda para los programas que lo piden. Con ⇧ + arrastrar seleccionas texto igual.
 - **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
   - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.
   - Al elegir un archivo con Claude en el panel, inserta `@ruta`; en un shell pega la ruta.
