@@ -30,6 +30,7 @@ pub enum Action {
     Reader,
     Broadcast,
     ProjectLayout,
+    SendToClaude,
     GotoTab(usize),
 }
 
@@ -60,6 +61,7 @@ impl Action {
             "reader" => Self::Reader,
             "broadcast" => Self::Broadcast,
             "project_layout" => Self::ProjectLayout,
+            "send_to_claude" => Self::SendToClaude,
             _ => return None,
         })
     }

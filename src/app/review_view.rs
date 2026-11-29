@@ -67,6 +67,9 @@ impl App {
         let name = self.display_name(r.pane);
         let (mut close, mut send, mut copy, mut reload) = (false, false, false, false);
         let mut open_line: Option<(String, Option<u32>)> = None;
+        // Línea que se le pone a Claude como @archivo#L (si está conectado a nictalope).
+        let mut mention: Option<(String, Option<u32>)> = None;
+        let can_mention = self.ide.connected(r.pane) || !self.ide.recent.is_empty();
         let c = &self.ui;
         let (text, muted, accent, surface, bg) = (c.text, c.muted, c.accent, c.surface, c.bg);
         let (green, red) = (self.theme.ansi[2], self.theme.ansi[1]);
@@ -322,6 +325,15 @@ impl App {
                                     if ui.button(RichText::new(t("review.cancel")).size(12.0)).clicked() {
                                         done = Some(false);
                                     }
+                                    if can_mention
+                                        && ui
+                                            .button(RichText::new(t("ide.mention")).size(12.0))
+                                            .on_hover_text(t("ide.mention_hint"))
+                                            .clicked()
+                                    {
+                                        mention = Some((f.path.clone(), l.new.or(l.old)));
+                                        done = Some(false);
+                                    }
                                 });
                             });
                         match done {
@@ -354,6 +366,9 @@ impl App {
         if let Some((file, line)) = open_line {
             let path = r.root.join(&file);
             platform::open_at(&path, line, None, self.cfg.terminal.editor.as_deref());
+        }
+        if let Some((file, line)) = mention {
+            self.ide_mention(r.pane, &r.root.join(&file), line);
         }
         if reload && let Err(e) = r.reload() {
             self.toast(tf("review.error", &[("e", &e)]));

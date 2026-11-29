@@ -31,6 +31,7 @@ use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
 mod composer_view;
+mod ide_view;
 mod orchestrate_view;
 mod plugins_view;
 mod project_view;
@@ -197,6 +198,8 @@ pub struct App {
     bg_sessions: Arc<std::sync::Mutex<Vec<BgSession>>>,
     /// Plugins de ~/.config/nictalope/plugins (solo los aprobados aportan algo).
     plugins: crate::plugins::Runtime,
+    /// nictalope como IDE de Claude Code: servidores por panel y diffs esperando decisión.
+    ide: crate::ide::Hub,
 }
 
 struct Approval {
@@ -343,6 +346,10 @@ impl App {
             quota_warned: Vec::new(),
             bg_sessions: Arc::default(),
             plugins: crate::plugins::Runtime::new(ctx.clone()),
+            ide: crate::ide::Hub::new({
+                let ctx = ctx.clone();
+                Arc::new(move || ctx.request_repaint())
+            }),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -759,12 +766,13 @@ impl App {
             return;
         }
         let mut items = Vec::new();
-        let actions: [(Action, &'static str); 17] = [
+        let actions: [(Action, &'static str); 18] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
             (Action::Compose, "act.compose"),
             (Action::Reader, "act.reader"),
+            (Action::SendToClaude, "act.send_to_claude"),
             (Action::NewTab, "act.new_tab"),
             (Action::NewClaude, "act.new_claude"),
             (Action::SplitRight, "act.split_right"),
@@ -1264,6 +1272,11 @@ impl App {
             extra_env.insert("NICTALOPE_HOOK_ADDR".into(), b.addr.clone());
             extra_env.insert("NICTALOPE_HOOK_TOKEN".into(), b.token.clone());
         }
+        // Claude abierto desde nictalope se conecta a nictalope como a su IDE (diffs nativos, contexto).
+        if self.cfg.integrations.claude.ide && command.is_some_and(|c| crate::mcp::agent_of(c) == Some("claude")) {
+            let env = self.ide_env(id, cwd.as_deref(), prof.as_ref());
+            extra_env.extend(env);
+        }
         // Agente abierto desde nictalope: su puente de estado (hooks de Claude por --settings, de Codex
         // por -c, de agy por --add-dir, plugin de opencode) sin tocar su configuración.
         let with_hooks;
@@ -1676,7 +1689,7 @@ impl App {
                 };
                 let approvals_on = self.cfg.integrations.claude.approvals;
                 match ev.reply {
-                    Some(reply) if approvals_on => {
+                    Some(reply) if approvals_on && !self.ide_takes_edit(ev.pane, &tool) => {
                         if !window_focused {
                             let msg = tf("approvals.notify", &[("agent", &name), ("tool", &tool)]);
                             platform::notify("nictalope", &msg);
@@ -2021,6 +2034,7 @@ impl App {
                 }
             }
             Action::Compose => self.toggle_composer(),
+            Action::SendToClaude => self.ide_send_selection(),
             Action::Reader => {
                 if self.reader.is_some() {
                     self.reader = None;
@@ -2222,6 +2236,7 @@ impl App {
                     0 => sub,
                     n => format!("{sub} · {}", tf("queue.count", &[("n", &n.to_string())])),
                 };
+                let sub = if self.ide_pending(id) { t("ide.pending_sub").to_string() } else { sub };
                 let sub = match (agent, &task) {
                     (Some(a), Some(t)) => format!("{a} · {sub} · {t}"),
                     (Some(a), None) => format!("{a} · {sub}"),
@@ -2260,6 +2275,7 @@ impl App {
         ui.add_space(8.0);
 
         self.approvals_card(ui);
+        self.ide_card(ui);
         self.background_section(ui);
         self.layout_card(ui);
         self.picked_bar(ui);
@@ -3151,6 +3167,7 @@ impl App {
         {
             self.answer_approval(0, &decision);
         }
+        self.ide_dev_hooks(t);
         // NICTALOPE_DEMO_PALETTE="texto": abre la barra de búsqueda con esa consulta.
         if !self.dev.palette && t > Duration::from_millis(1200) {
             self.dev.palette = true;
@@ -3536,6 +3553,13 @@ impl App {
             return;
         }
 
+        // Con el diff de Claude a la vista, el teclado es del diff.
+        if self.ide_keys(&events) {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // En el lector, Esc lo cierra (← y → los maneja la vista).
         if self.reader.is_some() && self.review.is_none() {
             let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
@@ -3680,6 +3704,7 @@ impl eframe::App for App {
         }
         self.drain_bridge(focused_now);
         self.tick_outbox();
+        self.ide_tick(focused_now);
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
 
@@ -3711,7 +3736,9 @@ impl eframe::App for App {
             .show(ui, |ui| self.status_bar(ui));
         let term_bg = self.theme.bg;
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| {
-            if self.review.is_some() {
+            if self.ide_diff_visible() {
+                self.ide_diff_ui(ui)
+            } else if self.review.is_some() {
                 self.review_ui(ui)
             } else if self.reader.is_some() {
                 self.reader_ui(ui)
@@ -3739,6 +3766,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_state(true);
+        self.ide.shutdown();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
