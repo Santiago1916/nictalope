@@ -405,29 +405,25 @@ impl App {
                 0 => body,
                 n => format!("{body} · {}", tf("attempts.card_missing", &[("n", &n.to_string())])),
             };
-            egui::Frame::new()
-                .fill(self.ui.surface)
-                .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(if done == total { 0.7 } else { 0.35 })))
-                .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-                .inner_margin(Margin::same(8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(format!("⑂  {}", tf("attempts.card", &[("name", &truncate(first_line(&set.prompt), 30))])))
-                            .size(11.5)
-                            .strong()
-                            .color(self.ui.text),
+            self.kit().side_card(self.ui.accent.gamma_multiply(if done == total { 0.7 } else { 0.35 })).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    ui_kit::bold(
+                        format!("⑂  {}", tf("attempts.card", &[("name", &truncate(first_line(&set.prompt), 30))])),
+                        11.5,
                     )
-                    .on_hover_text(&set.prompt);
-                    ui.label(RichText::new(body).size(10.5).color(self.ui.muted));
-                    ui.add_space(4.0);
-                    let btn = egui::Button::new(RichText::new(t("attempts.compare")).size(11.5).color(self.ui.bg))
-                        .fill(self.ui.accent)
-                        .min_size(vec2(ui.available_width(), 22.0));
-                    if ui.add(btn).clicked() {
-                        open = Some(set.id);
-                    }
-                });
+                    .color(self.ui.text),
+                )
+                .on_hover_text(&set.prompt);
+                ui.label(RichText::new(body).size(10.5).color(self.ui.muted));
+                ui.add_space(4.0);
+                let btn = egui::Button::new(RichText::new(t("attempts.compare")).size(11.5).color(self.ui.bg))
+                    .fill(self.ui.accent)
+                    .min_size(vec2(ui.available_width(), 22.0));
+                if ui.add(btn).clicked() {
+                    open = Some(set.id);
+                }
+            });
             ui.add_space(6.0);
         }
         if let Some(id) = open {
@@ -480,7 +476,7 @@ impl App {
         let frame = self.modal_frame(false);
         let resp = egui::Modal::new(Id::unique("attempts-dialog")).frame(frame).show(&ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new(t("attempts.title")).size(15.0).strong().color(text_c));
+            ui.label(ui_kit::bold(t("attempts.title"), 15.0).color(text_c));
             let base = &d.base[..d.base.len().min(7)];
             let branch = d.branch.clone().unwrap_or_else(|| t("attempts.detached").to_string());
             ui.label(
@@ -575,7 +571,7 @@ impl App {
                 .color(muted),
             );
             if let Some(e) = &d.error {
-                ui.label(RichText::new(e).size(11.5).color(Color32::from_rgb(255, 120, 120)));
+                ui.label(RichText::new(e).size(11.5).color(self.kit().danger));
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -695,7 +691,7 @@ impl App {
         // En la confirmación no hay donde escribir: que nada se cuele al terminal de atrás.
         ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))));
         let (text_c, muted) = (self.ui.text, self.ui.muted);
-        let red = Color32::from_rgb(255, 120, 120);
+        let red = self.kit().danger;
         let mono_box = |ui: &mut egui::Ui, cmds: &[GitCmd], bg: Color32, fg: Color32| {
             egui::Frame::new().fill(bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -720,9 +716,7 @@ impl App {
             match &mut p {
                 Pending::Keep { set, i, cmds, warnings, error } => {
                     let n = self.set_index(*set).map(|si| self.attempts.sets[si].attempts[*i].n).unwrap_or(0);
-                    ui.label(
-                        RichText::new(tf("attempts.keep_title", &[("n", &n.to_string())])).size(15.0).strong().color(text_c),
-                    );
+                    ui.label(ui_kit::bold(tf("attempts.keep_title", &[("n", &n.to_string())]), 15.0).color(text_c));
                     ui.label(RichText::new(t("attempts.keep_body")).size(11.5).color(muted));
                     ui.add_space(6.0);
                     mono_box(ui, cmds, bg, fg);
@@ -736,18 +730,16 @@ impl App {
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        let ok = egui::Button::new(RichText::new(t("attempts.keep_ok")).size(12.0).color(self.ui.bg))
-                            .fill(self.ui.accent);
-                        if ui.add(ok).clicked() {
+                        if ui.add(self.kit().primary_button(t("attempts.keep_ok"))).clicked() {
                             choice = Some(true);
                         }
-                        if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                        if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                             choice = Some(false);
                         }
                     });
                 }
                 Pending::Discard { items, error, .. } => {
-                    ui.label(RichText::new(t("attempts.discard_title")).size(15.0).strong().color(text_c));
+                    ui.label(ui_kit::bold(t("attempts.discard_title"), 15.0).color(text_c));
                     ui.label(RichText::new(t("attempts.discard_body")).size(11.5).color(muted));
                     ui.add_space(6.0);
                     for x in items.iter_mut() {
@@ -776,9 +768,7 @@ impl App {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         let any = !discard_cmds.is_empty();
-                        let ok = egui::Button::new(RichText::new(t("attempts.discard_ok")).size(12.0))
-                            .fill(lift(self.ui.surface, 0.05));
-                        if ui.add_enabled(any, ok).clicked() {
+                        if ui.add_enabled(any, self.kit().danger_button(t("attempts.discard_ok"))).clicked() {
                             choice = Some(true);
                         }
                         if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
@@ -890,7 +880,7 @@ impl App {
     pub(super) fn compare_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut c) = self.attempts.compare.take() else { return };
         let Some(si) = self.set_index(c.set) else { return };
-        let (mut close, mut reload, mut keep, mut discard, mut goto, mut mark_done) = (false, false, false, false, None, None);
+        let (mut reload, mut keep, mut discard, mut goto, mut mark_done) = (false, false, false, None, None);
         let mut open_line: Option<(PathBuf, Option<u32>)> = None;
         let cu = &self.ui;
         let (text, muted, accent, surface, bg) = (cu.text, cu.muted, cu.accent, cu.surface, cu.bg);
@@ -915,33 +905,24 @@ impl App {
         let set = &self.attempts.sets[si];
         let base_branch = attempts::current_branch(&set.repo);
 
-        egui::Panel::top("attempts-head")
-            .exact_size(40.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(
-                        RichText::new(tf("attempts.compare_title", &[("name", &truncate(first_line(&set.prompt), 60))]))
-                            .size(14.0)
-                            .strong()
-                            .color(text),
-                    )
-                    .on_hover_text(&set.prompt);
-                    ui.label(
-                        RichText::new(tf("review.since", &[("base", set.short_base())])).size(11.5).monospace().color(muted),
-                    )
+        let kit = self.kit();
+        let head = kit.header(
+            ui,
+            "attempts-head",
+            &tf("attempts.compare_title", &[("name", &truncate(first_line(&set.prompt), 60))]),
+            t("review.close"),
+            |ui| {
+                ui.label(RichText::new(tf("review.since", &[("base", set.short_base())])).size(11.5).monospace().color(muted))
                     .on_hover_text(short_path(&set.repo));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(RichText::new("✕").size(13.0)).on_hover_text(t("review.close")).clicked() {
-                            close = true;
-                        }
-                        if ui.button(RichText::new("↻").size(13.0)).on_hover_text(t("review.reload")).clicked() {
-                            reload = true;
-                        }
-                    });
-                });
-            });
+            },
+            |ui| {
+                if kit.icon_button(ui, "↻", t("review.reload")).clicked() {
+                    reload = true;
+                }
+            },
+        );
+        head.title.on_hover_text(&set.prompt);
+        let close = head.close;
 
         // Una «pestaña» por intento, con sus totales: lo que se compara de un vistazo.
         egui::Panel::top("attempts-tabs")
@@ -1036,56 +1017,51 @@ impl App {
             });
 
         let a = &set.attempts[c.tab];
-        egui::Panel::bottom("attempts-foot")
-            .exact_size(44.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let into = base_branch.clone().unwrap_or_else(|| "HEAD".into());
-                    ui.label(
-                        RichText::new(tf("attempts.foot", &[("branch", &a.branch), ("into", &into)])).size(11.0).color(muted),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !a.removed {
-                            let has = c.views[c.tab].totals.files > 0 || c.views[c.tab].commits > 0;
-                            let kept = set.kept.is_some();
-                            if !kept && !a.missing {
-                                let btn = egui::Button::new(
-                                    RichText::new(tf("attempts.keep", &[("n", &a.n.to_string())])).size(12.5).color(if has {
-                                        bg
-                                    } else {
-                                        muted
-                                    }),
-                                )
-                                .fill(if has { accent } else { surface });
-                                if ui.add_enabled(has, btn).on_hover_text(tf("attempts.keep_hint", &[("into", &into)])).clicked()
-                                {
-                                    keep = true;
-                                }
-                            }
-                            if ui.button(RichText::new(t("attempts.discard")).size(12.0)).clicked() {
-                                discard = true;
-                            }
-                            if let Some(id) = a.pane.filter(|id| self.panes.contains_key(id))
-                                && ui.button(RichText::new(t("attempts.goto")).size(12.0)).clicked()
-                            {
-                                goto = Some(id);
-                            }
-                            if !a.done
-                                && !a.missing
-                                && a.sent
-                                && ui
-                                    .button(RichText::new(t("attempts.mark_done")).size(12.0))
-                                    .on_hover_text(t("attempts.mark_done_hint"))
-                                    .clicked()
-                            {
-                                mark_done = Some(c.tab);
-                            }
+        let into = base_branch.clone().unwrap_or_else(|| "HEAD".into());
+        kit.footer(
+            ui,
+            "attempts-foot",
+            |ui| {
+                kit.hint(ui, tf("attempts.foot", &[("branch", &a.branch), ("into", &into)]));
+            },
+            |ui| {
+                if !a.removed {
+                    let has = c.views[c.tab].totals.files > 0 || c.views[c.tab].commits > 0;
+                    let kept = set.kept.is_some();
+                    if !kept && !a.missing {
+                        let btn = egui::Button::new(
+                            RichText::new(tf("attempts.keep", &[("n", &a.n.to_string())])).size(12.5).color(if has {
+                                bg
+                            } else {
+                                muted
+                            }),
+                        )
+                        .fill(if has { accent } else { surface });
+                        if ui.add_enabled(has, btn).on_hover_text(tf("attempts.keep_hint", &[("into", &into)])).clicked() {
+                            keep = true;
                         }
-                    });
-                });
-            });
+                    }
+                    if ui.add(kit.danger_button(t("attempts.discard"))).clicked() {
+                        discard = true;
+                    }
+                    if let Some(id) = a.pane.filter(|id| self.panes.contains_key(id))
+                        && ui.button(RichText::new(t("attempts.goto")).size(12.0)).clicked()
+                    {
+                        goto = Some(id);
+                    }
+                    if !a.done
+                        && !a.missing
+                        && a.sent
+                        && ui
+                            .button(RichText::new(t("attempts.mark_done")).size(12.0))
+                            .on_hover_text(t("attempts.mark_done_hint"))
+                            .clicked()
+                    {
+                        mark_done = Some(c.tab);
+                    }
+                }
+            },
+        );
 
         // Lista de archivos del intento elegido.
         let tab = c.tab;

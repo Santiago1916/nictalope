@@ -29,6 +29,7 @@ use crate::sessions::{self, PaneProc, Snapshot, Target, Targets};
 use crate::state::{self, SavedNode, State};
 use crate::themes;
 use crate::tips::{TIPS, TipAction};
+use crate::ui_kit;
 use crate::updates::{self, Release};
 
 mod a11y_view;
@@ -55,6 +56,7 @@ mod shell_marks_view;
 mod sidebar_context_view;
 mod stuck_view;
 mod translucency_view;
+mod ui_kit_view;
 mod unattended_view;
 mod vault_view;
 mod workflow_view;
@@ -678,50 +680,32 @@ impl App {
         let mut next = false;
         let mut close = false;
         let mut run = None;
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .stroke(Stroke::new(1.0, lift(self.ui.surface, 0.04).gamma_multiply(fade)))
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("✦ {}", t(tip.title)))
-                                .size(12.0)
-                                .strong()
-                                .color(self.ui.accent.gamma_multiply(fade)),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
-                                .accessible_name(t("a11y.close_tip"))
-                                .clicked()
-                            {
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.label(RichText::new(t(tip.body)).size(11.0).color(self.ui.text.gamma_multiply(0.85 * fade)));
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if let Some(label) = tip.button
-                            && ui
-                                .add(egui::Button::new(RichText::new(t(label)).size(11.0)).fill(lift(self.ui.surface, 0.05)))
-                                .clicked()
-                        {
-                            run = Some(tip.action);
-                        }
-                        if ui
-                            .add(egui::Button::new(RichText::new(t("tip.next")).size(11.0).color(self.ui.muted)).frame(false))
-                            .clicked()
-                        {
-                            next = true;
+        let kit = self.kit();
+        self.kit().side_card(lift(self.ui.surface, 0.04).gamma_multiply(fade)).show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(ui_kit::bold(format!("✦ {}", t(tip.title)), 12.0).color(self.ui.accent.gamma_multiply(fade)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if kit.dismiss_button(ui, t("a11y.close_tip")) {
+                            close = true;
                         }
                     });
                 });
+                ui.label(RichText::new(t(tip.body)).size(11.0).color(self.ui.text.gamma_multiply(0.85 * fade)));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if let Some(label) = tip.button
+                        && ui.add(kit.small_button(t(label))).clicked()
+                    {
+                        run = Some(tip.action);
+                    }
+                    if ui.add(kit.link_button(t("tip.next"))).clicked() {
+                        next = true;
+                    }
+                });
             });
+        });
         if next {
             self.tip_idx = (self.tip_idx + 1) % TIPS.len();
             self.tip_since = Instant::now();
@@ -737,39 +721,29 @@ impl App {
     fn update_card(&mut self, ui: &mut egui::Ui) {
         let Some(r) = self.update.clone() else { return };
         let mut action = None;
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .stroke(Stroke::new(1.0, self.ui.done.gamma_multiply(0.6)))
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(tf("update.available", &[("v", &r.version)])).size(12.0).strong().color(self.ui.done));
-                    ui.label(RichText::new(tf("update.current", &[("v", updates::CURRENT)])).size(11.0).color(self.ui.muted));
-                    if !r.notes.is_empty() {
-                        ui.label(RichText::new(&r.notes).size(11.0).color(self.ui.text.gamma_multiply(0.85)));
+        let kit = self.kit();
+        self.kit().side_card(self.ui.done.gamma_multiply(0.6)).show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.label(ui_kit::bold(tf("update.available", &[("v", &r.version)]), 12.0).color(self.ui.done));
+                ui.label(RichText::new(tf("update.current", &[("v", updates::CURRENT)])).size(11.0).color(self.ui.muted));
+                if !r.notes.is_empty() {
+                    ui.label(RichText::new(&r.notes).size(11.0).color(self.ui.text.gamma_multiply(0.85)));
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(kit.small_button(t("update.how"))).clicked() {
+                        action = Some(0);
                     }
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add(egui::Button::new(RichText::new(t("update.how")).size(11.0)).fill(lift(self.ui.surface, 0.05)))
-                            .clicked()
-                        {
-                            action = Some(0);
-                        }
-                        if ui.add(egui::Button::new(RichText::new(t("update.notes")).size(11.0)).frame(false)).clicked() {
-                            action = Some(1);
-                        }
-                        if ui
-                            .add(egui::Button::new(RichText::new(t("update.skip")).size(11.0).color(self.ui.muted)).frame(false))
-                            .clicked()
-                        {
-                            action = Some(2);
-                        }
-                    });
+                    if ui.add(egui::Button::new(RichText::new(t("update.notes")).size(11.0)).frame(false)).clicked() {
+                        action = Some(1);
+                    }
+                    if ui.add(kit.link_button(t("update.skip"))).clicked() {
+                        action = Some(2);
+                    }
                 });
             });
+        });
         match action {
             Some(0) => {
                 let cmd = platform::update_command(env!("CARGO_MANIFEST_DIR"));
@@ -1008,22 +982,18 @@ impl App {
     }
 
     fn modal_frame(&self, danger: bool) -> egui::Frame {
-        let stroke = if danger { Color32::from_rgb(255, 110, 110) } else { self.ui.accent.gamma_multiply(0.5) };
-        egui::Frame::new()
-            .fill(self.ui.bg)
-            .stroke(Stroke::new(1.0, stroke))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(18))
+        self.kit().modal_frame(danger)
     }
 
     /// Diálogo para guardar un secreto en el llavero del sistema. El valor nunca se muestra.
     fn secret_modal(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.secret_dialog.take() else { return };
         let mut done = None;
-        let frame = self.modal_frame(false);
+        let kit = self.kit();
+        let frame = kit.modal_frame(false);
         let resp = egui::Modal::new(Id::unique("secret-dialog")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(440.0);
-            ui.label(RichText::new(format!("🔒 {}", t("secret.title"))).size(15.0).strong().color(self.ui.text));
+            ui.label(kit.heading(format!("🔒 {}", t("secret.title"))));
             ui.label(RichText::new(t("secret.body")).size(11.5).color(self.ui.muted));
             ui.add_space(8.0);
             ui.label(RichText::new(t("secret.name")).size(11.0).color(self.ui.muted));
@@ -1035,16 +1005,12 @@ impl App {
             ui.add_space(6.0);
             ui.label(RichText::new(t("secret.warn")).size(10.5).color(self.ui.working));
             if let Some(e) = &d.error {
-                ui.label(RichText::new(e).size(11.0).color(Color32::from_rgb(255, 120, 120)));
+                kit.error(ui, e);
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let enter = v.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if enter
-                    || ui
-                        .add(egui::Button::new(RichText::new(t("secret.save")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
-                        .clicked()
-                {
+                if enter || ui.add(kit.button(t("secret.save"))).clicked() {
                     done = Some(true);
                 }
                 if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
@@ -1109,22 +1075,12 @@ impl App {
                 }
             }
         };
-        let mut choice = None;
-        let frame = self.modal_frame(danger);
-        let resp = egui::Modal::new(Id::unique("confirm-dialog")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(420.0);
-            ui.label(RichText::new(&title).size(15.0).strong().color(self.ui.text));
-            ui.label(RichText::new(&body).size(11.5).color(self.ui.muted));
+        let kit = self.kit();
+        let resp = kit.modal(ui.ctx(), Id::unique("confirm-dialog"), danger, 420.0, &title, &body, |ui| {
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(ok).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked() {
-                    choice = Some(true);
-                }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
-                    choice = Some(false);
-                }
-            });
+            kit.modal_actions(ui, ok, danger)
         });
+        let mut choice = resp.inner;
         if resp.should_close() && choice.is_none() {
             choice = Some(false);
         }
@@ -1190,7 +1146,7 @@ impl App {
             .inner_margin(Margin::same(22));
         let resp = egui::Modal::new(Id::unique("welcome")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(440.0);
-            ui.label(RichText::new(t("welcome.title")).size(20.0).strong().color(self.ui.accent));
+            ui.label(ui_kit::bold(t("welcome.title"), 20.0).color(self.ui.accent));
             ui.label(RichText::new(t("welcome.subtitle")).size(12.5).color(self.ui.muted));
             ui.add_space(12.0);
             for (title, body) in [
@@ -1198,7 +1154,7 @@ impl App {
                 ("welcome.f2.title", "welcome.f2.body"),
                 ("welcome.f3.title", "welcome.f3.body"),
             ] {
-                ui.label(RichText::new(format!("✦ {}", t(title))).size(12.5).strong().color(self.ui.text));
+                ui.label(ui_kit::bold(format!("✦ {}", t(title)), 12.5).color(self.ui.text));
                 ui.label(RichText::new(t(body)).size(11.5).color(self.ui.muted));
                 ui.add_space(4.0);
             }
@@ -1868,64 +1824,51 @@ impl App {
         }
         let mut answer = None;
         let mut jump = None;
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .stroke(Stroke::new(1.0, self.ui.working.gamma_multiply(0.7)))
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius + 2))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+        self.kit().side_card(self.ui.working.gamma_multiply(0.7)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                ui_kit::bold(format!("⚠ {}", tf("approvals.title", &[("n", &self.approvals.len().to_string())])), 12.0)
+                    .color(self.ui.working),
+            );
+            for (i, a) in self.approvals.iter().enumerate() {
+                ui.add_space(6.0);
+                let who = self.panes.get(&a.pane).map(|_| self.display_name(a.pane)).unwrap_or_default();
+                if ui
+                    .add(
+                        egui::Label::new(RichText::new(truncate(&who, 34)).size(10.5).color(self.ui.muted)).sense(Sense::click()),
+                    )
+                    .clicked()
+                {
+                    jump = Some(a.pane);
+                }
                 ui.label(
-                    RichText::new(format!("⚠ {}", tf("approvals.title", &[("n", &self.approvals.len().to_string())])))
-                        .size(12.0)
-                        .strong()
-                        .color(self.ui.working),
+                    RichText::new(format!("{} · {}", a.tool, truncate(&a.summary, 70)))
+                        .monospace()
+                        .size(11.0)
+                        .color(self.ui.text),
                 );
-                for (i, a) in self.approvals.iter().enumerate() {
-                    ui.add_space(6.0);
-                    let who = self.panes.get(&a.pane).map(|_| self.display_name(a.pane)).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new(RichText::new(t("approvals.allow")).size(11.0)).fill(lift(self.ui.surface, 0.06)))
+                        .clicked()
+                    {
+                        answer = Some((i, "allow"));
+                    }
+                    if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
+                        answer = Some((i, "session"));
+                    }
                     if ui
                         .add(
-                            egui::Label::new(RichText::new(truncate(&who, 34)).size(10.5).color(self.ui.muted))
-                                .sense(Sense::click()),
+                            egui::Button::new(RichText::new(t("approvals.deny")).size(11.0).color(self.kit().danger))
+                                .frame(false),
                         )
                         .clicked()
                     {
-                        jump = Some(a.pane);
+                        answer = Some((i, "deny"));
                     }
-                    ui.label(
-                        RichText::new(format!("{} · {}", a.tool, truncate(&a.summary, 70)))
-                            .monospace()
-                            .size(11.0)
-                            .color(self.ui.text),
-                    );
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(t("approvals.allow")).size(11.0))
-                                    .fill(lift(self.ui.surface, 0.06)),
-                            )
-                            .clicked()
-                        {
-                            answer = Some((i, "allow"));
-                        }
-                        if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
-                            answer = Some((i, "session"));
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(t("approvals.deny")).size(11.0).color(Color32::from_rgb(255, 120, 120)),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            answer = Some((i, "deny"));
-                        }
-                    });
-                }
-            });
+                });
+            }
+        });
         ui.add_space(8.0);
         if let Some((i, d)) = answer {
             self.answer_approval(i, d);
@@ -1947,7 +1890,7 @@ impl App {
             ui.horizontal(|ui| {
                 let color = match s.state.as_str() {
                     "working" => self.ui.working,
-                    "blocked" => Color32::from_rgb(255, 160, 90),
+                    "blocked" => self.kit().warn,
                     "done" => self.ui.done,
                     _ => self.ui.muted,
                 };
@@ -2547,7 +2490,7 @@ impl App {
                             new_here = Some(d);
                         }
                     });
-                    ui.add_space(2.0);
+                    ui.add_space(ui_kit::SPACE_XS);
                     for e in items {
                         let selected = Some(e.id) == focused;
                         let ctx_warn = self.context_warn(e.id);
@@ -2642,14 +2585,10 @@ impl App {
                                 *pcolor,
                             );
                         }
-                        let name = truncate(&e.name, ((rect.width() - 70.0) / 6.8) as usize);
-                        painter.text(
-                            rect.left_top() + vec2(24.0, 6.0),
-                            egui::Align2::LEFT_TOP,
-                            name,
-                            FontId::proportional(12.5),
-                            self.ui.text,
-                        );
+                        // El nombre en negrita, recortado midiendo (deja lugar para la edad, a la derecha).
+                        let name_font = ui_kit::bold_font(12.5);
+                        let name = ui_kit::fit(ui.ctx(), &e.name, &name_font, rect.width() - 70.0);
+                        painter.text(rect.left_top() + vec2(24.0, 6.0), egui::Align2::LEFT_TOP, name, name_font, self.ui.text);
                         // El subtítulo se corta antes de la etiqueta del perfil para no encimarse.
                         let reserve = if e.profile.is_some() { 78.0 } else { 16.0 };
                         let sub = truncate(&e.sub, ((rect.width() - 24.0 - reserve) / 5.6).max(8.0) as usize);
@@ -2667,7 +2606,7 @@ impl App {
                                 egui::Align2::LEFT_TOP,
                                 label,
                                 FontId::proportional(10.5),
-                                stuck_view::STUCK_AMBER,
+                                ui_kit::STUCK_AMBER,
                             );
                         }
                         painter.text(
@@ -2910,12 +2849,13 @@ impl App {
         let Some(p) = self.panes.get(&id) else { return };
         let proc = self.procs.get(&id);
         ui.horizontal_centered(|ui| {
-            let muted = self.ui.muted;
-            let small = |t: String| RichText::new(t).size(11.0).color(muted);
+            let kit = self.kit();
+            let muted = kit.muted;
+            let small = |t: String| RichText::new(t).size(ui_kit::TEXT_SMALL).color(muted);
             if let (Some(agent), Some(c)) = (proc.and_then(|x| x.agent), proc.and_then(|x| x.cauce.as_ref()))
                 && let Some(task) = c.task_for(agent)
             {
-                ui.label(RichText::new(format!("◆ {task}")).size(11.0).color(self.ui.accent));
+                kit.chip(ui, &format!("◆ {task}"), kit.accent);
             }
             if !p.mcp_servers.is_empty() {
                 ui.label(
@@ -2927,7 +2867,7 @@ impl App {
                 let prof = profiles::by_name(&self.cfg, name);
                 let color = prof.and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.accent);
                 let gh = prof.and_then(|x| x.github_user.as_deref()).map(|u| format!(" · gh {u}")).unwrap_or_default();
-                ui.label(RichText::new(format!("● {name}{gh}")).size(11.0).color(color));
+                kit.chip(ui, &format!("{name}{gh}"), color);
             }
             if let Some(cwd) = proc.and_then(|x| x.cwd.as_ref()) {
                 ui.label(small(short_path(cwd)));
@@ -2940,7 +2880,7 @@ impl App {
                 self.awake_indicator(ui);
                 ui.label(small(format!("{}×{}", p.cols, p.rows)));
                 if let Some(q) = p.hook.as_ref().map(|h| &h.quota) {
-                    let warn = Color32::from_rgb(255, 170, 90);
+                    let warn = kit.warn;
                     for (key, value) in [("quota.seven", q.seven_day), ("quota.five", q.five_hour)] {
                         if let Some((pct, reset)) = value {
                             let color = if pct >= 80.0 { warn } else { muted };
@@ -2966,7 +2906,7 @@ impl App {
                     }
                 }
                 if let Some(e) = &self.error {
-                    ui.label(RichText::new(e).size(11.0).color(Color32::from_rgb(224, 108, 117)));
+                    kit.error(ui, e);
                 }
             });
         });
@@ -3751,13 +3691,15 @@ impl App {
                         ui.label(RichText::new(count).size(11.0).color(muted)).on_hover_text(t("search.help"));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let small = |s: &str| egui::Button::new(RichText::new(s).size(12.0).color(muted)).frame(false);
-                            if ui.add(small("✕")).clicked() {
+                            if self.kit().dismiss_button(ui, t("a11y.close")) {
                                 close = true;
                             }
-                            if ui.add(small("↓")).on_hover_text(t("search.newer")).clicked() {
+                            let newer = t("search.newer");
+                            if ui.add(small("↓")).on_hover_text(newer).accessible_name(newer).clicked() {
                                 step = Some(false);
                             }
-                            if ui.add(small("↑")).on_hover_text(t("search.older")).clicked() {
+                            let older = t("search.older");
+                            if ui.add(small("↑")).on_hover_text(older).accessible_name(older).clicked() {
                                 step = Some(true);
                             }
                         });
@@ -4279,6 +4221,8 @@ fn install_fonts(ctx: &egui::Context, cfg: &Config) {
             }
         }
     }
+    // Negrita de verdad para los títulos (va después de los respaldos, para heredarlos).
+    ui_kit::install_bold(&mut defs);
     ctx.set_fonts(defs);
 }
 

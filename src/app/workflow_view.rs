@@ -97,7 +97,7 @@ impl App {
         let (text, muted, accent) = (self.ui.text, self.ui.muted, self.ui.accent);
         let resp = egui::Modal::new(Id::unique("workflow-run")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(480.0);
-            ui.label(RichText::new(format!("▶ {}", d.workflow.name)).size(15.0).strong().color(text));
+            ui.label(ui_kit::bold(format!("▶ {}", d.workflow.name), 15.0).color(text));
             if !d.workflow.description.is_empty() {
                 ui.label(RichText::new(&d.workflow.description).size(11.5).color(muted));
             }
@@ -161,7 +161,7 @@ impl App {
         let (text, muted) = (self.ui.text, self.ui.muted);
         let resp = egui::Modal::new(Id::unique("workflow-save")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(480.0);
-            ui.label(RichText::new(format!("+ {}", t("wf.save_title"))).size(15.0).strong().color(text));
+            ui.label(ui_kit::bold(format!("+ {}", t("wf.save_title")), 15.0).color(text));
             ui.label(RichText::new(t("wf.save_body")).size(11.5).color(muted));
             ui.add_space(8.0);
             ui.label(RichText::new(t("wf.name")).size(11.0).color(muted));
@@ -183,10 +183,10 @@ impl App {
                 ui.label(RichText::new(tf("wf.params", &[("names", &params.join(", "))])).size(10.5).color(self.ui.accent));
             }
             if d.repo.is_some() {
-                ui.checkbox(&mut d.in_repo, RichText::new(t("wf.in_repo")).size(11.5).color(muted));
+                self.kit().toggle(ui, &mut d.in_repo, t("wf.in_repo"), None);
             }
             if let Some(e) = &d.error {
-                ui.label(RichText::new(e).size(11.0).color(Color32::from_rgb(255, 120, 120)));
+                self.kit().error(ui, e);
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {

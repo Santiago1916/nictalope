@@ -228,7 +228,7 @@ impl App {
             format!("{} {}", describe(&h.found), t(ask))
         };
         let warning = (h.multiline && secret).then(|| describe(&h.found));
-        let danger = Color32::from_rgb(255, 110, 110);
+        let danger = self.kit().danger;
         let mut choice: Option<Option<bool>> = None;
         let frame = egui::Frame::new()
             .fill(self.ui.bg)
@@ -237,7 +237,7 @@ impl App {
             .inner_margin(Margin::same(18));
         let resp = egui::Modal::new(Id::unique("paste-confirm")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
-            ui.label(RichText::new(title).size(15.0).strong().color(self.ui.text));
+            ui.label(ui_kit::bold(title, 15.0).color(self.ui.text));
             ui.label(RichText::new(t(body)).size(11.5).color(self.ui.muted));
             if risky {
                 ui.label(RichText::new(t("paste.risky")).size(11.5).color(danger));

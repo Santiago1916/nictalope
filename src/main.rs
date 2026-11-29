@@ -54,6 +54,7 @@ mod stuck;
 mod themes;
 mod tips;
 mod translucency;
+mod ui_kit;
 mod underline;
 mod updates;
 mod vault;

@@ -6,8 +6,7 @@ use super::*;
 use crate::stuck::{Kind, Monitor, Stuck};
 use std::collections::HashSet;
 
-/// Ámbar del aviso (igual en todos los temas, como el rojo de grabar).
-pub(super) const STUCK_AMBER: Color32 = Color32::from_rgb(245, 170, 60);
+use crate::ui_kit::STUCK_AMBER;
 
 #[derive(Default)]
 pub(super) struct StuckWatch {
@@ -162,7 +161,7 @@ impl App {
         let resp = egui::Modal::new(Id::unique("stuck-detail")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
             ui.label(
-                RichText::new(format!("⚠ {}", tf("stuck.title", &[("name", &name)]))).size(15.0).strong().color(STUCK_AMBER),
+                ui_kit::bold(format!("⚠ {}", tf("stuck.title", &[("name", &name)])), ui_kit::TEXT_HEADING).color(STUCK_AMBER),
             );
             ui.label(RichText::new(stuck_label(&s)).size(11.5).color(self.ui.muted));
             ui.add_space(8.0);

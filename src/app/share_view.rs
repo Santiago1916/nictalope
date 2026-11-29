@@ -4,8 +4,6 @@ use super::*;
 use crate::record::{Header, Recorder};
 use crate::share::{self, Card, Job};
 
-/// Rojo del punto de grabación (igual en todos los temas: es la convención).
-pub(super) const REC_RED: Color32 = Color32::from_rgb(235, 72, 72);
 /// Tamaño de la tarjeta en puntos (1200×630 px en pantallas retina, el tamaño de las vistas previas).
 const CARD: Vec2 = vec2(600.0, 315.0);
 
@@ -30,7 +28,7 @@ impl App {
         } else {
             1.0
         };
-        painter.circle_filled(center, radius, REC_RED.gamma_multiply(k));
+        painter.circle_filled(center, radius, ui_kit::REC_RED.gamma_multiply(k));
     }
 
     /// Empieza o detiene la grabación del panel `id`.

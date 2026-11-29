@@ -100,14 +100,12 @@ impl App {
         let busy = f.running.is_some();
         let mut submit = false;
         let mut cancel = false;
-        let frame = self.modal_frame(false);
-        let (text, muted, accent) = (self.ui.text, self.ui.muted, self.ui.accent);
-        let danger = Color32::from_rgb(255, 120, 120);
-        egui::Modal::new(Id::unique("cauce-done")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(600.0);
-            ui.label(RichText::new(tf("cauce.close_title", &[("task", &f.task)])).size(15.0).strong().color(text));
-            ui.label(RichText::new(tf("cauce.close_body", &[("runner", &f.runner)])).size(11.5).color(muted));
-            ui.add_space(8.0);
+        let kit = self.kit();
+        let (text, muted, danger) = (kit.text, kit.muted, kit.danger);
+        let title = tf("cauce.close_title", &[("task", &f.task)]);
+        let body = tf("cauce.close_body", &[("runner", &f.runner)]);
+        kit.modal(ui.ctx(), Id::unique("cauce-done"), false, 600.0, &title, &body, |ui| {
+            ui.add_space(ui_kit::SPACE_M);
             let focus = std::mem::take(&mut f.focus);
             let max = (ui.ctx().content_rect().height() - 260.0).max(200.0);
             egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]).show(ui, |ui| {
@@ -143,14 +141,14 @@ impl App {
                     if focus && i == 0 {
                         r.request_focus();
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(ui_kit::SPACE_S);
                 }
             });
             if !f.problems.is_empty() || f.error.is_some() {
                 ui.add_space(6.0);
                 egui::Frame::new()
                     .fill(danger.gamma_multiply(0.12))
-                    .corner_radius(CornerRadius::same(6))
+                    .corner_radius(kit.corner())
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -163,11 +161,11 @@ impl App {
                         }
                     });
             }
-            ui.add_space(8.0);
-            ui.label(RichText::new(t("cauce.close_hint")).size(10.5).color(muted));
-            ui.add_space(4.0);
+            ui.add_space(ui_kit::SPACE_M);
+            ui.label(kit.muted(t("cauce.close_hint"), ui_kit::TEXT_TINY));
+            ui.add_space(ui_kit::SPACE_S);
             ui.horizontal(|ui| {
-                let btn = egui::Button::new(RichText::new(t("cauce.close_ok")).size(12.0).color(self.ui.bg)).fill(accent);
+                let btn = kit.primary_button(t("cauce.close_ok"));
                 // ⌘↩ cierra la tarea: Enter solo es un salto de línea en los campos de varias líneas.
                 let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
                 if (ui.add_enabled(!busy, btn).clicked() || enter) && !busy {

@@ -174,13 +174,13 @@ impl App {
             self.plugins.review = None;
             return;
         };
-        let danger = Color32::from_rgb(255, 120, 120);
+        let danger = self.kit().danger;
         let mut choice = None;
         let frame = self.modal_frame(p.trust != Trust::Approved);
         let resp = egui::Modal::new(Id::unique("plugin-review")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             let version = p.manifest.as_ref().map(|m| m.version.clone()).unwrap_or_default();
-            ui.label(RichText::new(format!("{} {version}", p.id)).size(15.0).strong().color(self.ui.text));
+            ui.label(ui_kit::bold(format!("{} {version}", p.id), 15.0).color(self.ui.text));
             match &p.manifest {
                 Err(e) => {
                     ui.add_space(6.0);
@@ -198,7 +198,7 @@ impl App {
                     };
                     ui.label(RichText::new(warn).size(11.0).color(color));
                     ui.add_space(8.0);
-                    ui.label(RichText::new(t("plugin.commands")).size(11.0).strong().color(self.ui.text));
+                    ui.label(ui_kit::bold(t("plugin.commands"), 11.0).color(self.ui.text));
                     let cmds = crate::plugins::commands(m);
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                         if cmds.is_empty() {
@@ -265,7 +265,7 @@ impl App {
         let frame = self.modal_frame(false);
         let resp = egui::Modal::new(Id::unique("plugin-confirm")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
-            ui.label(RichText::new(tf("plugin.run_title", &[("title", &a.title)])).size(15.0).strong().color(self.ui.text));
+            ui.label(ui_kit::bold(tf("plugin.run_title", &[("title", &a.title)]), 15.0).color(self.ui.text));
             ui.label(RichText::new(tf("plugin.run_body", &[("name", &id), ("where", &where_)])).size(11.5).color(self.ui.muted));
             ui.add_space(6.0);
             ui.label(RichText::new(format!("$ {}", a.command)).size(11.5).monospace().color(self.ui.text));
