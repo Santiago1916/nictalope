@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.3.0](https://github.com/Santiago1916/nictalope/compare/v0.2.0...v0.3.0) (2026-11-29)
+
+
+### Añadido
+
+* **a11y:** let screen readers read the panes and the controls ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+* **agy:** answer agy permission prompts from the sidebar ([#42](https://github.com/Santiago1916/nictalope/issues/42)) ([b8257f7](https://github.com/Santiago1916/nictalope/commit/b8257f7216394ab5f64829df928fa6df4120603a))
+* **api:** let agents drive the terminal from inside a pane ([#38](https://github.com/Santiago1916/nictalope/issues/38)) ([6e768b8](https://github.com/Santiago1916/nictalope/commit/6e768b879feecd47bbe6ec78e248946ffbbb11a4))
+* **cauce:** close claimed tasks from the app with their evidence ([#40](https://github.com/Santiago1916/nictalope/issues/40)) ([2eca371](https://github.com/Santiago1916/nictalope/commit/2eca37135732b0e96f943da7bae1d4c36634f6ed))
+* **flight:** add a timeline of what the pane's agent did ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+* **pet:** add eight new pixel-art pets with their own voices ([2509f54](https://github.com/Santiago1916/nictalope/commit/2509f5412a476a16a898c36ea741c43438d5db7a))
+* **plugins:** add the Archify plugin ([2509f54](https://github.com/Santiago1916/nictalope/commit/2509f5412a476a16a898c36ea741c43438d5db7a))
+* **quick:** add a quick terminal behind a global hotkey ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+* **secrets:** mask API keys on screen and warn before they leak ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+* **settings:** add a settings panel with designs, layouts and live preview ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+* **settings:** add keys vault, schedule and plugins sections ([2509f54](https://github.com/Santiago1916/nictalope/commit/2509f5412a476a16a898c36ea741c43438d5db7a))
+* **sidebar:** keep attempts across restarts and warn on full context ([#39](https://github.com/Santiago1916/nictalope/issues/39)) ([aaf581c](https://github.com/Santiago1916/nictalope/commit/aaf581c6e5e04fd0c90264286d29399d35029ad3))
+* **sidebar:** show branch, PR, ports and branch cost per pane ([#41](https://github.com/Santiago1916/nictalope/issues/41)) ([2dd80ab](https://github.com/Santiago1916/nictalope/commit/2dd80abd9da30054f3311ddddf73921b92fb38d4))
+* **stuck:** flag agents that go in circles in the sidebar ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+* **terminal:** add OSC 133 shell marks and styled underlines ([#43](https://github.com/Santiago1916/nictalope/issues/43)) ([093a907](https://github.com/Santiago1916/nictalope/commit/093a907b0f3f9b6a49314491e75025f6fb1e9e13))
+* **terminal:** show thumbnails of pasted images next to their marker ([2509f54](https://github.com/Santiago1916/nictalope/commit/2509f5412a476a16a898c36ea741c43438d5db7a))
+* **ui:** add a shared ui kit with real bold titles ([2509f54](https://github.com/Santiago1916/nictalope/commit/2509f5412a476a16a898c36ea741c43438d5db7a))
+* **unattended:** add stay-awake mode and timed agent triggers ([2509f54](https://github.com/Santiago1916/nictalope/commit/2509f5412a476a16a898c36ea741c43438d5db7a))
+* **window:** translucent background with optional macOS blur ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+
+
+### Corregido
+
+* **app:** keep agent alerts flowing while the window is hidden ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+* **keys:** stop next theme and new Claude tab from clashing off macOS ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+* **security:** harden the agent API, agy prompts and notifications ([#52](https://github.com/Santiago1916/nictalope/issues/52)) ([d5577ac](https://github.com/Santiago1916/nictalope/commit/d5577ac9d321dd02d8f0af4d4f88526ce359a395))
+
+
+### Documentación
+
+* document epic 006 in the README and roadmap ([2509f54](https://github.com/Santiago1916/nictalope/commit/2509f5412a476a16a898c36ea741c43438d5db7a))
+* document epics 004 and 005 in the README and roadmap ([b41c954](https://github.com/Santiago1916/nictalope/commit/b41c954586697e028ab318a25f3b2f1c194ba58c))
+* refresh the terminal comparison against develop ([a619433](https://github.com/Santiago1916/nictalope/commit/a619433b76480271627c04abcbee7bb58b35bddf))
+
 ## [0.2.0](https://github.com/Santiago1916/nictalope/compare/v0.1.0...v0.2.0) (2026-11-29)
 
 
