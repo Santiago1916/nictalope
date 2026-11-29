@@ -24,7 +24,7 @@ sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-de
 
 | Rama | Para qué | Recibe PRs de | Cómo se fusiona |
 |---|---|---|---|
-| `main` | **Producción.** Lo que usan las personas; cada versión es un tag `vX.Y.Z`. | `develop` (release) y `hotfix/*` | merge commit |
+| `main` | **Producción.** Lo que usan las personas; cada versión es un tag `vX.Y.Z`. | `develop` (release), `hotfix/*` y `release-please--*` | merge commit |
 | `develop` | **Desarrollo.** Rama por defecto; aquí se integra todo. | `feat/*`, `fix/*`, `docs/*`, `chore/*`… | squash |
 | `feat/<tema>`, `fix/<tema>`… | Tu trabajo. Sale de `develop`. | — | — |
 | `hotfix/<tema>` | Arreglo urgente de producción. Sale de `main`. | — | — |
@@ -131,7 +131,7 @@ No se comparan contra capturas de referencia: las fuentes y el render cambian en
 
 ## Versiones y releases (automático)
 
-Las versiones siguen [SemVer](https://semver.org/lang/es/) y las calcula **release-please** a partir de los commits. Nadie edita la versión ni el CHANGELOG a mano.
+Las versiones siguen [SemVer](https://semver.org/lang/es/) y las calcula **release-please** a partir de los commits. Nadie edita la versión ni el CHANGELOG a mano. El paso a paso detallado para publicar está en [docs/RELEASING.md](docs/RELEASING.md).
 
 | Commit | Antes de 1.0 | Desde 1.0 |
 |---|---|---|
