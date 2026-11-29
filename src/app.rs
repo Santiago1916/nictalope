@@ -223,6 +223,13 @@ struct SecretDialog {
 enum Confirm {
     DeleteSecret(String),
     AgySync,
+    /// Tomar, soltar o abrir el worktree de una tarea de cauce.
+    Cauce {
+        root: PathBuf,
+        op: crate::cauce::Op,
+        task: String,
+        runner: String,
+    },
 }
 
 #[derive(Default)]
@@ -1007,6 +1014,20 @@ impl App {
                 let names = cmds.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
                 (tf("agy.title", &[("n", &cmds.len().to_string())]), tf("agy.body", &[("names", &names)]), t("agy.ok"), false)
             }
+            Confirm::Cauce { op, task, runner, .. } => {
+                let args = [("task", task.as_str()), ("runner", runner.as_str())];
+                match op {
+                    crate::cauce::Op::Claim => {
+                        (tf("cauce.claim_title", &args), tf("cauce.claim_body", &args), t("cauce.claim"), false)
+                    }
+                    crate::cauce::Op::Release => {
+                        (tf("cauce.release_title", &args), tf("cauce.release_body", &args), t("cauce.release"), true)
+                    }
+                    crate::cauce::Op::Worktree => {
+                        (tf("cauce.worktree_title", &args), tf("cauce.worktree_body", &args), t("cauce.worktree"), false)
+                    }
+                }
+            }
         };
         let mut choice = None;
         let frame = self.modal_frame(danger);
@@ -1032,6 +1053,14 @@ impl App {
                 Confirm::DeleteSecret(name) => {
                     let _ = crate::secrets::delete(&name);
                 }
+                Confirm::Cauce { root, op, task, runner } => match crate::cauce::act(&root, op, &task, &runner) {
+                    Ok(path) if op == crate::cauce::Op::Worktree => {
+                        self.new_tab_in(Some(PathBuf::from(path)), None, None);
+                        self.toast(tf("cauce.worktree_done", &[("task", &task)]));
+                    }
+                    Ok(_) => self.toast(tf("cauce.done", &[("task", &task)])),
+                    Err(e) => self.toast(tf("cauce.failed", &[("e", &e)])),
+                },
                 Confirm::AgySync => {
                     let cmds = agy_cmds.unwrap_or_default();
                     let mut failed = Vec::new();
@@ -2231,6 +2260,7 @@ impl App {
         let mut side_action: Option<Arrange> = None;
         let mut review_pane = None;
         let mut reader_pane = None;
+        let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
@@ -2250,8 +2280,54 @@ impl App {
                             if c.recurring_due > 0 {
                                 parts.push(tf("cauce.due", &[("n", &c.recurring_due.to_string())]));
                             }
+                            if !c.queued.is_empty() {
+                                parts.push(tf("cauce.queued", &[("n", &c.queued.len().to_string())]));
+                            }
                             let color = if c.error.is_some() { self.ui.muted } else { self.ui.accent };
-                            let r = ui.label(RichText::new("◆ cauce").size(10.5).color(color));
+                            // Clic: lo tomado y lo que está en cola, con acciones que se confirman antes.
+                            let agent = items
+                                .iter()
+                                .find(|e| Some(e.id) == focused)
+                                .or(items.first())
+                                .and_then(|e| self.procs.get(&e.id))
+                                .and_then(|p| p.agent);
+                            let runner = crate::cauce::runner_for(agent);
+                            let r = ui
+                                .menu_button(RichText::new("◆ cauce").size(10.5).color(color), |ui| {
+                                    ui.set_min_width(240.0);
+                                    if !c.claims.is_empty() {
+                                        ui.label(RichText::new(t("cauce.claims")).size(10.5).color(self.ui.muted));
+                                    }
+                                    for (who, task) in &c.claims {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(format!("{task} · {who}")).size(11.5));
+                                            if ui.small_button(t("cauce.worktree")).clicked() {
+                                                cauce_req =
+                                                    Some((c.root.clone(), crate::cauce::Op::Worktree, task.clone(), who.clone()));
+                                                ui.close();
+                                            }
+                                            if ui.small_button(t("cauce.release")).clicked() {
+                                                cauce_req =
+                                                    Some((c.root.clone(), crate::cauce::Op::Release, task.clone(), who.clone()));
+                                                ui.close();
+                                            }
+                                        });
+                                    }
+                                    ui.label(
+                                        RichText::new(tf("cauce.queue", &[("runner", &runner)])).size(10.5).color(self.ui.muted),
+                                    );
+                                    if c.queued.is_empty() {
+                                        ui.label(RichText::new(t("cauce.queue_empty")).size(11.0).color(self.ui.muted));
+                                    }
+                                    for task in c.queued.iter().take(12) {
+                                        if ui.button(RichText::new(format!("＋ {task}")).size(11.5)).clicked() {
+                                            cauce_req =
+                                                Some((c.root.clone(), crate::cauce::Op::Claim, task.clone(), runner.clone()));
+                                            ui.close();
+                                        }
+                                    }
+                                })
+                                .response;
                             if !parts.is_empty() {
                                 ui.label(RichText::new(parts.join(" · ")).size(10.5).color(self.ui.working));
                             }
@@ -2382,6 +2458,9 @@ impl App {
         }
         if let Some(id) = reader_pane {
             self.open_reader(id);
+        }
+        if let Some((root, op, task, runner)) = cauce_req {
+            self.confirm = Some(Confirm::Cauce { root, op, task, runner });
         }
 
         let mut pick = None;
@@ -3161,6 +3240,20 @@ impl App {
                     }
                 }
                 Some("reader") => self.run_action(Action::Reader),
+                // "cauce:claim|release|worktree:tarea:runner": abre la confirmación de esa acción de cauce.
+                Some(a) if a.starts_with("cauce:") => {
+                    let mut it = a["cauce:".len()..].splitn(3, ':');
+                    let op = match it.next() {
+                        Some("release") => crate::cauce::Op::Release,
+                        Some("worktree") => crate::cauce::Op::Worktree,
+                        _ => crate::cauce::Op::Claim,
+                    };
+                    let (task, runner) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("nictalope").to_string());
+                    let cwd = self.focused_cwd().unwrap_or_default();
+                    if let Some((root, _)) = crate::cauce::find_root(&cwd) {
+                        self.confirm = Some(Confirm::Cauce { root, op, task, runner });
+                    }
+                }
                 Some(a) if a.starts_with("search:") => {
                     self.term_search.query = a["search:".len()..].to_string();
                     self.run_action(Action::Search);
