@@ -169,13 +169,14 @@ impl App {
                                             last = Some(s.source);
                                             let head = match s.source {
                                                 Source::Mine => t("compose.mine"),
+                                                Source::Plugin => t("compose.plugin_prompts"),
                                                 Source::Project => t("compose.project_cmds"),
                                                 Source::User => t("compose.user_cmds"),
                                             };
                                             ui.label(RichText::new(head).size(10.5).color(muted));
                                         }
                                         let label = match s.source {
-                                            Source::Mine => s.name.clone(),
+                                            Source::Mine | Source::Plugin => s.name.clone(),
                                             _ => format!("/{}", s.name),
                                         };
                                         let r = ui.button(RichText::new(label).size(12.0));

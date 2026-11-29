@@ -18,6 +18,8 @@ const HISTORY_MAX: usize = 100;
 pub enum Source {
     /// Un prompt tuyo: se inserta su texto.
     Mine,
+    /// Un prompt de un plugin aprobado: se inserta su texto.
+    Plugin,
     /// Comando de Claude del proyecto: se inserta `/nombre`.
     Project,
     /// Comando de Claude de tu usuario.
@@ -36,7 +38,7 @@ impl Snippet {
     /// Lo que se inserta en el editor.
     pub fn insertion(&self) -> String {
         match self.source {
-            Source::Mine => self.body.clone(),
+            Source::Mine | Source::Plugin => self.body.clone(),
             Source::Project | Source::User => format!("/{} ", self.name),
         }
     }
@@ -160,6 +162,9 @@ fn read_dir(dir: &Path, source: Source, out: &mut Vec<Snippet>) {
 pub fn library(cwd: Option<&Path>) -> Vec<Snippet> {
     let mut out = Vec::new();
     read_dir(&prompts_dir(), Source::Mine, &mut out);
+    for d in crate::plugins::prompt_dirs() {
+        read_dir(&d, Source::Plugin, &mut out);
+    }
     // Los comandos del proyecto pueden estar en la carpeta o en alguna de arriba (la raíz del repo).
     if let Some(cwd) = cwd {
         let mut dir = Some(cwd);
@@ -184,12 +189,14 @@ pub fn library(cwd: Option<&Path>) -> Vec<Snippet> {
     }
     let rank = |s: Source| match s {
         Source::Mine => 0,
-        Source::Project => 1,
-        Source::User => 2,
+        Source::Plugin => 1,
+        Source::Project => 2,
+        Source::User => 3,
     };
     out.sort_by(|a, b| rank(a.source).cmp(&rank(b.source)).then_with(|| a.name.cmp(&b.name)));
     // Un mismo comando en el proyecto y en el usuario: gana el del proyecto.
-    out.dedup_by(|b, a| a.name == b.name && a.source != Source::Mine && b.source != Source::Mine);
+    let cmd = |s: Source| matches!(s, Source::Project | Source::User);
+    out.dedup_by(|b, a| a.name == b.name && cmd(a.source) && cmd(b.source));
     out
 }
 
