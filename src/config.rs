@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
-    /// Tema incluido: nictalope, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
+    /// Tema incluido: nictalope, grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
     pub theme: Option<String>,
     pub font: FontConfig,
     pub ui: UiConfig,
@@ -136,40 +136,41 @@ impl Default for FontConfig {
 }
 
 impl Default for ColorConfig {
+    /// Tema `nictalope`: verde fósforo sobre negro.
     fn default() -> Self {
         let s = |v: &str| v.to_string();
         Self {
-            foreground: s("#d6d6dc"),
-            background: s("#0d0d10"),
-            cursor: s("#e8e8ee"),
-            selection: s("#2c4a6e"),
-            ui_background: s("#141418"),
-            ui_surface: s("#1d1d23"),
-            ui_text: s("#d0d0d8"),
-            ui_muted: s("#7a7a86"),
-            accent: s("#e07a5f"),
-            working: s("#e5c07b"),
-            waiting: s("#7a7a86"),
-            done: s("#98c379"),
+            background: s("#050806"),
+            foreground: s("#8dffb0"),
+            cursor: s("#39ff7a"),
+            selection: s("#12401f"),
+            ui_background: s("#030503"),
+            ui_surface: s("#0b160e"),
+            ui_text: s("#a8f5c0"),
+            ui_muted: s("#3f7a52"),
+            accent: s("#39ff7a"),
+            working: s("#d7ff3a"),
+            waiting: s("#3f7a52"),
+            done: s("#00e5ff"),
             normal: [
-                s("#1c1c22"),
-                s("#e06c75"),
-                s("#98c379"),
-                s("#e5c07b"),
-                s("#61afef"),
-                s("#c678dd"),
-                s("#56b6c2"),
-                s("#c8c8d0"),
+                s("#0b120d"),
+                s("#ff3b5c"),
+                s("#39ff7a"),
+                s("#d7ff3a"),
+                s("#2bd4ff"),
+                s("#c77dff"),
+                s("#00f0c8"),
+                s("#b8f5cc"),
             ],
             bright: [
-                s("#5c6370"),
-                s("#ff7b86"),
-                s("#b5e890"),
-                s("#ffd68a"),
-                s("#7cc4ff"),
-                s("#dd96f0"),
-                s("#6fd6e3"),
-                s("#ffffff"),
+                s("#2e4a36"),
+                s("#ff6b85"),
+                s("#7dffa6"),
+                s("#eaff7a"),
+                s("#6be2ff"),
+                s("#dba6ff"),
+                s("#5cffe0"),
+                s("#e8fff0"),
             ],
         }
     }
@@ -288,7 +289,7 @@ pub fn hex(s: &str) -> Color32 {
 const TEMPLATE: &str = r##"# nictalope — configuración
 # Se recarga sola al guardar. Borra este archivo para volver a los valores por defecto.
 
-# Tema: nictalope, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
+# Tema: nictalope (verde hacker), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
 # También se cambia en vivo desde el sidebar o con ⌘⌥T.
 theme = "nictalope"
 
@@ -321,20 +322,20 @@ restore_sessions = true         # al reabrir, recrea pestañas y retoma las conv
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
-# foreground = "#d6d6dc"
-# background = "#0d0d10"
-# cursor = "#e8e8ee"
-# selection = "#2c4a6e"
-# ui_background = "#141418"
-# ui_surface = "#1d1d23"
-# ui_text = "#d0d0d8"
-# ui_muted = "#7a7a86"
-# accent = "#e07a5f"
-# working = "#e5c07b"
-# waiting = "#7a7a86"
-# done = "#98c379"
-# normal = ["#1c1c22", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#c8c8d0"]
-# bright = ["#5c6370", "#ff7b86", "#b5e890", "#ffd68a", "#7cc4ff", "#dd96f0", "#6fd6e3", "#ffffff"]
+# background = "#050806"
+# foreground = "#8dffb0"
+# cursor = "#39ff7a"
+# selection = "#12401f"
+# ui_background = "#030503"
+# ui_surface = "#0b160e"
+# ui_text = "#a8f5c0"
+# ui_muted = "#3f7a52"
+# accent = "#39ff7a"
+# working = "#d7ff3a"
+# waiting = "#3f7a52"
+# done = "#00e5ff"
+# normal = ["#0b120d", "#ff3b5c", "#39ff7a", "#d7ff3a", "#2bd4ff", "#c77dff", "#00f0c8", "#b8f5cc"]
+# bright = ["#2e4a36", "#ff6b85", "#7dffa6", "#eaff7a", "#6be2ff", "#dba6ff", "#5cffe0", "#e8fff0"]
 
 # Atajos: acción = "combinación" (varias separadas por coma).
 # Modificadores: cmd, ctrl, alt (opt), shift. Teclas: a-z, 0-9, [, ], =, -, ",", Enter, Tab, F1...
