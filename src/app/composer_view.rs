@@ -28,7 +28,7 @@ impl App {
     }
 
     fn keep_draft(&mut self, c: Composer) {
-        if c.text.trim().is_empty() {
+        if !self.panes.contains_key(&c.pane) || c.text.trim().is_empty() {
             self.drafts.remove(&c.pane);
         } else {
             self.drafts.insert(c.pane, c.text);

@@ -496,6 +496,11 @@ impl Pet {
         vec2(self.species.width() as f32 * scale, self.species.height() as f32 * scale)
     }
 
+    /// ¿Tiene un salto o globo activo que requiera animar cuadros inmediatos?
+    pub fn is_active_fx(&self, now: f64) -> bool {
+        self.jump_from.is_some() || self.bubble.as_ref().is_some_and(|(_, until)| now < *until)
+    }
+
     /// Avanza la animación y la pinta dentro de `strip`. Devuelve el rect de la mascota (para el clic).
     pub fn update_and_paint(&mut self, painter: &Painter, strip: Rect, scale: f32, mood: Mood, now: f64, text: Color32) -> Rect {
         let dt = (now - self.last_time).clamp(0.0, 0.25) as f32;

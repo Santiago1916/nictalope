@@ -318,7 +318,7 @@ impl App {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, self.theme.bg);
         // Los secretos se tapan aquí igual que en los paneles de la ventana principal.
-        let hidden = self.guard.screen.hidden_cells(&p.term.lock(), self.cfg.secrets.mask);
+        let hidden = self.guard.screen.hidden_cells_cached(id, p.changes, &p.term.lock(), self.cfg.secrets.mask);
         p.paint(&painter, inner, cell, &font, self.glyph_h, &self.theme, View { focused, marks: &[], hidden: &hidden });
         // Una línea con el acento abajo separa la terminal de lo que queda detrás.
         painter.rect_filled(
