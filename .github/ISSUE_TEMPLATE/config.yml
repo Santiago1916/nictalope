@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Reportar una vulnerabilidad
+    url: https://github.com/Santiago1916/nictalope/security/advisories/new
+    about: En privado, nunca en un issue público.
+  - name: 💬 Preguntas y charla
+    url: https://github.com/Santiago1916/nictalope/discussions
+    about: Dudas de uso, ideas a medio cocinar y configuraciones para compartir.

@@ -1,0 +1,24 @@
+# Cambios
+
+Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versiones con [SemVer](https://semver.org/lang/es/). Cada sección `## [x.y.z]` se usa como notas del release en GitHub.
+
+## [Sin publicar]
+
+### Añadido
+- Perfiles de cuenta: cada perfil junta una cuenta de Claude (`CLAUDE_CONFIG_DIR`), una de GitHub (token de `gh` solo en sus paneles) y una identidad de git. Se elige al abrir la sesión o según la carpeta.
+- Etiqueta del perfil en el sidebar y en la barra de estado.
+- `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` para usar otra config o carpeta de estado.
+- Comparación con otras terminales en `docs/COMPARISON.md` y principios del proyecto en `docs/PRINCIPLES.md`.
+- Reglas de commits (Conventional Commits) con hook local y verificación en PRs, plantillas de issues y PRs, Dependabot y workflow de releases.
+
+## [0.1.0] - 2026-11-28
+
+### Añadido
+- Terminal con pestañas y splits, emulador de `alacritty_terminal`, IME y teclado español seguro.
+- Sidebar de agentes con estado Working / Waiting / Done, búsqueda, filtros y notificaciones de macOS.
+- Tokens por sesión de Claude Code y retomado de conversaciones con `claude --resume`.
+- Mascotas en pixel art que reaccionan a los agentes, también dibujadas por el usuario.
+- Bienvenida, sugerencias con acción de un clic y vista previa de temas en vivo.
+- 8 temas, con el negro minimalista por defecto; config TOML con recarga en caliente.
+- Aviso de nuevas versiones (opt-out), confirmación de pegado de varias líneas y control de OSC 52.
+- `scripts/install.sh` arma e instala `nictalope.app` con ícono.

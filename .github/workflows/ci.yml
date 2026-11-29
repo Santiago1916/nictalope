@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: macos-latest
@@ -17,3 +24,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Plantilla de config y script de commits
+        run: |
+          scripts/check-commit.sh "feat(pet): add a fox"
+          ! scripts/check-commit.sh "cambios varios"

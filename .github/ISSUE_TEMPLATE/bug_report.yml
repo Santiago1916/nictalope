@@ -1,0 +1,53 @@
+name: 🐞 Error
+description: Algo no funciona como debería
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por reportarlo. Si es un problema de seguridad, no lo publiques aquí: usa **Security › Report a vulnerability**.
+  - type: textarea
+    id: what
+    attributes:
+      label: ¿Qué pasó?
+      description: Qué hiciste, qué esperabas y qué pasó en cambio.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducirlo
+      placeholder: |
+        1. Abro una pestaña con Claude Code
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión
+      description: Salida de `nictalope --version`
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS y chip
+      placeholder: macOS 26.6, Apple M3
+    validations:
+      required: true
+  - type: dropdown
+    id: keyboard
+    attributes:
+      label: Distribución de teclado
+      options: ["Español", "Español latinoamericano", "Inglés (US)", "Otra"]
+  - type: textarea
+    id: agent
+    attributes:
+      label: Agente involucrado (si aplica)
+      placeholder: claude 2.x, codex, agy...
+  - type: textarea
+    id: config
+    attributes:
+      label: Parte relevante de config.toml
+      render: toml
