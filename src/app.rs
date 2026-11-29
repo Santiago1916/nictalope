@@ -18,6 +18,7 @@ use crate::keys::{Action, Combo, key_to_bytes, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
 use crate::pane::{Pane, Status, Theme};
 use crate::pet::{self, Mood, Pet};
+use crate::platform::{self, IS_MAC};
 use crate::profiles;
 use crate::sessions::{self, PaneProc, Snapshot, Target, Targets};
 use crate::state::{self, SavedNode, State};
@@ -28,6 +29,31 @@ use crate::updates::{self, Release};
 pub struct Tab {
     pub root: Node,
     pub focused: PaneId,
+}
+
+/// Lo que se arrastra hacia el terminal para verlo en vista dividida.
+#[derive(Clone, Copy, Debug)]
+enum DragItem {
+    Tab(usize),
+    Pane(PaneId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Zone {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// Acciones de los menús contextuales (se aplican después de dibujar).
+#[derive(Clone, Copy, Debug)]
+enum Arrange {
+    /// Trae una pestaña (o un panel) junto a la pestaña activa.
+    Attach(DragItem, Zone),
+    /// Saca un panel a su propia pestaña.
+    Detach(PaneId),
+    CloseTab(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,6 +154,7 @@ pub struct App {
 struct DevHooks {
     started: Option<Instant>,
     typed: bool,
+    arranged: bool,
     shot: Option<PathBuf>,
 }
 
@@ -217,7 +244,13 @@ impl App {
             self.restore(&s);
         }
         if self.tabs.is_empty() {
-            self.new_tab(None);
+            // NICTALOPE_LAUNCH abre la primera pestaña con un comando (como un lanzador), para pruebas.
+            let launch = std::env::var("NICTALOPE_LAUNCH").ok();
+            let cwd = std::env::var_os("NICTALOPE_CWD").map(PathBuf::from);
+            let size = self.grid_size(self.last_area);
+            if let Some(id) = self.spawn_pane(cwd, launch.as_deref(), size, None) {
+                self.tabs.push(Tab { root: Node::Leaf(id), focused: id });
+            }
         }
     }
 
@@ -569,12 +602,12 @@ impl App {
             });
         match action {
             Some(0) => {
-                let cmd = format!("cd {} && git pull && ./scripts/install.sh", env!("CARGO_MANIFEST_DIR"));
+                let cmd = platform::update_command(env!("CARGO_MANIFEST_DIR"));
                 self.ctx.copy_text(cmd);
                 self.toast("Comando copiado: pégalo en una pestaña para actualizar");
             }
             Some(1) => {
-                let _ = std::process::Command::new("open").arg(&r.url).spawn();
+                platform::open(&r.url);
             }
             Some(2) => {
                 updates::skip(&r.version);
@@ -827,6 +860,91 @@ impl App {
         tab.focused = ids[(i + delta).rem_euclid(ids.len() as i32) as usize];
     }
 
+    // ---------------------------------------------------------------- vista dividida
+
+    /// Quita un panel de su pestaña sin cerrarlo. Si la pestaña queda vacía, se elimina.
+    fn detach_pane(&mut self, id: PaneId) -> bool {
+        let Some(ti) = self.tabs.iter().position(|t| leaves(&t.root).contains(&id)) else { return false };
+        let root = std::mem::replace(&mut self.tabs[ti].root, Node::Leaf(0));
+        match root.remove(id) {
+            Some(rest) => {
+                let first = leaves(&rest)[0];
+                let tab = &mut self.tabs[ti];
+                tab.root = rest;
+                if tab.focused == id {
+                    tab.focused = first;
+                }
+            }
+            None => {
+                self.tabs.remove(ti);
+                if self.active > ti || self.active >= self.tabs.len() {
+                    self.active = self.active.saturating_sub(1);
+                }
+            }
+        }
+        true
+    }
+
+    /// Pone `node` al lado del contenido de la pestaña activa.
+    fn attach_to_active(&mut self, node: Node, zone: Zone, focus: PaneId) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            self.tabs.push(Tab { root: node, focused: focus });
+            self.active = self.tabs.len() - 1;
+            return;
+        };
+        let old = std::mem::replace(&mut tab.root, Node::Leaf(0));
+        let (dir, first) = match zone {
+            Zone::Left => (Dir::Row, true),
+            Zone::Right => (Dir::Row, false),
+            Zone::Top => (Dir::Column, true),
+            Zone::Bottom => (Dir::Column, false),
+        };
+        let (a, b) = if first { (node, old) } else { (old, node) };
+        tab.root = Node::Split { dir, ratio: 0.5, a: Box::new(a), b: Box::new(b) };
+        tab.focused = focus;
+    }
+
+    fn apply_arrange(&mut self, a: Arrange) {
+        match a {
+            Arrange::Attach(DragItem::Tab(i), zone) => {
+                if i == self.active || i >= self.tabs.len() {
+                    return;
+                }
+                let moved = self.tabs.remove(i);
+                if i < self.active {
+                    self.active -= 1;
+                }
+                self.attach_to_active(moved.root, zone, moved.focused);
+                self.toast("Pestañas en vista dividida");
+            }
+            Arrange::Attach(DragItem::Pane(id), zone) => {
+                // Si es el único panel de la pestaña activa no hay con qué dividir.
+                let active_leaves = self.tabs.get(self.active).map(|t| leaves(&t.root)).unwrap_or_default();
+                if active_leaves == vec![id] {
+                    return;
+                }
+                if self.detach_pane(id) {
+                    self.attach_to_active(Node::Leaf(id), zone, id);
+                    self.toast("Sesión en vista dividida");
+                }
+            }
+            Arrange::Detach(id) => {
+                let alone = self.tabs.iter().any(|t| leaves(&t.root) == vec![id]);
+                if !alone && self.detach_pane(id) {
+                    self.tabs.push(Tab { root: Node::Leaf(id), focused: id });
+                    self.active = self.tabs.len() - 1;
+                }
+            }
+            Arrange::CloseTab(i) => {
+                if let Some(t) = self.tabs.get(i) {
+                    for pid in leaves(&t.root) {
+                        self.close_pane(pid);
+                    }
+                }
+            }
+        }
+    }
+
     fn sync_targets(&self) {
         let list: Vec<Target> = self
             .panes
@@ -1016,7 +1134,7 @@ impl App {
                 }
             }
             Action::OpenConfig => {
-                let _ = std::process::Command::new("open").arg("-t").arg(config::config_path()).spawn();
+                platform::open_text(&config::config_path());
             }
             Action::NextTheme => {
                 let current = self.cfg.theme.clone().unwrap_or_else(|| "nictalope".into());
@@ -1040,7 +1158,9 @@ impl App {
     }
 
     fn match_action(&self, key: Key, m: &egui::Modifiers) -> Option<Action> {
-        if m.mac_cmd && !m.ctrl && !m.alt && !m.shift {
+        // Ir a la pestaña N: ⌘N en macOS, Alt+N en Linux/Windows.
+        let goto = if IS_MAC { m.mac_cmd && !m.ctrl && !m.alt && !m.shift } else { m.alt && !m.ctrl && !m.shift };
+        if goto {
             let n = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
             if let Some(i) = n.iter().position(|k| *k == key) {
                 return Some(Action::GotoTab(i));
@@ -1088,7 +1208,8 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(30.0); // espacio para los botones de la ventana
+        // En macOS el contenido va debajo de los botones de la ventana.
+        ui.add_space(if IS_MAC { 30.0 } else { 6.0 });
         let mut launch: Option<(String, Option<String>)> = None;
         ui.horizontal(|ui| {
             ui.menu_button(RichText::new("＋  Nueva sesión").color(self.ui.text), |ui| {
@@ -1204,6 +1325,7 @@ impl App {
 
         let focused = self.focused_id();
         let mut clicked = None;
+        let mut side_action: Option<Arrange> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
@@ -1214,7 +1336,23 @@ impl App {
                     for e in items {
                         let selected = Some(e.id) == focused;
                         let h = 38.0;
-                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
+                        resp.dnd_set_drag_payload(DragItem::Pane(e.id));
+                        let eid = e.id;
+                        resp.context_menu(|ui| {
+                            ui.label(RichText::new("Ver en vista dividida").size(11.0).color(self.ui.muted));
+                            for (label, z) in [("a la derecha", Zone::Right), ("abajo", Zone::Bottom)] {
+                                if ui.button(label).clicked() {
+                                    side_action = Some(Arrange::Attach(DragItem::Pane(eid), z));
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Mover a pestaña nueva").clicked() {
+                                side_action = Some(Arrange::Detach(eid));
+                                ui.close();
+                            }
+                        });
                         let hover = ui.ctx().animate_bool(Id::unique(("entry-hover", e.id)), resp.hovered() || selected);
                         let painter = ui.painter();
                         if hover > 0.0 {
@@ -1288,6 +1426,9 @@ impl App {
             });
         if let Some(id) = clicked {
             self.focus_pane(id);
+        }
+        if let Some(a) = side_action {
+            self.apply_arrange(a);
         }
 
         let mut pick = None;
@@ -1371,7 +1512,7 @@ impl App {
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let bar = ui.max_rect();
         let bg = ui.interact(bar, Id::unique("tabbar-drag"), Sense::click_and_drag());
-        if bg.drag_started() {
+        if IS_MAC && bg.drag_started() {
             self.ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         if bg.double_clicked() {
@@ -1381,9 +1522,10 @@ impl App {
         let mut select = None;
         let mut close = None;
         let mut add = false;
+        let mut arrange: Option<Arrange> = None;
         ui.horizontal_centered(|ui| {
             if !self.sidebar_visible {
-                ui.add_space(72.0);
+                ui.add_space(if IS_MAC { 72.0 } else { 0.0 });
             }
             for (i, tab) in self.tabs.iter().enumerate() {
                 let name = truncate(&self.display_name(tab.focused), 26);
@@ -1408,9 +1550,40 @@ impl App {
                         });
                     })
                     .response;
-                if ui.interact(r.rect, Id::unique(("tab", i)), Sense::click()).clicked() {
+                let resp = ui.interact(r.rect, Id::unique(("tab", i)), Sense::click_and_drag());
+                if resp.clicked() {
                     select = Some(i);
                 }
+                // Arrastrar una pestaña al terminal la pone en vista dividida (como en el navegador).
+                resp.dnd_set_drag_payload(DragItem::Tab(i));
+                let many = leaves(&tab.root).len() > 1;
+                let is_active = i == self.active;
+                let focused_pane = tab.focused;
+                resp.context_menu(|ui| {
+                    if !is_active {
+                        ui.label(RichText::new("Ver junto a la pestaña actual").size(11.0).color(self.ui.muted));
+                        for (label, z) in [
+                            ("a la derecha", Zone::Right),
+                            ("a la izquierda", Zone::Left),
+                            ("abajo", Zone::Bottom),
+                            ("arriba", Zone::Top),
+                        ] {
+                            if ui.button(label).clicked() {
+                                arrange = Some(Arrange::Attach(DragItem::Tab(i), z));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                    }
+                    if many && ui.button("Mover panel enfocado a pestaña nueva").clicked() {
+                        arrange = Some(Arrange::Detach(focused_pane));
+                        ui.close();
+                    }
+                    if ui.button("Cerrar pestaña").clicked() {
+                        arrange = Some(Arrange::CloseTab(i));
+                        ui.close();
+                    }
+                });
             }
             if ui.add(egui::Button::new(RichText::new("+").size(14.0).color(self.ui.muted)).frame(false)).clicked() {
                 add = true;
@@ -1429,6 +1602,9 @@ impl App {
         }
         if add {
             self.new_tab(None);
+        }
+        if let Some(a) = arrange {
+            self.apply_arrange(a);
         }
     }
 
@@ -1583,6 +1759,46 @@ impl App {
             self.paint_pets(&painter, strip, mood, click);
         }
 
+        // Soltar una pestaña o sesión arrastrada: la mitad iluminada muestra dónde va a quedar.
+        if let Some(item) = egui::DragAndDrop::payload::<DragItem>(ui.ctx())
+            && let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p))
+        {
+            let fx = (pos.x - area.left()) / area.width();
+            let fy = (pos.y - area.top()) / area.height();
+            let zone = [(fx, Zone::Left), (1.0 - fx, Zone::Right), (fy, Zone::Top), (1.0 - fy, Zone::Bottom)]
+                .into_iter()
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, z)| z)
+                .unwrap_or(Zone::Right);
+            let half = match zone {
+                Zone::Left => Rect::from_min_max(area.min, egui::pos2(area.center().x, area.bottom())),
+                Zone::Right => Rect::from_min_max(egui::pos2(area.center().x, area.top()), area.max),
+                Zone::Top => Rect::from_min_max(area.min, egui::pos2(area.right(), area.center().y)),
+                Zone::Bottom => Rect::from_min_max(egui::pos2(area.left(), area.center().y), area.max),
+            };
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("drop-zone")));
+            let r = half.shrink(6.0);
+            painter.rect_filled(r, CornerRadius::same(10), self.ui.accent.gamma_multiply(0.10));
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(10),
+                Stroke::new(1.5, self.ui.accent.gamma_multiply(0.7)),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                "Soltar para ver en vista dividida",
+                FontId::proportional(13.0),
+                self.ui.text,
+            );
+            if ui.input(|i| i.pointer.any_released()) {
+                egui::DragAndDrop::clear_payload(ui.ctx());
+                self.apply_arrange(Arrange::Attach(*item, zone));
+                return;
+            }
+        }
+
         if let Some(id) = focus_to {
             self.tabs[self.active].focused = id;
             ui.memory_mut(|m| m.request_focus(term_id));
@@ -1607,7 +1823,15 @@ impl App {
     fn dev_hooks(&mut self) {
         let started = *self.dev.started.get_or_insert_with(Instant::now);
         let t = started.elapsed();
-        if !self.dev.typed && t > Duration::from_millis(1500) {
+        let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
+        // NICTALOPE_DEMO_ARRANGE=1: abre una segunda pestaña y la pone en vista dividida con la primera.
+        if !self.dev.arranged && t > Duration::from_millis(800) && std::env::var_os("NICTALOPE_DEMO_ARRANGE").is_some() {
+            self.dev.arranged = true;
+            self.new_tab(Some("echo 'pestaña 2: llegó arrastrada a la vista dividida'"));
+            self.active = 0;
+            self.apply_arrange(Arrange::Attach(DragItem::Tab(1), Zone::Right));
+        }
+        if !self.dev.typed && t > ms("NICTALOPE_TYPE_DELAY_MS", 1500) {
             self.dev.typed = true;
             if let Ok(text) = std::env::var("NICTALOPE_TYPE")
                 && let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id))
@@ -1616,7 +1840,7 @@ impl App {
             }
         }
         if self.dev.shot.is_some() {
-            if t > Duration::from_millis(4500) {
+            if t > ms("NICTALOPE_SHOT_DELAY_MS", 4500) {
                 let path = self.dev.shot.take().unwrap_or_default();
                 let ctx = self.ctx.clone();
                 self.ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
@@ -1702,6 +1926,21 @@ impl App {
                 let mut suppress_text = false;
                 for ev in events {
                     match ev {
+                        // Linux/Windows: Ctrl+Shift+C copia y Ctrl+Shift+V pega (Ctrl+C queda para interrumpir).
+                        egui::Event::Key { key: Key::C, pressed: true, modifiers, .. }
+                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
+                        {
+                            if let Some(s) = copy_text.clone() {
+                                self.ctx.copy_text(s);
+                            }
+                        }
+                        egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
+                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
+                        {
+                            if let Some(t) = platform::clipboard_text() {
+                                p.paste(&t);
+                            }
+                        }
                         egui::Event::Key { key, pressed: true, modifiers, .. } => {
                             if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
                                 p.write(bytes);
@@ -1720,9 +1959,24 @@ impl App {
                                 p.paste(&t);
                             }
                         }
-                        egui::Event::Copy | egui::Event::Cut => {
-                            if let Some(s) = copy_text.clone() {
+                        // En macOS ⌘C/⌘X copian. En Linux/Windows egui convierte Ctrl+C y Ctrl+X en «copiar»:
+                        // como Windows Terminal, Ctrl+C copia si hay selección y si no interrumpe (^C); Ctrl+X va al programa.
+                        egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
+                            (true, Some(s)) => self.ctx.copy_text(s),
+                            (true, None) => {}
+                            (false, Some(s)) => {
                                 self.ctx.copy_text(s);
+                                p.clear_selection();
+                            }
+                            (false, None) => p.write(vec![0x03]),
+                        },
+                        egui::Event::Cut => {
+                            if IS_MAC {
+                                if let Some(s) = copy_text.clone() {
+                                    self.ctx.copy_text(s);
+                                }
+                            } else {
+                                p.write(vec![0x18]);
                             }
                         }
                         _ => {}
@@ -1823,13 +2077,8 @@ fn build_keymap(cfg: &Config) -> Vec<(Action, Combo)> {
 
 fn install_fonts(ctx: &egui::Context, cfg: &Config) {
     let mut defs = FontDefinitions::default();
-    let candidates = cfg
-        .font
-        .path
-        .iter()
-        .filter(|p| !p.is_empty())
-        .cloned()
-        .chain(["/System/Library/Fonts/SFNSMono.ttf".to_string(), "/System/Library/Fonts/Menlo.ttc".to_string()]);
+    let candidates =
+        cfg.font.path.iter().filter(|p| !p.is_empty()).cloned().chain(platform::mono_fonts().iter().map(|s| s.to_string()));
     for path in candidates {
         let path = shellexpand(&path);
         if let Ok(bytes) = std::fs::read(&path) {
@@ -1841,15 +2090,13 @@ fn install_fonts(ctx: &egui::Context, cfg: &Config) {
         }
     }
     // Respaldo para símbolos que usan los agentes (⏺ ✻ ⎿ ◐ ...) y que SF Mono no trae.
-    for (name, path) in [
-        ("symbols", "/System/Library/Fonts/Apple Symbols.ttf"),
-        ("unicode", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
-    ] {
+    for (i, path) in platform::symbol_fonts().iter().enumerate() {
+        let name = format!("symbols-{i}");
         if let Ok(bytes) = std::fs::read(path) {
-            defs.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+            defs.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
             for fam in [FontFamily::Monospace, FontFamily::Proportional] {
                 if let Some(list) = defs.families.get_mut(&fam) {
-                    list.push(name.into());
+                    list.push(name.clone());
                 }
             }
         }
@@ -1921,9 +2168,7 @@ pub fn fmt_tokens(n: u64) -> String {
 
 fn notify_done(agent: &str, title: &str) {
     let msg = if title.is_empty() { format!("{agent} terminó") } else { format!("{agent}: {}", clean_title(title)) };
-    let msg = msg.replace('"', "'");
-    let script = format!("display notification \"{msg}\" with title \"nictalope\"");
-    let _ = std::process::Command::new("osascript").arg("-e").arg(script).spawn();
+    platform::notify("nictalope", &msg);
 }
 
 /// BMP de 32 bits sin compresión (suficiente para capturas de depuración, sin dependencias).

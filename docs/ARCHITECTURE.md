@@ -11,7 +11,12 @@
 | `src/keys.rs` | Atajos configurables y traducción de teclas a secuencias de escape. |
 | `src/config.rs` | `config.toml`, la plantilla comentada y el watcher de recarga en caliente. |
 | `src/themes.rs` | Temas incluidos. |
-| `src/sessions.rs` | Hilo monitor: procesos (`ps`), carpeta (`lsof`), agente detectado y tokens de los transcripts. |
+| `src/sessions.rs` | Hilo monitor: procesos y carpetas con `sysinfo` (igual en los 3 sistemas), agente detectado y tokens de los transcripts. |
+| `src/platform.rs` | Lo que cambia entre macOS, Linux y Windows: fuentes, abrir enlaces, notificaciones, portapapeles, `curl`, `gh`. |
+| `src/profiles.rs` | Perfiles de cuenta (Claude + GitHub + git) y el entorno que reciben sus paneles. |
+| `src/pet.rs`, `src/tips.rs` | Mascotas en pixel art, ícono de la app y sugerencias. |
+| `src/updates.rs` | Aviso de versiones nuevas (GitHub Releases). |
+| `src/image.rs` | PNG e ICO sin dependencias, para exportar el ícono. |
 | `src/state.rs` | `state.json`: pestañas, carpetas y session id para retomar conversaciones. |
 
 ## Hilos y datos
@@ -21,7 +26,7 @@ UI (egui) ──escribe──▶ Notifier ──▶ EventLoop del panel (1 hilo 
     ▲                                         │
     │ eventos (Wakeup, Title, Bell, Exit) ◀───┘
     │
-    ├── Snapshot cada 1,5 s ◀── monitor (ps + lsof + transcripts incrementales)
+    ├── Snapshot cada 1,5 s ◀── monitor (sysinfo + transcripts incrementales)
     └── aviso de recarga ◀──── watcher de ~/.config/nictalope
 ```
 

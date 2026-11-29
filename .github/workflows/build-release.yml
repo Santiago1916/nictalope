@@ -1,0 +1,107 @@
+name: Build release
+
+# Compila para todos los sistemas y sube los paquetes al release `tag`.
+# La usan release.yml (tag manual) y release-please.yml (versionado automático).
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Binario universal (Apple Silicon + Intel)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/universal
+          lipo -create -output target/universal/nictalope \
+            target/aarch64-apple-darwin/release/nictalope target/x86_64-apple-darwin/release/nictalope
+      - name: nictalope.app
+        run: NICTALOPE_BIN=target/universal/nictalope ./scripts/install.sh --no-install
+      - name: Empaquetar
+        run: |
+          cd target/bundle
+          ditto -c -k --keepParent nictalope.app "nictalope-${{ inputs.tag }}-macos-universal.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: target/bundle/*.zip
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+      - run: cargo build --release
+      - name: Empaquetar
+        run: |
+          NICTALOPE_BIN=target/release/nictalope ./scripts/install.sh --no-install
+          cp scripts/install.sh target/bundle/linux/
+          tar -C target/bundle -czf "target/bundle/nictalope-${{ inputs.tag }}-linux-x86_64.tar.gz" linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: target/bundle/*.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target\release\nictalope.exe out\
+          & out\nictalope.exe --export-icon out\nictalope.ico 256
+          Compress-Archive -Path out\* -DestinationPath "nictalope-${{ inputs.tag }}-windows-x86_64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: "*.zip"
+
+  publish:
+    needs: [macos, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && for f in *; do sha256sum "$f" > "$f.sha256"; done && ls -la
+      - name: Subir al release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            notes=$(awk "/^## \\[${TAG#v}\\]/{f=1;next} /^## \\[/{f=0} f" CHANGELOG.md)
+            gh release create "$TAG" --title "nictalope $TAG" --notes "${notes:-Ver CHANGELOG.md}"
+          fi
+          gh release upload "$TAG" dist/* --clobber

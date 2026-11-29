@@ -1,11 +1,16 @@
+// En Windows, sin ventana de consola detrás de la app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use eframe::egui;
 
 mod app;
 mod config;
+mod image;
 mod keys;
 mod layout;
 mod pane;
 mod pet;
+mod platform;
 mod profiles;
 mod sessions;
 mod state;
@@ -14,14 +19,19 @@ mod tips;
 mod updates;
 
 fn main() -> eframe::Result {
-    // `nictalope --export-icon icono.bmp 1024` genera el ícono (lo usa scripts/bundle.sh).
+    // `nictalope --export-icon icono.png 512` genera el ícono (.png, .ico o .bmp); lo usan los instaladores.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--export-icon") {
         let path = args.get(2).cloned().unwrap_or_else(|| "icon.bmp".into());
         let n: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1024);
         let rgba = pet::app_icon(n);
-        let img = egui::ColorImage::from_rgba_unmultiplied([n as usize, n as usize], &rgba);
-        app::write_bmp(std::path::Path::new(&path), &img).expect("no se pudo escribir el ícono");
+        let p = std::path::Path::new(&path);
+        let res = match p.extension().and_then(|e| e.to_str()) {
+            Some("png") => image::write(p, &image::png(n, n, &rgba)),
+            Some("ico") => image::write(p, &image::ico(n, &rgba)),
+            _ => app::write_bmp(p, &egui::ColorImage::from_rgba_unmultiplied([n as usize, n as usize], &rgba)),
+        };
+        res.expect("no se pudo escribir el ícono");
         return Ok(());
     }
     if args.get(1).map(String::as_str) == Some("--version") {
@@ -29,20 +39,42 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    scrub_host_agent_env();
     // TERM / COLORTERM para los procesos hijos.
     alacritty_terminal::tty::setup_env();
 
     let cfg = config::load(None).unwrap_or_default();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("nictalope")
+        .with_app_id("nictalope")
+        .with_inner_size([cfg.window.width, cfg.window.height])
+        .with_min_inner_size([480.0, 320.0]);
+    if platform::IS_MAC {
+        // macOS: contenido debajo de la barra de título transparente (los botones quedan sobre el sidebar).
+        viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("nictalope")
-            .with_inner_size([cfg.window.width, cfg.window.height])
-            .with_min_inner_size([480.0, 320.0])
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false)
-            .with_title_shown(false)
-            .with_icon(std::sync::Arc::new(egui::IconData { rgba: pet::app_icon(256), width: 256, height: 256 })),
+        viewport: viewport.with_icon(std::sync::Arc::new(egui::IconData { rgba: pet::app_icon(256), width: 256, height: 256 })),
         ..Default::default()
     };
     eframe::run_native("nictalope", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}
+
+/// Si nictalope se abre desde dentro de una sesión de Claude Code (p. ej. `./nictalope` en su
+/// terminal), hereda sus marcadores internos y los `claude` de los paneles se creen "sesiones
+/// hijas": no guardan transcript (sin tokens ni retomado) y no ponen título. Se limpian antes
+/// de abrir cualquier shell. Lo que tengas en tu .zshrc se vuelve a cargar en cada panel.
+fn scrub_host_agent_env() {
+    if std::env::var_os("CLAUDECODE").is_none() {
+        return;
+    }
+    let host_only = ["ANTHROPIC_BASE_URL", "MCP_CONNECTION_NONBLOCKING", "MCP_SERVER_CONNECTION_BATCH_SIZE"];
+    let keys: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .filter(|k| k.starts_with("CLAUDE") || host_only.contains(&k.as_str()))
+        .collect();
+    for k in keys {
+        // Seguro: corre al inicio de main, antes de crear cualquier hilo.
+        unsafe { std::env::remove_var(&k) };
+    }
 }

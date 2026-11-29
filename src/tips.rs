@@ -43,6 +43,12 @@ pub const TIPS: &[Tip] = &[
         button: "Dividir ahora",
     },
     Tip {
+        title: "Pestañas lado a lado",
+        body: "Arrastra una pestaña (o una sesión del sidebar) sobre el terminal y suéltala: queda en vista dividida.",
+        action: TipAction::None,
+        button: "",
+    },
+    Tip {
         title: "Dibuja tu propia mascota",
         body: "En [[pet.custom]] cada letra es un pixel. Guarda y aparece al instante.",
         action: TipAction::OpenConfig,
