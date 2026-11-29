@@ -383,6 +383,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("quick_select", "cmd+e"),
     // Revisar lo que cambió el agente del panel y comentarle por línea.
     ("review", "cmd+shift+r"),
+    // Compositor de prompts: escribir con el ratón, @archivos, biblioteca e historial.
+    ("compose", "cmd+shift+e"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -605,6 +607,7 @@ kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en lo
 # search = "cmd+f"               # buscar en el historial (Enter: anterior, ⇧Enter: siguiente)
 # quick_select = "cmd+e"         # etiquetas sobre links, rutas y hashes: la letra copia, en mayúscula pega
 # review = "cmd+shift+r"         # revisar los cambios del agente y comentarle por línea
+# compose = "cmd+shift+e"        # compositor de prompts: @archivos, biblioteca (prompts/*.md) e historial
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
