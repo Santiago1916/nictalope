@@ -76,7 +76,12 @@ Los tres corren en CI y deben pasar, igual que la verificación de commits.
 - **Privacidad:** nada de red ni telemetría. Si una función necesita red, tiene que ser opt-in y estar documentada en SECURITY.md.
 - **Memoria:** mide antes y después con `footprint -p $(pgrep -x nictalope)` si tocas el render o los buffers.
 - **Config:** si agregas una opción, ponla en la plantilla de `src/config.rs` (con su comentario) y en el README.
-- **Capturas:** `NICTALOPE_SCREENSHOT=/tmp/x.bmp ./target/release/nictalope` guarda una captura de la ventana. Con `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` la pruebas sin tocar tu configuración.
+- **Pruebas con la app real** (variables de entorno):
+  - `NICTALOPE_SCREENSHOT=/tmp/x.bmp` guarda una captura de la ventana y la cierra; `NICTALOPE_SHOT_DELAY_MS` dice cuándo.
+  - `NICTALOPE_LAUNCH="claude --model haiku"` y `NICTALOPE_CWD=~/proyecto` abren la primera pestaña con un comando y en esa carpeta.
+  - `NICTALOPE_TYPE='texto\n'` (con `NICTALOPE_TYPE_DELAY_MS`) teclea en el panel.
+  - `NICTALOPE_DEMO_ARRANGE=1` arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
+  - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` aíslan la configuración y el estado.
 
 ## Releases (mantenedores)
 
