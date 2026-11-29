@@ -4,7 +4,7 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 
 ## Plan por versiones
 
-- **v0.2 «Saber y decidir»** (en curso; ya están el puente de hooks, la bandeja de aprobaciones, las cuotas, las tareas y subagentes, el segundo plano, los avisos al celular, el aviso de choques, la búsqueda en el historial, los links clicables, la selección rápida y el arrastre de archivos; falta el teclado kitty):
+- **v0.2 «Saber y decidir»** (en curso; ya están el puente de hooks, la bandeja de aprobaciones, las cuotas, las tareas y subagentes, el segundo plano, los avisos al celular, el aviso de choques, la búsqueda en el historial, los links clicables, la selección rápida, el arrastre de archivos, y el teclado kitty con ratón SGR: lista para publicar):
   - puente de hooks y statusLine de Claude sin tocar tu `settings.json`;
   - bandeja de aprobaciones en el sidebar;
   - cuotas reales de 5 h y 7 días, y costo;
