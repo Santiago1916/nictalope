@@ -617,18 +617,21 @@ impl App {
         if parts.is_empty() { t("pet.calm").into() } else { parts.join(" · ") }
     }
 
+    /// Cómo se reparten las mascotas en una franja de ancho `width`.
+    fn pet_strip(&self, width: f32) -> pet::StripLayout {
+        pet::strip_layout(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), width, self.cfg.pet.scale)
+    }
+
     /// Pinta las mascotas en `strip` y devuelve true si alguna fue tocada.
     fn paint_pets(&mut self, painter: &egui::Painter, strip: Rect, mood: Mood, click: Option<egui::Pos2>) {
         let now = self.ctx.input(|i| i.time);
-        let scale = self.cfg.pet.scale.clamp(1.0, 8.0);
+        let layout = self.pet_strip(strip.width());
         let text = self.ui.text;
-        let n = self.pets.len().max(1) as f32;
         let summary = click.is_some().then(|| self.pet_summary());
         for (i, p) in self.pets.iter_mut().enumerate() {
-            // Cada mascota tiene su franja para no encimarse.
-            let w = strip.width() / n;
-            let lane = Rect::from_min_size(egui::pos2(strip.left() + w * i as f32, strip.top()), vec2(w, strip.height()));
-            let body = p.update_and_paint(painter, lane, scale, mood, now, text);
+            // Cada mascota tiene su carril para no encimarse (si no entran, se achican o van en dos filas).
+            let lane = layout.lane(strip, i);
+            let body = p.update_and_paint(painter, lane, layout.scale, mood, now, text);
             if let (Some(pos), Some(msg)) = (click, &summary)
                 && body.expand(4.0).contains(pos)
             {
@@ -2346,7 +2349,7 @@ impl App {
         let mut stuck_act = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .max_height(ui.available_height() - self.sidebar_reserved())
+            .max_height(ui.available_height() - self.sidebar_reserved(ui.available_width()))
             .show(ui, |ui| {
                 for (group, items) in &groups {
                     let cauce = items.iter().find_map(|e| self.procs.get(&e.id).and_then(|p| p.cauce.clone()));
@@ -2628,7 +2631,7 @@ impl App {
         let window_focused = self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let mood = self.pet_mood(window_focused);
         let pets_here = !self.pets.is_empty() && self.cfg.pet.place != "terminal";
-        let strip_h = pet::strip_height(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), self.cfg.pet.scale);
+        let strip_h = self.pet_strip(ui.available_width()).height();
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -2666,10 +2669,10 @@ impl App {
     }
 
     /// Alto que ocupan abajo del sidebar el pie, las mascotas y la tarjeta de sugerencias.
-    fn sidebar_reserved(&self) -> f32 {
+    fn sidebar_reserved(&self, width: f32) -> f32 {
         let mut h = 30.0;
         if !self.pets.is_empty() && self.cfg.pet.place != "terminal" {
-            h += pet::strip_height(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), self.cfg.pet.scale);
+            h += self.pet_strip(width).height();
         }
         if self.cfg.ui.tips && !self.tips_hidden {
             h += 118.0;
@@ -3155,8 +3158,8 @@ impl App {
         }
 
         if !self.pets.is_empty() && self.cfg.pet.place == "terminal" {
-            let strip_h = pet::strip_height(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), self.cfg.pet.scale);
             let w = (area.width() * 0.5).min(460.0);
+            let strip_h = self.pet_strip(w).height();
             let strip = Rect::from_min_max(
                 egui::pos2(area.right() - w - 8.0, area.bottom() - strip_h),
                 egui::pos2(area.right() - 8.0, area.bottom() - 4.0),

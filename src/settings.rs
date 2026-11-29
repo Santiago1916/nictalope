@@ -175,6 +175,8 @@ pub struct Options {
     /// `[secrets] mask` y `warn`.
     pub secrets_mask: bool,
     pub secrets_warn: bool,
+    /// `[terminal] image_previews` (en la sección «Ventana»).
+    pub image_previews: bool,
 }
 
 impl Options {
@@ -187,6 +189,7 @@ impl Options {
             api_send_other: cfg.api.send_other_panes,
             secrets_mask: cfg.secrets.mask,
             secrets_warn: cfg.secrets.warn,
+            image_previews: cfg.terminal.image_previews,
         }
     }
 }
@@ -362,6 +365,7 @@ pub fn write_changes(
         (opts.api_send_other, file_opts.api_send_other, "api", "send_other_panes"),
         (opts.secrets_mask, file_opts.secrets_mask, "secrets", "mask"),
         (opts.secrets_warn, file_opts.secrets_warn, "secrets", "warn"),
+        (opts.image_previews, file_opts.image_previews, "terminal", "image_previews"),
     ];
     for (new, old, table, key) in flags {
         if new != old {
@@ -465,12 +469,17 @@ mod tests {
         o.quick_hotkey = QUICK_ALTERNATIVE.into();
         o.api_send_other = true;
         o.secrets_warn = false;
+        o.image_previews = false;
         let out = write_changes(text, &look, &look, &o, &file).unwrap().unwrap();
         let back = cfg(&out);
         assert_eq!(Options::from_config(&back), o);
         assert!(back.quick_terminal.enabled && back.quick_terminal.hotkey == "alt+space");
         assert!(back.api.send_other_panes && !back.api.read_other_panes && !back.secrets.warn);
-        assert_eq!(text.lines().zip(out.lines()).filter(|(a, b)| a != b).count(), 4);
+        assert!(!back.terminal.image_previews);
+        assert_eq!(text.lines().zip(out.lines()).filter(|(a, b)| a != b).count(), 5);
+        let line = out.lines().find(|l| l.starts_with("image_previews")).unwrap();
+        let old = text.lines().find(|l| l.starts_with("image_previews")).unwrap();
+        assert_eq!(line.find('#'), old.find('#'));
         let line = out.lines().find(|l| l.starts_with("send_other_panes")).unwrap();
         let old = text.lines().find(|l| l.starts_with("send_other_panes")).unwrap();
         assert_eq!(line.find('#'), old.find('#'));
