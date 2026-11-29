@@ -14,12 +14,24 @@ git clone https://github.com/Santiago1916/nictalope.git && cd nictalope
 
 El hook valida cada mensaje de commit antes de crearlo.
 
+## Ramas
+
+| Rama | Para qué | Recibe PRs de | Cómo se fusiona |
+|---|---|---|---|
+| `main` | **Producción.** Lo que usan las personas; cada versión es un tag `vX.Y.Z`. | `develop` (release) y `hotfix/*` | merge commit |
+| `develop` | **Desarrollo.** Rama por defecto; aquí se integra todo. | `feat/*`, `fix/*`, `docs/*`, `chore/*`… | squash |
+| `feat/<tema>`, `fix/<tema>`… | Tu trabajo. Sale de `develop`. | — | — |
+| `hotfix/<tema>` | Arreglo urgente de producción. Sale de `main`. | — | — |
+
+Las dos ramas principales están protegidas: no se puede pushear directo, borrarlas ni reescribir su historia. Todo entra por PR con CI en verde, commits válidos y la aprobación del dueño del código. Un workflow rechaza los PR a `main` que no vengan de `develop` o `hotfix/*`.
+
 ## Flujo
 
 1. Abre un issue (o comenta uno existente) antes de un cambio grande.
-2. Crea una rama desde `main`: `feat/<tema>`, `fix/<tema>`, `docs/<tema>`.
-3. Abre el PR contra `main`. `main` está protegida: solo entra por PR con el CI en verde.
-4. Se fusiona con *squash*, así que **el título del PR es el commit final** y tiene que seguir la convención.
+2. Crea tu rama desde `develop`: `git switch develop && git pull && git switch -c feat/mi-tema`.
+3. Abre el PR contra `develop`. Se fusiona con *squash*, así que **el título del PR es el commit final** y tiene que seguir la convención.
+4. Se revisa con la [guía de code review](docs/REVIEW.md).
+5. Un **hotfix** sale de `main`, vuelve a `main` por PR, y después `main` se fusiona en `develop`.
 
 ## Commits: Conventional Commits
 
@@ -68,9 +80,10 @@ Los tres corren en CI y deben pasar, igual que la verificación de commits.
 
 ## Releases (mantenedores)
 
-1. Sube la versión en `Cargo.toml` y mueve lo de `[Sin publicar]` a `## [x.y.z] - fecha` en CHANGELOG.md.
-2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. El workflow `Release` compila, arma `nictalope.app`, lo comprime con su sha256 y publica el release con las notas del CHANGELOG. Los usuarios reciben el aviso dentro de la app.
+1. En `develop`, sube la versión en `Cargo.toml` y mueve lo de `[Sin publicar]` a `## [x.y.z] - fecha` en CHANGELOG.md.
+2. Abre un PR `develop → main` titulado `chore(release): vX.Y.Z` y fusiónalo con merge commit.
+3. En `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`. El workflow rechaza tags que no estén en `main`.
+4. El workflow `Release` compila, arma `nictalope.app`, lo comprime con su sha256 y publica el release con las notas del CHANGELOG. Los usuarios reciben el aviso dentro de la app.
 
 ## Ideas para empezar
 
