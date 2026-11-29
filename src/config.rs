@@ -262,6 +262,8 @@ pub struct SidebarConfig {
     pub width: f32,
     /// Porcentaje de la ventana de contexto desde el que la tarjeta avisa y ofrece `/compact` (0 = nunca).
     pub context_warn: u8,
+    /// Rama, PR, puertos y costo de la rama en cada tarjeta. Ver git_info.rs.
+    pub git: crate::git_info::GitConfig,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -376,7 +378,7 @@ impl Default for WindowConfig {
 
 impl Default for SidebarConfig {
     fn default() -> Self {
-        Self { visible: true, width: 250.0, context_warn: crate::context::DEFAULT_THRESHOLD }
+        Self { visible: true, width: 250.0, context_warn: crate::context::DEFAULT_THRESHOLD, git: Default::default() }
     }
 }
 
@@ -626,6 +628,14 @@ height = 800.0
 visible = true
 width = 250.0
 context_warn = 80               # % de la ventana de contexto desde el que la tarjeta avisa y ofrece /compact (0 = nunca)
+# Cada tarjeta muestra la rama git, el PR abierto con su CI (gh), los puertos que escuchan y el costo de la rama.
+# [sidebar.git]
+# branch = true                 # rama del panel (⧉ = worktree)
+# pr = true                     # PR abierto de la rama (necesita `gh` con sesión; si no, no se muestra)
+# ports = true                  # puertos TCP que escuchan los procesos del panel (clic abre localhost)
+# cost = true                   # costo de las sesiones de Claude en la rama (lee los transcripts como ⌘⇧U)
+# interval_secs = 5             # cada cuánto se refrescan rama, puertos y costo
+# pr_cache_secs = 180           # cuánto dura en caché el PR de una rama
 
 [terminal]
 # shell = "/bin/zsh"            # vacío = $SHELL

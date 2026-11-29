@@ -668,6 +668,18 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("attempts.discard_panes", "Sus paneles se cierran antes.", "Their panes are closed first.", "Os painéis são fechados antes."),
     ("attempts.discard_ok", "Descartar", "Discard", "Descartar"),
     ("attempts.discarded", "{n} intentos descartados", "{n} attempts discarded", "{n} tentativas descartadas"),
+    // Git y red en las tarjetas del sidebar (git_info_view.rs).
+    ("git.branch", "Rama {b} de {repo}", "Branch {b} of {repo}", "Branch {b} de {repo}"),
+    ("git.detached", "Sin rama (commit {sha})", "No branch (commit {sha})", "Sem branch (commit {sha})"),
+    ("git.worktree", "⧉ worktree de {repo}", "⧉ worktree of {repo}", "⧉ worktree de {repo}"),
+    ("git.pr", "PR #{n}: {title}\nCI: {ci}\nClic para abrirlo", "PR #{n}: {title}\nCI: {ci}\nClick to open it", "PR #{n}: {title}\nCI: {ci}\nClique para abri-lo"),
+    ("git.ci_pass", "pasó ({ok}/{all})", "passed ({ok}/{all})", "passou ({ok}/{all})"),
+    ("git.ci_fail", "falló ({ok}/{all} bien)", "failed ({ok}/{all} ok)", "falhou ({ok}/{all} ok)"),
+    ("git.ci_pending", "corriendo ({ok}/{all} bien)", "running ({ok}/{all} ok)", "rodando ({ok}/{all} ok)"),
+    ("git.ci_none", "sin checks", "no checks", "sem checks"),
+    ("git.draft", "borrador", "draft", "rascunho"),
+    ("git.port", "Escucha en el puerto {p}\nClic para abrir http://localhost:{p}", "Listening on port {p}\nClick to open http://localhost:{p}", "Escutando na porta {p}\nClique para abrir http://localhost:{p}"),
+    ("git.cost", "Costo de las sesiones de Claude en esta rama: {cost} ({tokens} tokens)", "Cost of the Claude sessions on this branch: {cost} ({tokens} tokens)", "Custo das sessões do Claude neste branch: {cost} ({tokens} tokens)"),
 ];
 
 #[cfg(test)]
