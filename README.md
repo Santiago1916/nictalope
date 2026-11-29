@@ -71,6 +71,19 @@ La TUI corta los bloques de código y no deja copiarlos enteros. **⌘⇧M** (o 
 
 ![Lector en markdown con tabla y bloque de código](docs/img/reader.png)
 
+### El mismo puente para Codex, agy y opencode
+Lo que nictalope sabe de Claude Code ahora también lo sabe de los otros agentes que abres desde un panel:
+- si está trabajando o ya terminó;
+- qué archivos editó, para el aviso de choques y la revisión de cambios;
+- su último mensaje.
+
+Los pedidos de permiso de Codex y opencode llegan a la bandeja «Te necesitan». Su configuración no se toca:
+- a Codex se le pasan los hooks con `-c`;
+- agy recibe una carpeta propia con su `hooks.json`;
+- opencode carga un plugin de nictalope por variable de entorno.
+
+Se apaga por agente en `[integrations.agents]`.
+
 ### Varios agentes a la vez
 - **Difusión:** ⌘ + clic (Ctrl + clic en Linux y Windows) en las tarjetas del sidebar elige paneles. «Enviar a los elegidos» escribe lo mismo en todos, por ejemplo `/compact` o `git pull`, y antes te muestra a cuáles va.
 - **Cola:** mientras un agente trabaja, el compositor (⌘⇧E) ofrece **Encolar**. El prompt sale cuando el agente termina, de a uno, y la tarjeta muestra cuántos esperan.
@@ -139,6 +152,7 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Revisión de cambios** (⌘⇧R): el diff de la sesión del agente, con comentarios por línea que vuelven a él como un prompt.
 - **Compositor de prompts** (⌘⇧E): varias líneas, `@archivos`, biblioteca de prompts y `/comandos`, e historial.
 - **Lector en markdown** (⌘⇧M): las respuestas de Claude con formato y un botón para copiar cada bloque de código.
+- **Estado exacto también para Codex, agy y opencode:** trabajando o listo, archivos tocados, último mensaje y aprobaciones desde el sidebar (Codex y opencode).
 - **Orquestar agentes:** difusión a los paneles elegidos, cola de prompts para cuando el agente termine, relevo de la última respuesta a otro agente y layouts por proyecto con `.nictalope.toml`.
 - **Plugins declarativos**: acciones en ⌘P, MCP para los agentes, prompts, comandos ante eventos y segmentos en la barra de estado; nada corre hasta que lo apruebas. Viene uno de Playwright.
 - **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
