@@ -71,6 +71,15 @@ La TUI corta los bloques de código y no deja copiarlos enteros. **⌘⇧M** (o 
 
 ![Lector en markdown con tabla y bloque de código](docs/img/reader.png)
 
+### nictalope como IDE de Claude
+El `claude` que abres desde nictalope se conecta a ella como lo haría con VS Code: `/ide` muestra «nictalope».
+- **Diffs:** con `--permission-mode default`, cada edición que propone aparece como un diff con **Aceptar** (⌘⏎) y **Rechazar** (⌘⌫). Si viene de otro panel, la ves en la tarjeta «Ediciones por revisar» del sidebar.
+- **Contexto:** selecciona texto en cualquier terminal y pulsa **⌘⌥K** para que Claude lo vea. Sobre una línea del modo revisión, la pone como `@archivo#L` en su prompt.
+
+Funciona con un servidor local (127.0.0.1, con token) y un archivo en `~/.claude/ide/` que se borra al cerrar. Se desactiva con `ide = false` en `[integrations.claude]`.
+
+![Diff de Claude en nictalope con Aceptar y Rechazar](docs/img/claude-ide.png)
+
 ### El mismo puente para Codex, agy y opencode
 Lo que nictalope sabe de Claude Code ahora también lo sabe de los otros agentes que abres desde un panel:
 - si está trabajando o ya terminó;
@@ -152,6 +161,7 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Revisión de cambios** (⌘⇧R): el diff de la sesión del agente, con comentarios por línea que vuelven a él como un prompt.
 - **Compositor de prompts** (⌘⇧E): varias líneas, `@archivos`, biblioteca de prompts y `/comandos`, e historial.
 - **Lector en markdown** (⌘⇧M): las respuestas de Claude con formato y un botón para copiar cada bloque de código.
+- **Claude Code usa nictalope como su IDE:** cada edición llega como un diff nativo para aceptar o rechazar, y ⌘⌥K le pasa a Claude la selección del terminal o una línea de la revisión.
 - **Estado exacto también para Codex, agy y opencode:** trabajando o listo, archivos tocados, último mensaje y aprobaciones desde el sidebar (Codex y opencode).
 - **Orquestar agentes:** difusión a los paneles elegidos, cola de prompts para cuando el agente termine, relevo de la última respuesta a otro agente y layouts por proyecto con `.nictalope.toml`.
 - **Plugins declarativos**: acciones en ⌘P, MCP para los agentes, prompts, comandos ante eventos y segmentos en la barra de estado; nada corre hasta que lo apruebas. Viene uno de Playwright.
