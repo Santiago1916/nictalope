@@ -15,8 +15,12 @@ nictalope notify TÍTULO [CUERPO...]
 nictalope list [--json]
 ```
 
-Sin `--pane`, el panel es **el que corre el comando** (cada panel tiene su id en `NICTALOPE_PANE_ID`). Los ids
-salen de `nictalope split` y de `nictalope list`.
+Sin `--pane`, el panel es **el que corre el comando** (cada panel tiene su id en `NICTALOPE_PANE_ID`, solo para
+que lo leas: nictalope sabe qué panel pregunta por su token). Los ids salen de `nictalope split` y de
+`nictalope list`.
+
+Leer o escribir en un panel que no es el tuyo **viene apagado** (ver [Seguridad](#seguridad)), salvo en los paneles
+que abriste tú con `nictalope split`: esos cuentan como tuyos.
 
 Si `nictalope` no está en tu `PATH`, cada panel tiene la ruta del ejecutable en `NICTALOPE_BIN`:
 `"$NICTALOPE_BIN" list`.
@@ -43,7 +47,8 @@ nictalope split --json                   # {"id":5}
 ### `send`: escribir en un panel
 
 ```sh
-nictalope send --pane 5 --enter "npm test"          # lo pega y manda el Enter aparte
+nictalope send --pane 5 --enter "npm test"          # lo pega y manda el Enter aparte (5: uno que abriste tú,
+                                                    # o cualquiera con `send_other_panes = true`)
 nictalope send --pane 5 "borrador sin enviar"       # solo lo pega
 git diff | nictalope send --pane 5 --enter          # sin TEXTO, lo lee de la entrada estándar
 nictalope send --pane 5 -- --help                   # `--` para texto que empieza con guion
@@ -120,23 +125,40 @@ nictalope send --pane "$rev" --enter "Revisa el diff de esta rama y dime qué ro
 - Código de salida `0` si salió bien, `1` si nictalope dijo que no (o la app no está), `2` si los argumentos no
   sirven. El motivo va a la salida de errores, en una línea: ``nictalope send: no hay un panel 9 (ver `nictalope list`)``.
 - Fuera de un panel de nictalope: `esto se corre dentro de un panel de nictalope (falta NICTALOPE_HOOK_TOKEN en el entorno)`.
+- A otro panel con los permisos apagados: ``escribir en otro panel está apagado en el config ([api] send_other_panes = false)``.
+- Si la app tarda más de 8 s en atender un pedido (la ventana dormida, la app ocupada), el pedido se descarta en vez
+  de ejecutarse tarde, y el CLI dice que no respondió: reintentarlo no lo hace dos veces.
+- Un pedido de más de 64 KiB (por ejemplo, `send` con un archivo enorme por la entrada estándar) se rechaza.
 
 ## Seguridad
 
-- Va por el canal local de los hooks: TCP en `127.0.0.1` (nada escucha fuera de tu máquina), con un token nuevo en
-  cada ejecución de nictalope.
-- Solo los procesos de los paneles tienen el token (`NICTALOPE_HOOK_TOKEN`, en su entorno). Un pedido sin el token
-  correcto se corta sin respuesta. Un programa que corre en un panel y hereda su entorno sí puede usar la API: es
-  la misma confianza que ya le das al dejarlo correr en tu terminal.
-- Leer la pantalla de otro panel y escribir en otro panel se pueden apagar en el config (siempre puedes hacerlo
-  con el tuyo):
+- Va por el canal local de los hooks: TCP en `127.0.0.1` (nada escucha fuera de tu máquina).
+- **Cada panel tiene su propio token** (`NICTALOPE_HOOK_TOKEN`, en su entorno), nuevo cada vez que se abre y que deja
+  de valer al cerrarlo. nictalope sabe qué panel pregunta **por el token**: lo que diga el pedido no cuenta, así que
+  `NICTALOPE_PANE_ID=5 nictalope send …` desde el panel 3 sigue siendo el panel 3. Los hooks de los agentes
+  (`nictalope hook <Evento>`) también quedan atados a su panel por el token. Un pedido sin un token válido se corta
+  sin respuesta.
+- **Riesgo:** todo lo que corre en un panel hereda su token: también las herramientas que ejecuta un agente (un
+  `npm install`, un script que bajó, un servidor MCP). Cualquiera de ellos puede usar la API como si fuera el panel.
+  Por eso leer y escribir en **otros** paneles viene apagado: con eso apagado, un proceso del panel solo puede tocar
+  su propio panel y los que abrió él con `nictalope split`. Enciéndelo solo si confías en lo que corre en tus
+  paneles. (Un programa tuyo que ya corre fuera de nictalope con tu usuario puede leer el entorno de otros procesos
+  tuyos; esto no te protege de él.)
+- Desde *Ajustes › Privacidad* o en el config:
 
 ```toml
 [api]
 enabled = true                  # false = nictalope no atiende ningún pedido de la API
-read_other_panes = true         # false = `read-screen --pane ID` solo del panel propio
-send_other_panes = true         # false = `send --pane ID` solo al panel propio
+read_other_panes = false        # true = `read-screen --pane ID` de cualquier panel
+send_other_panes = false        # true = `send --pane ID` a cualquier panel
 ```
+
+- El canal no se deja tumbar: una línea de pedido tiene como mucho 64 KiB y 5 s para llegar entera, y se atienden
+  hasta 64 conexiones a la vez (las demás se cierran enseguida). Un hook con un payload más grande (el contenido de
+  un `Write` largo) llega con los textos largos recortados.
+- **Al actualizar desde una versión con un token para toda la app:** los procesos que ya corrían con el token viejo
+  dejan de poder hablar con nictalope (reciben «nictalope no aceptó el pedido»). Abre el panel de nuevo; los paneles
+  restaurados al arrancar ya reciben su token nuevo.
 
 ## El protocolo
 
@@ -144,7 +166,7 @@ Por si quieres hablarle sin el CLI (desde Python, Node…): una conexión TCP a 
 de pedido y una línea JSON de respuesta.
 
 ```json
-{"token": "<NICTALOPE_HOOK_TOKEN>", "pane": "<NICTALOPE_PANE_ID>", "cmd": "send", "target": 5, "text": "ls", "enter": true}
+{"token": "<NICTALOPE_HOOK_TOKEN>", "cmd": "send", "target": 5, "text": "ls", "enter": true}
 ```
 
 | `cmd`         | Campos (todos opcionales salvo `title`)                        | `result`                 |
@@ -155,5 +177,6 @@ de pedido y una línea JSON de respuesta.
 | `notify`      | `title`, `body`                                                | `null`                   |
 | `list`        | —                                                              | `{"panes": [...]}`       |
 
-Respuesta: `{"ok": true, "result": ...}` o `{"ok": false, "error": "..."}`. `pane` es el panel que pregunta;
-`target`, el panel sobre el que se actúa (sin él, `pane`).
+Respuesta: `{"ok": true, "result": ...}` o `{"ok": false, "error": "..."}`. El panel que pregunta es el dueño del
+token (un campo `pane`, si lo mandas, se ignora); `target`, el panel sobre el que se actúa (sin él, el que pregunta).
+La línea de pedido tiene como mucho 64 KiB.

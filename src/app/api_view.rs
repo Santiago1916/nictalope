@@ -7,6 +7,14 @@ use serde_json::{Value, json};
 
 impl App {
     pub(super) fn handle_api(&mut self, ev: crate::bridge::BridgeEvent) {
+        // Con la app ocupada (o la ventana dormida) el CLI ya se rindió o está por hacerlo: un pedido
+        // vencido se descarta en vez de ejecutarse tarde (y quizás dos veces, si se reintentó).
+        if crate::api::expired(ev.at, crate::flight::now_ms()) {
+            if let Some(r) = ev.reply {
+                let _ = r.send(crate::api::err("el pedido venció antes de que nictalope lo atendiera"));
+            }
+            return;
+        }
         let answer = match Call::from_payload(&ev.payload) {
             Some(call) if self.cfg.api.enabled => match self.run_api(call) {
                 Ok(v) => crate::api::ok(v),
@@ -24,8 +32,11 @@ impl App {
         let Call { caller, request } = call;
         let cfg = self.cfg.api.clone();
         let target = |t: Option<PaneId>, access: Access, app: &App| -> Result<PaneId, String> {
-            let id = crate::api::resolve_target(caller, t, access, &cfg)?;
-            if app.panes.contains_key(&id) { Ok(id) } else { Err(format!("no hay un panel {id} (ver `nictalope list`)")) }
+            let id = t.unwrap_or(caller);
+            if !app.panes.contains_key(&id) {
+                return Err(format!("no hay un panel {id} (ver `nictalope list`)"));
+            }
+            crate::api::resolve_target(caller, t, access, &cfg, |id| app.opened_by(caller, id))
         };
         match request {
             Request::Split { target: t, down, cwd, command, focus } => {
@@ -34,6 +45,9 @@ impl App {
                     return Err(format!("no existe la carpeta {}", c.display()));
                 }
                 let id = self.split_at(at, if down { Dir::Column } else { Dir::Row }, cwd, command.as_deref(), focus)?;
+                if let Some(p) = self.panes.get_mut(&id) {
+                    p.opened_by = Some(caller);
+                }
                 Ok(json!({"id": id}))
             }
             Request::Send { target: t, text, enter } => {
@@ -105,8 +119,22 @@ impl App {
         Ok(id)
     }
 
+    /// ¿`id` lo abrió `caller` por la API (o uno de los que abrió él, y así)? El panel que lo abrió
+    /// puede ya no estar: entonces la cadena se corta ahí.
+    fn opened_by(&self, caller: PaneId, id: PaneId) -> bool {
+        let mut at = id;
+        for _ in 0..64 {
+            match self.panes.get(&at).and_then(|p| p.opened_by) {
+                Some(parent) if parent == caller => return true,
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// Los paneles, en el orden de las pestañas.
-    fn api_list(&self, caller: Option<PaneId>) -> Vec<Value> {
+    fn api_list(&self, caller: PaneId) -> Vec<Value> {
         let mut out = Vec::new();
         for (ti, tab) in self.tabs.iter().enumerate() {
             for id in leaves(&tab.root) {
@@ -130,7 +158,7 @@ impl App {
                     "agent": proc.and_then(|x| x.agent),
                     "status": status,
                     "focused": ti == self.active && tab.focused == id,
-                    "caller": Some(id) == caller,
+                    "caller": id == caller,
                 }));
             }
         }

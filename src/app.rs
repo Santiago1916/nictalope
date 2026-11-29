@@ -1316,10 +1316,11 @@ impl App {
         }
         let command = inj.as_ref().map(|i| i.command.as_str()).or(command);
         let mut extra_env = inj.as_ref().map(|i| i.env.clone()).unwrap_or_default();
-        // Canal de los hooks: cualquier agente del panel puede avisarle a nictalope.
+        // Canal de los hooks: cualquier agente del panel puede avisarle a nictalope. Cada panel lleva
+        // su propio token: la app sabe qué panel habla por él (ver bridge.rs).
         if let Some(b) = &self.bridge {
             extra_env.insert("NICTALOPE_HOOK_ADDR".into(), b.addr.clone());
-            extra_env.insert("NICTALOPE_HOOK_TOKEN".into(), b.token.clone());
+            extra_env.insert("NICTALOPE_HOOK_TOKEN".into(), b.tokens.issue(id));
             // Para la API (`"$NICTALOPE_BIN" split`) aunque `nictalope` no esté en el PATH.
             if let Ok(exe) = std::env::current_exe() {
                 extra_env.insert("NICTALOPE_BIN".into(), exe.to_string_lossy().into_owned());
@@ -1349,6 +1350,9 @@ impl App {
                 Some(id)
             }
             Err(e) => {
+                if let Some(b) = &self.bridge {
+                    b.tokens.revoke(id);
+                }
                 self.error = Some(tf("error.shell", &[("e", &e.to_string())]));
                 None
             }
@@ -1400,6 +1404,9 @@ impl App {
 
     fn close_pane(&mut self, id: PaneId) {
         self.panes.remove(&id);
+        if let Some(b) = &self.bridge {
+            b.tokens.revoke(id);
+        }
         self.procs.remove(&id);
         self.orch_forget(id);
         self.attempts_forget(id);
