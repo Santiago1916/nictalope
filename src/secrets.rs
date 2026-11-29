@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg_attr(test, allow(dead_code))]
 const SERVICE: &str = "nictalope";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -22,8 +23,60 @@ pub struct SecretMeta {
     pub created: String,
 }
 
+#[cfg(not(test))]
 fn index_path() -> std::path::PathBuf {
     crate::config::data_dir().join("secrets.json")
+}
+
+/// En los tests, la lista de nombres va a una carpeta temporal propia de cada hilo.
+#[cfg(test)]
+fn index_path() -> std::path::PathBuf {
+    let thread = format!("{:?}", std::thread::current().id()).replace(|c: char| !c.is_ascii_alphanumeric(), "");
+    std::env::temp_dir().join(format!("nictalope-secrets-test-{}-{thread}", std::process::id())).join("secrets.json")
+}
+
+/// La capa del llavero del sistema: lo único que toca los valores. En los tests es un mapa en
+/// memoria (por hilo), así ningún test escribe ni lee el llavero real de quien los corre.
+#[cfg(not(test))]
+mod keychain {
+    use super::SERVICE;
+
+    pub fn set(name: &str, value: &str) -> Result<(), String> {
+        keyring::Entry::new(SERVICE, name).and_then(|e| e.set_password(value)).map_err(|e| e.to_string())
+    }
+
+    pub fn get(name: &str) -> Result<String, String> {
+        keyring::Entry::new(SERVICE, name).and_then(|e| e.get_password()).map_err(|e| e.to_string())
+    }
+
+    pub fn delete(name: &str) {
+        if let Ok(e) = keyring::Entry::new(SERVICE, name) {
+            let _ = e.delete_credential();
+        }
+    }
+}
+
+#[cfg(test)]
+mod keychain {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static MEM: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    }
+
+    pub fn set(name: &str, value: &str) -> Result<(), String> {
+        MEM.with(|m| m.borrow_mut().insert(name.into(), value.into()));
+        Ok(())
+    }
+
+    pub fn get(name: &str) -> Result<String, String> {
+        MEM.with(|m| m.borrow().get(name).cloned()).ok_or_else(|| "no está".into())
+    }
+
+    pub fn delete(name: &str) {
+        MEM.with(|m| m.borrow_mut().remove(name));
+    }
 }
 
 pub fn list() -> Vec<SecretMeta> {
@@ -50,8 +103,7 @@ pub fn save(name: &str, value: &str, note: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("valor vacío".into());
     }
-    let entry = keyring::Entry::new(SERVICE, name).map_err(|e| e.to_string())?;
-    entry.set_password(value).map_err(|e| e.to_string())?;
+    keychain::set(name, value)?;
     let mut all = list();
     all.retain(|s| s.name != name);
     all.push(SecretMeta { name: name.into(), note: note.into(), created: today() });
@@ -61,13 +113,16 @@ pub fn save(name: &str, value: &str, note: &str) -> Result<(), String> {
 }
 
 pub fn get(name: &str) -> Result<String, String> {
-    keyring::Entry::new(SERVICE, name).and_then(|e| e.get_password()).map_err(|e| e.to_string())
+    keychain::get(name)
+}
+
+/// Hay un secreto guardado con ese nombre (según la lista; no lee el valor).
+pub fn exists(name: &str) -> bool {
+    list().iter().any(|s| s.name == name)
 }
 
 pub fn delete(name: &str) -> Result<(), String> {
-    if let Ok(e) = keyring::Entry::new(SERVICE, name) {
-        let _ = e.delete_credential();
-    }
+    keychain::delete(name);
     let mut all = list();
     all.retain(|s| s.name != name);
     write_index(&all);
@@ -134,5 +189,23 @@ mod tests {
         assert!(!valid_name("con espacio"));
         assert_eq!(env_var("bitbucket-token"), "NICTALOPE_SECRET_BITBUCKET_TOKEN");
         assert_eq!(today().len(), 10);
+    }
+
+    /// Guardar, reemplazar y borrar con el llavero simulado: la lista solo tiene nombres.
+    #[test]
+    fn save_replace_and_delete_keep_values_out_of_the_index() {
+        let _ = std::fs::remove_file(index_path());
+        save("nictalope-demo-a", "valor-de-prueba-1", "nota").unwrap();
+        assert!(exists("nictalope-demo-a"));
+        assert_eq!(get("nictalope-demo-a").unwrap(), "valor-de-prueba-1");
+        save("nictalope-demo-a", "valor-de-prueba-2", "nota").unwrap();
+        assert_eq!(get("nictalope-demo-a").unwrap(), "valor-de-prueba-2");
+        assert_eq!(list().len(), 1);
+        let index = std::fs::read_to_string(index_path()).unwrap();
+        assert!(index.contains("nictalope-demo-a") && !index.contains("valor-de-prueba"));
+        assert!(save("Con Espacio", "x", "").is_err() && save("vacio", "", "").is_err());
+        delete("nictalope-demo-a").unwrap();
+        assert!(!exists("nictalope-demo-a") && get("nictalope-demo-a").is_err());
+        let _ = std::fs::remove_dir_all(index_path().parent().unwrap());
     }
 }

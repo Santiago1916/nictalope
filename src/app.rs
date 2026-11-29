@@ -56,6 +56,7 @@ mod sidebar_context_view;
 mod stuck_view;
 mod translucency_view;
 mod unattended_view;
+mod vault_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -313,6 +314,9 @@ struct DevHooks {
     settings_opened: bool,
     settings_saved: bool,
     settings_hover: Option<crate::settings::Look>,
+    /// Acciones de «Claves» (NICTALOPE_DEMO_SETTINGS=keys:...): las que esperan y las de este cuadro.
+    settings_keys_later: Vec<vault_view::KeyDo>,
+    settings_keys: Vec<vault_view::KeyDo>,
 }
 
 const TERM_ID: &str = "nictalope-term";

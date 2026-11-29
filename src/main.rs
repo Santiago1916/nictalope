@@ -56,6 +56,7 @@ mod tips;
 mod translucency;
 mod underline;
 mod updates;
+mod vault;
 mod workflows;
 
 fn main() -> eframe::Result {

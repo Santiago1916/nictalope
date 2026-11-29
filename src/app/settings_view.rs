@@ -1,16 +1,18 @@
 //! Panel de Ajustes (⚙ en el pie del sidebar, ⌘⌥, o la barra ⌘P): diseños con vista previa,
-//! distribución (distribution_view.rs), colores, mascota y ventana. La lógica (diseños, % de transparencia y cómo se guarda) está en
+//! distribución (distribution_view.rs), colores, mascota, ventana, privacidad, claves (vault_view.rs) y
+//! horario (unattended_view.rs). La lógica (diseños, % de transparencia y cómo se guarda) está en
 //! settings.rs.
 //!
 //! Lo que se toca se ve en vivo en la ventana real: al pasar el ratón sobre un diseño o un tema se
 //! previsualiza, el clic lo elige, «Guardar» lo escribe en config.toml y «Cancelar» (o Esc) deja
-//! todo como estaba al abrir.
+//! todo como estaba al abrir. Las claves son la excepción: van al llavero al momento.
 
 use super::distribution_view::LayoutPick;
+use super::vault_view::KeysTab;
 use super::*;
 use crate::config::ColorConfig;
 use crate::distribution;
-use crate::settings::{self, DESIGNS, Design, Look, MAX_TRANSPARENCY, Options, QUICK_ALTERNATIVE};
+use crate::settings::{self, DESIGNS, Design, Look, MAX_TRANSPARENCY, Options, QUICK_ALTERNATIVE, ScheduleOpts};
 use crate::translucency;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,11 +23,21 @@ pub(super) enum Section {
     Pet,
     Window,
     Privacy,
+    Keys,
+    Schedule,
 }
 
 impl Section {
-    const ALL: [Section; 6] =
-        [Section::Design, Section::Layout, Section::Colors, Section::Pet, Section::Window, Section::Privacy];
+    const ALL: [Section; 8] = [
+        Section::Design,
+        Section::Layout,
+        Section::Colors,
+        Section::Pet,
+        Section::Window,
+        Section::Privacy,
+        Section::Keys,
+        Section::Schedule,
+    ];
 
     fn key(self) -> &'static str {
         match self {
@@ -35,6 +47,8 @@ impl Section {
             Section::Pet => "settings.pet",
             Section::Window => "settings.window",
             Section::Privacy => "settings.privacy",
+            Section::Keys => "settings.keys",
+            Section::Schedule => "settings.schedule",
         }
     }
 }
@@ -57,6 +71,11 @@ pub(super) struct SettingsPanel {
     capturing: bool,
     /// La sección «Distribución»: sidebar y paneles de la pestaña.
     layout: LayoutPick,
+    /// La sección «Claves»: se aplica al momento, fuera del borrador (los valores no quedan aquí).
+    keys: KeysTab,
+    /// La sección «Horario» (se guarda con lo demás) y cómo estaba en el archivo al abrir.
+    sched: ScheduleOpts,
+    sched_file: ScheduleOpts,
     error: Option<String>,
 }
 
@@ -93,8 +112,29 @@ impl App {
             opts: Options::from_config(&self.cfg),
             capturing: false,
             layout: self.layout_pick(),
+            keys: KeysTab::default(),
+            sched: ScheduleOpts::from_config(&self.cfg),
+            sched_file: ScheduleOpts::from_config(&self.cfg),
             error: None,
         });
+    }
+
+    /// Hay algo elegido que todavía no se guardó (las claves no cuentan: ya están en el llavero).
+    fn settings_dirty(&self, s: &SettingsPanel) -> bool {
+        s.draft != s.before || s.opts != Options::from_config(&self.cfg) || s.sched != s.sched_file || s.layout.touched()
+    }
+
+    /// «Abrir Horario»: sin cambios pendientes cierra el panel; con cambios lo deja abierto encima.
+    fn settings_open_schedule(&mut self) {
+        let dirty = self.settings.as_ref().is_some_and(|s| self.settings_dirty(s));
+        if dirty {
+            self.toast(t("settings.sched_dirty"));
+        } else {
+            self.cancel_settings();
+        }
+        if !self.schedule_open() {
+            self.toggle_schedule();
+        }
     }
 
     /// Lo que se está mostrando mientras el panel está abierto (va encima de la config al recargar).
@@ -121,6 +161,7 @@ impl App {
 
     fn cancel_settings(&mut self) {
         let Some(s) = self.settings.take() else { return };
+        self.keys_forget();
         if s.shown != s.before {
             self.reload_config();
         }
@@ -137,6 +178,11 @@ impl App {
             s.section = Section::Privacy;
             return;
         }
+        if !settings::workday_ok(&s.sched.workday) {
+            s.error = Some(tf("settings.workday_bad", &[("v", s.sched.workday.trim())]));
+            s.section = Section::Schedule;
+            return;
+        }
         let path = config::config_path();
         let result = (|| -> Result<bool, String> {
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
@@ -149,7 +195,11 @@ impl App {
                 Some(new) => distribution::write_changes(look.as_deref().unwrap_or(&text), &new, &file_layout)?,
                 None => None,
             };
-            match layout.or(look) {
+            let before = layout.or(look);
+            // El horario va al final, sobre todo lo anterior.
+            let file_sched = ScheduleOpts::from_config(&file_cfg);
+            let sched = settings::write_schedule(before.as_deref().unwrap_or(&text), &s.sched, &file_sched)?;
+            match sched.or(before) {
                 Some(new) => std::fs::write(&path, new).map(|_| true).map_err(|e| e.to_string()),
                 None => Ok(false),
             }
@@ -158,6 +208,7 @@ impl App {
             Ok(wrote) => {
                 let draft = s.draft.clone();
                 self.settings = None;
+                self.keys_forget();
                 // Lo guardado manda: lo elegido antes en el sidebar o con ⌘⌥T ya está en el archivo.
                 self.theme_override = None;
                 self.pet_override = None;
@@ -218,6 +269,8 @@ impl App {
         let mut todo = None;
         let mut hover = None;
         let mut layout_click = None;
+        let mut key_do = None;
+        let mut open_schedule = false;
 
         egui::Area::new(Id::unique("settings-panel")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             egui::Frame::new()
@@ -260,6 +313,8 @@ impl App {
                             Section::Pet => self.settings_pet(ui, &mut s),
                             Section::Window => self.settings_window(ui, &mut s),
                             Section::Privacy => self.settings_privacy(ui, &mut s),
+                            Section::Keys => key_do = self.settings_keys(ui, &mut s.keys),
+                            Section::Schedule => open_schedule = self.settings_schedule(ui, &mut s.sched),
                         },
                     );
                     ui.add_space(6.0);
@@ -299,6 +354,9 @@ impl App {
         }
         let layout_click = layout_click.or_else(|| s.layout.dev_click.take());
         self.layout_frame(&mut s.layout, layout_click);
+        if let Some(d) = key_do.or_else(|| self.dev.settings_keys.pop()) {
+            self.keys_apply(&mut s.keys, d);
+        }
         self.settings = Some(s);
         if changed {
             self.settings_apply(&prev);
@@ -308,6 +366,9 @@ impl App {
             Some(Do::Cancel) => self.cancel_settings(),
             Some(Do::OpenConfig) => platform::open_text(&config::config_path()),
             None => {}
+        }
+        if open_schedule {
+            self.settings_open_schedule();
         }
     }
 
@@ -593,12 +654,14 @@ impl App {
         note(ui, "settings.secrets_warn_hint");
     }
 
-    /// Ganchos de demo: `NICTALOPE_DEMO_SETTINGS="design|layout|colors|pet|window|privacy[:hover=<id>|:pick=<id>|:pct=30]"`
+    /// Ganchos de demo: `NICTALOPE_DEMO_SETTINGS="design|layout|colors|pet|window|privacy|keys|schedule[:hover=<id>|:pick=<id>|:pct=30]"`
     /// abre el panel en esa sección a los NICTALOPE_DEMO_SETTINGS_MS (2500 por defecto) y, opcional,
     /// previsualiza un diseño (`hover`), lo elige (`pick`), pone la transparencia (`pct`), el atajo de la
     /// terminal rápida (`hotkey=alt+space`) o cambia opciones de privacidad (`quick`, `nosend`, `nowarn`, `capture`).
     /// En `layout`, `hover` y `pick` son distribuciones (`pick` hace el clic) y `newtabs` marca «Usar en
-    /// pestañas nuevas».
+    /// pestañas nuevas». En `keys`, ver `KeysTab::dev_hook` (`add`, `apply` y `confirm` se aplican a los
+    /// NICTALOPE_DEMO_SETTINGS_KEYS_MS, 4000 por defecto). En `schedule`:
+    /// `awake=on|auto|off`, `display`, `workday=08.00-17.00` y `open` (pulsa «Abrir Horario»).
     /// `NICTALOPE_DEMO_SETTINGS_SAVE_MS` además pulsa «Guardar» a esos milisegundos.
     pub(super) fn settings_dev_hooks(&mut self, t: Duration) {
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
@@ -612,14 +675,32 @@ impl App {
                 Some("pet") => Section::Pet,
                 Some("window") => Section::Window,
                 Some("privacy") => Section::Privacy,
+                Some("keys") => Section::Keys,
+                Some("schedule") => Section::Schedule,
                 _ => Section::Design,
             };
             self.open_settings(section);
+            let mut open_schedule = false;
             for p in parts {
                 let Some(s) = self.settings.as_mut() else { break };
                 let design = |id: &str| DESIGNS.iter().find(|d| d.id == id).map(Design::look);
                 if section == Section::Layout {
                     s.layout.dev_hook(p);
+                } else if section == Section::Keys {
+                    if let Some(d) = s.keys.dev_hook(p) {
+                        self.dev.settings_keys_later.push(d);
+                    }
+                } else if section == Section::Schedule {
+                    if let Some(m) = p.strip_prefix("awake=") {
+                        s.sched.awake = crate::awake::Mode::parse(m);
+                    } else if let Some(w) = p.strip_prefix("workday=") {
+                        // Los `:` separan las partes del gancho: la hora va con punto (08.00-17.00).
+                        s.sched.workday = w.replace('.', ":");
+                    } else if p == "display" {
+                        s.sched.display = true;
+                    } else if p == "open" {
+                        open_schedule = true;
+                    }
                 } else if let Some(id) = p.strip_prefix("hover=") {
                     s.hover = design(id);
                     self.dev.settings_hover = s.hover.clone();
@@ -641,6 +722,15 @@ impl App {
                     }
                 }
             }
+            if open_schedule {
+                self.settings_open_schedule();
+            }
+        }
+        // Las acciones de «Claves» van un rato después, para que la captura muestre el antes y el después.
+        if !self.dev.settings_keys_later.is_empty() && t > ms("NICTALOPE_DEMO_SETTINGS_KEYS_MS", 4000) {
+            let mut later = std::mem::take(&mut self.dev.settings_keys_later);
+            later.reverse();
+            self.dev.settings_keys = later;
         }
         if !self.dev.settings_saved
             && std::env::var_os("NICTALOPE_DEMO_SETTINGS_SAVE_MS").is_some()

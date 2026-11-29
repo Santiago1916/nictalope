@@ -1,8 +1,8 @@
 //! Agentes sin supervisión: el modo despierto (☕ en la barra de estado) y la vista Horario, con los
 //! activadores programados, su próxima ejecución, el último resultado y una franja de 24 h con la
 //! jornada y las ventanas de uso de 5 h que quedan abiertas. Ocupa el área del terminal, como las
-//! métricas; se abre desde la barra de búsqueda (y se puede enlazar desde un panel de ajustes con
-//! `toggle_schedule`).
+//! métricas; se abre desde la barra de búsqueda o desde ⚙ Ajustes › Horario (`settings_schedule`,
+//! donde el modo despierto y la jornada se guardan en config.toml).
 
 use std::cell::Cell;
 use std::sync::atomic::AtomicBool;
@@ -569,6 +569,97 @@ impl App {
             ui.add_space(8.0);
             ui.label(RichText::new(summary).size(10.5).color(text));
         });
+    }
+
+    /// La sección «Horario» de ⚙ Ajustes: el modo despierto y la jornada (van al borrador y se
+    /// guardan con «Guardar») y los activadores con su próxima ejecución. Devuelve `true` si se pidió
+    /// «Abrir Horario».
+    pub(super) fn settings_schedule(&self, ui: &mut egui::Ui, o: &mut crate::settings::ScheduleOpts) -> bool {
+        let (text, muted, accent, warn) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.working);
+        let head = |ui: &mut egui::Ui, title: &str| {
+            ui.add_space(8.0);
+            ui.label(RichText::new(title).size(12.5).strong().color(text));
+        };
+        ui.label(RichText::new(t("settings.sched_hint")).size(11.0).color(muted));
+
+        head(ui, t("awake.title"));
+        ui.horizontal(|ui| {
+            for m in [Mode::Off, Mode::On, Mode::Auto] {
+                let r = ui.selectable_label(o.awake == m, RichText::new(Self::awake_mode_name(m)).size(12.0));
+                let name = Self::awake_mode_name(m);
+                a11y_view::name_node(
+                    ui.ctx(),
+                    r.id,
+                    Some(Role::RadioButton),
+                    || tf("settings.awake_a11y", &[("mode", name)]),
+                    Some(o.awake == m),
+                );
+                if r.clicked() {
+                    o.awake = m;
+                }
+            }
+        });
+        let hint = match o.awake {
+            Mode::Off => t("settings.awake_off_hint").to_string(),
+            Mode::On => t("settings.awake_on_hint").to_string(),
+            Mode::Auto => tf("settings.awake_auto_hint", &[("h", &format!("{}", self.cfg.awake.auto_hours))]),
+        };
+        ui.label(RichText::new(hint).size(10.5).color(muted));
+        ui.add_enabled_ui(o.awake != Mode::Off, |ui| {
+            ui.checkbox(&mut o.display, RichText::new(t("settings.awake_display")).size(12.0));
+        });
+        if let Some(over) = self.unattended.over.filter(|m| *m != o.awake) {
+            let line = tf("settings.awake_override", &[("mode", Self::awake_mode_name(over))]);
+            ui.label(RichText::new(format!("☕ {line}")).size(10.5).color(warn));
+        }
+        if let Some(e) = self.unattended.keeper.as_ref().and_then(|k| k.error()) {
+            ui.label(RichText::new(format!("⚠ {e}")).size(10.5).color(Color32::from_rgb(224, 108, 117)));
+        }
+
+        head(ui, t("settings.workday"));
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut o.workday).hint_text("09:00-18:00").desired_width(120.0));
+            a11y_view::name_node(ui.ctx(), r.id, None, || t("settings.workday_a11y").into(), None);
+            ui.label(RichText::new(t("settings.workday_hint")).size(10.5).color(muted));
+        });
+        if !crate::settings::workday_ok(&o.workday) {
+            ui.label(RichText::new(tf("settings.workday_bad", &[("v", o.workday.trim())])).size(10.5).color(warn));
+        }
+
+        head(ui, t("sched.triggers"));
+        let entries = self.unattended.sched.as_ref().map(|s| s.entries()).unwrap_or_default();
+        if entries.is_empty() {
+            ui.label(RichText::new(t("sched.empty")).size(11.0).color(muted));
+        }
+        let now = schedule::now();
+        for v in &entries {
+            let e = &v.entry;
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                let on = e.enabled && v.plan.is_ok();
+                ui.label(RichText::new("●").size(10.0).color(if on { accent } else { muted }));
+                ui.label(RichText::new(e.key()).size(12.0).color(text));
+                ui.label(RichText::new(format!("{} · {} · {}", e.days, e.at, e.who())).size(10.5).color(muted));
+            });
+            let line = match (&v.plan, v.next) {
+                (Err(err), _) => format!("✗ {err}"),
+                (Ok(_), _) if !e.enabled => t("sched.disabled").to_string(),
+                (Ok(_), Some(n)) => {
+                    tf("sched.next", &[("when", &schedule::fmt_when(n, now)), ("in", &schedule::fmt_span(n - now))])
+                }
+                (Ok(_), None) => String::new(),
+            };
+            if !line.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    ui.label(RichText::new(line).size(10.5).color(muted));
+                });
+            }
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new(t("settings.sched_edit")).size(10.5).color(muted));
+        ui.add_space(8.0);
+        ui.button(RichText::new(format!("🕓 {}", t("settings.open_schedule"))).size(12.0)).clicked()
     }
 
     fn schedule_log_section(&self, ui: &mut egui::Ui) {

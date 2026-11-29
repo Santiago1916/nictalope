@@ -5,7 +5,9 @@
 //! `Look` (el borrador, o el diseño bajo el ratón) aplicado encima de la config; «Guardar» escribe en
 //! config.toml solo las claves que cambiaron, y «Cancelar» (o Esc) deja todo como estaba.
 
+use crate::awake::Mode;
 use crate::config::Config;
+use crate::schedule::ViewConfig;
 use crate::translucency;
 
 /// Transparencia máxima del deslizador: 70 % = `[window] opacity = 0.3` (el mínimo que se lee).
@@ -245,6 +247,56 @@ pub fn pretty_hotkey(s: &str, mac: bool) -> String {
         })
         .collect();
     parts.join(if mac { "" } else { "+" })
+}
+
+// ------------------------------------------------------------------ horario
+
+/// Lo de la sección «Horario» que se guarda: el modo despierto (`[awake] mode` y `display`) y la
+/// jornada (`[schedule_view] workday`). Los activadores se editan en `[[schedule]]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScheduleOpts {
+    pub awake: Mode,
+    pub display: bool,
+    pub workday: String,
+}
+
+impl ScheduleOpts {
+    pub fn from_config(cfg: &Config) -> Self {
+        Self { awake: Mode::parse(&cfg.awake.mode), display: cfg.awake.display, workday: cfg.schedule_view.workday.clone() }
+    }
+}
+
+/// Cómo se escribe cada modo en `[awake] mode`.
+pub fn awake_mode_value(m: Mode) -> &'static str {
+    match m {
+        Mode::Off => "off",
+        Mode::On => "on",
+        Mode::Auto => "auto",
+    }
+}
+
+/// La jornada `HH:MM-HH:MM` sirve (o está vacía: entonces la vista no la dibuja).
+pub fn workday_ok(s: &str) -> bool {
+    s.trim().is_empty() || ViewConfig { workday: s.trim().into(), ..Default::default() }.workday().is_some()
+}
+
+/// Como `write_changes`, para la sección «Horario». `None` si no hay nada que cambiar.
+pub fn write_schedule(text: &str, new: &ScheduleOpts, file: &ScheduleOpts) -> Result<Option<String>, String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("config.toml: {e}"))?;
+    let mut changed = false;
+    if new.awake != file.awake {
+        set(&mut doc, Some("awake"), "mode", awake_mode_value(new.awake).into())?;
+        changed = true;
+    }
+    if new.display != file.display {
+        set(&mut doc, Some("awake"), "display", new.display.into())?;
+        changed = true;
+    }
+    if new.workday.trim() != file.workday.trim() {
+        set(&mut doc, Some("schedule_view"), "workday", new.workday.trim().into())?;
+        changed = true;
+    }
+    Ok(changed.then(|| doc.to_string()))
 }
 
 // ------------------------------------------------------------------ guardar en config.toml
@@ -567,6 +619,35 @@ mod tests {
         let c = cfg(&out);
         assert_eq!(c.window.opacity, 0.8);
         assert_eq!(c.font.size, 15.0);
+    }
+
+    #[test]
+    fn schedule_options_are_saved_with_their_comments() {
+        let text = crate::config::TEMPLATE;
+        let file = ScheduleOpts::from_config(&cfg(text));
+        assert_eq!(file.awake, Mode::Off);
+        assert_eq!(write_schedule(text, &file, &file).unwrap(), None);
+        let new = ScheduleOpts { awake: Mode::Auto, display: true, workday: " 08:30-17:00 ".into() };
+        let out = write_schedule(text, &new, &file).unwrap().unwrap();
+        let back = ScheduleOpts::from_config(&cfg(&out));
+        assert_eq!(back, ScheduleOpts { workday: "08:30-17:00".into(), ..new.clone() });
+        assert_eq!(text.lines().zip(out.lines()).filter(|(a, b)| a != b).count(), 3);
+        let (old, line) =
+            (text.lines().find(|l| l.starts_with("mode = ")).unwrap(), out.lines().find(|l| l.starts_with("mode = ")).unwrap());
+        assert!(line.starts_with("mode = \"auto\""));
+        assert_eq!(line.find('#'), old.find('#'));
+        // Sin las tablas, se crean.
+        let out = write_schedule("", &new, &ScheduleOpts::from_config(&Config::default())).unwrap().unwrap();
+        assert_eq!(ScheduleOpts::from_config(&cfg(&out)).awake, Mode::Auto);
+        for m in [Mode::Off, Mode::On, Mode::Auto] {
+            assert_eq!(Mode::parse(awake_mode_value(m)), m);
+        }
+    }
+
+    #[test]
+    fn the_workday_is_checked() {
+        assert!(workday_ok("09:00-18:00") && workday_ok(" 8-17 ") && workday_ok(""));
+        assert!(!workday_ok("18:00-09:00") && !workday_ok("nueve") && !workday_ok("25:00-26:00"));
     }
 
     #[test]

@@ -44,6 +44,11 @@ impl LayoutPick {
         (self.picked || self.new_tabs != self.before_new_tabs).then_some(Saved { chrome, default })
     }
 
+    /// Se eligió una distribución o se cambió «Usar en pestañas nuevas» (hay algo por guardar).
+    pub(super) fn touched(&self) -> bool {
+        self.picked || self.new_tabs != self.before_new_tabs
+    }
+
     /// Fuera de la sección no hay tarjeta bajo el ratón.
     pub(super) fn left_section(&mut self) {
         self.hover = None;
