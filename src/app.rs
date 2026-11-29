@@ -37,6 +37,7 @@ mod api_view;
 mod attempts_view;
 mod cauce_view;
 mod composer_view;
+mod distribution_view;
 mod flight_view;
 mod git_info_view;
 mod ide_view;
@@ -150,6 +151,8 @@ pub struct App {
     cell: Vec2,
     glyph_h: f32,
     sidebar_visible: bool,
+    /// Lado y ancho del sidebar (`[sidebar] side` y `width`, o la distribución elegida).
+    sidebar_place: crate::distribution::Placement,
     search: String,
     filter: Filter,
     scroll_acc: HashMap<PaneId, f32>,
@@ -334,6 +337,7 @@ impl App {
             keymap: build_keymap(&cfg),
             font_size: saved.as_ref().and_then(|s| s.font_size).unwrap_or(cfg.font.size),
             sidebar_visible: saved.as_ref().and_then(|s| s.sidebar_visible).unwrap_or(cfg.sidebar.visible),
+            sidebar_place: crate::distribution::Placement::from_config(&cfg),
             cfg,
             error,
             ctx: ctx.clone(),
@@ -821,6 +825,7 @@ impl App {
         items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         let (a, key) = (Action::Settings, "act.settings");
         items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        self.distribution_items(&mut items);
         items.push(Item {
             choice: Choice::Action(Action::QuickTerminal),
             title: t("act.quick_terminal").into(),
@@ -934,6 +939,7 @@ impl App {
             Choice::Session(id) => self.focus_pane(id),
             Choice::Launch { command, profile } => self.new_tab_with(Some(&command), profile),
             Choice::Theme(name) => self.set_theme(&name),
+            Choice::Distribution(id) => self.apply_distribution(id),
             Choice::Pet(name) => self.toggle_pet(&name),
             Choice::PetOff => {
                 self.pet_override = Some(Vec::new());
@@ -1580,6 +1586,7 @@ impl App {
         if cfg.sidebar.visible != self.cfg.sidebar.visible {
             self.sidebar_visible = cfg.sidebar.visible;
         }
+        self.sidebar_place_reload(&cfg);
         if self.lang_override.is_none() {
             i18n::set(i18n::resolve(&cfg.ui.language));
         }
@@ -2050,7 +2057,7 @@ impl App {
 
     fn run_action(&mut self, action: Action) {
         match action {
-            Action::NewTab => self.new_tab(None),
+            Action::NewTab => self.new_tab_distributed(),
             Action::NewClaude => self.new_tab(Some("claude")),
             Action::ClosePane => {
                 if let Some(id) = self.focused_id() {
@@ -2369,7 +2376,7 @@ impl App {
         }
         let working = entries.iter().filter(|e| e.status == Status::Working).count();
         let waiting = entries.iter().filter(|e| matches!(e.status, Status::Waiting | Status::Done)).count();
-        ui.horizontal(|ui| {
+        let filters = |ui: &mut egui::Ui| {
             for (f, label) in [
                 (Filter::All, tf("filter.all", &[("n", &entries.len().to_string())])),
                 (Filter::Waiting, tf("filter.waiting", &[("n", &waiting.to_string())])),
@@ -2379,7 +2386,13 @@ impl App {
                     self.filter = f;
                 }
             }
-        });
+        };
+        // Con el sidebar compacto, los filtros pasan a dos renglones en vez de ensancharlo.
+        if self.sidebar_place.width <= crate::distribution::NARROW_MAX {
+            ui.horizontal_wrapped(filters);
+        } else {
+            ui.horizontal(filters);
+        }
         ui.add_space(8.0);
 
         self.approvals_card(ui);
@@ -2775,7 +2788,7 @@ impl App {
         let mut arrange: Option<Arrange> = None;
         ui.horizontal_centered(|ui| {
             a11y_view::name_node(ui.ctx(), ui.unique_id(), Some(Role::TabList), || t("a11y.tabs").into(), None);
-            if !self.sidebar_visible {
+            if !self.sidebar_visible || self.sidebar_on_right() {
                 ui.add_space(if IS_MAC { 72.0 } else { 0.0 });
             }
             for (i, tab) in self.tabs.iter().enumerate() {
@@ -4065,10 +4078,14 @@ impl eframe::App for App {
         self.sync_targets();
 
         let ui_bg = self.ui.chrome;
-        let sidebar = egui::Panel::left("sidebar")
+        // El id lleva el lado y la época: así un ancho elegido en Distribución se ve (egui recuerda el anterior).
+        let place = self.sidebar_place;
+        let id = ("sidebar", place.side, place.epoch);
+        let sidebar = if self.sidebar_on_right() { egui::Panel::right(id) } else { egui::Panel::left(id) };
+        let sidebar = sidebar
             .resizable(true)
-            .default_size(self.cfg.sidebar.width)
-            .size_range(160.0..=480.0)
+            .default_size(place.width)
+            .size_range(crate::distribution::MIN_WIDTH..=crate::distribution::MAX_WIDTH)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 6)));
         if self.cfg.ui.animations {

@@ -1,19 +1,22 @@
 //! Panel de Ajustes (⚙ en el pie del sidebar, ⌘⌥, o la barra ⌘P): diseños con vista previa,
-//! colores, mascota y ventana. La lógica (diseños, % de transparencia y cómo se guarda) está en
+//! distribución (distribution_view.rs), colores, mascota y ventana. La lógica (diseños, % de transparencia y cómo se guarda) está en
 //! settings.rs.
 //!
 //! Lo que se toca se ve en vivo en la ventana real: al pasar el ratón sobre un diseño o un tema se
 //! previsualiza, el clic lo elige, «Guardar» lo escribe en config.toml y «Cancelar» (o Esc) deja
 //! todo como estaba al abrir.
 
+use super::distribution_view::LayoutPick;
 use super::*;
 use crate::config::ColorConfig;
+use crate::distribution;
 use crate::settings::{self, DESIGNS, Design, Look, MAX_TRANSPARENCY, Options, QUICK_ALTERNATIVE};
 use crate::translucency;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
     Design,
+    Layout,
     Colors,
     Pet,
     Window,
@@ -21,11 +24,13 @@ pub(super) enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 5] = [Section::Design, Section::Colors, Section::Pet, Section::Window, Section::Privacy];
+    const ALL: [Section; 6] =
+        [Section::Design, Section::Layout, Section::Colors, Section::Pet, Section::Window, Section::Privacy];
 
     fn key(self) -> &'static str {
         match self {
             Section::Design => "settings.design",
+            Section::Layout => "settings.layout",
             Section::Colors => "settings.colors",
             Section::Pet => "settings.pet",
             Section::Window => "settings.window",
@@ -50,6 +55,8 @@ pub(super) struct SettingsPanel {
     opts: Options,
     /// Esperando que se apriete el atajo nuevo de la terminal rápida.
     capturing: bool,
+    /// La sección «Distribución»: sidebar y paneles de la pestaña.
+    layout: LayoutPick,
     error: Option<String>,
 }
 
@@ -85,6 +92,7 @@ impl App {
             shown: now,
             opts: Options::from_config(&self.cfg),
             capturing: false,
+            layout: self.layout_pick(),
             error: None,
         });
     }
@@ -117,6 +125,7 @@ impl App {
             self.reload_config();
         }
         self.font_size = s.before_font_size;
+        self.layout_cancel(s.layout);
     }
 
     /// Escribe en config.toml lo que cambió, sin tocar el resto del archivo.
@@ -133,7 +142,14 @@ impl App {
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let file_cfg = config::load(None)?;
             let (file, file_opts) = (Look::from_file(&file_cfg), Options::from_config(&file_cfg));
-            match settings::write_changes(&text, &s.draft, &file, &s.opts, &file_opts)? {
+            let look = settings::write_changes(&text, &s.draft, &file, &s.opts, &file_opts)?;
+            // La distribución va sobre lo anterior, con el mismo cuidado por los comentarios.
+            let file_layout = distribution::Saved::from_config(&file_cfg);
+            let layout = match s.layout.saved(&file_layout) {
+                Some(new) => distribution::write_changes(look.as_deref().unwrap_or(&text), &new, &file_layout)?,
+                None => None,
+            };
+            match layout.or(look) {
                 Some(new) => std::fs::write(&path, new).map(|_| true).map_err(|e| e.to_string()),
                 None => Ok(false),
             }
@@ -201,6 +217,7 @@ impl App {
         let pos = egui::pos2(screen.right() - width - 10.0, screen.top() + 36.0 + 8.0);
         let mut todo = None;
         let mut hover = None;
+        let mut layout_click = None;
 
         egui::Area::new(Id::unique("settings-panel")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             egui::Frame::new()
@@ -225,7 +242,7 @@ impl App {
                     });
                     ui.label(RichText::new(t("settings.subtitle")).size(11.0).color(muted));
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for sec in Section::ALL {
                             if ui.selectable_label(s.section == sec, RichText::new(t(sec.key())).size(12.5)).clicked() {
                                 s.section = sec;
@@ -238,6 +255,7 @@ impl App {
                         ui,
                         |ui| match s.section {
                             Section::Design => hover = self.settings_designs(ui, &mut s),
+                            Section::Layout => layout_click = self.settings_layouts(ui, &mut s.layout),
                             Section::Colors => hover = self.settings_colors(ui, &mut s),
                             Section::Pet => self.settings_pet(ui, &mut s),
                             Section::Window => self.settings_window(ui, &mut s),
@@ -276,6 +294,11 @@ impl App {
         let target = s.hover.clone().unwrap_or_else(|| s.draft.clone());
         let prev = std::mem::replace(&mut s.shown, target);
         let changed = prev != s.shown;
+        if s.section != Section::Layout {
+            s.layout.left_section();
+        }
+        let layout_click = layout_click.or_else(|| s.layout.dev_click.take());
+        self.layout_frame(&mut s.layout, layout_click);
         self.settings = Some(s);
         if changed {
             self.settings_apply(&prev);
@@ -570,10 +593,12 @@ impl App {
         note(ui, "settings.secrets_warn_hint");
     }
 
-    /// Ganchos de demo: `NICTALOPE_DEMO_SETTINGS="design|colors|pet|window|privacy[:hover=<id>|:pick=<id>|:pct=30]"`
+    /// Ganchos de demo: `NICTALOPE_DEMO_SETTINGS="design|layout|colors|pet|window|privacy[:hover=<id>|:pick=<id>|:pct=30]"`
     /// abre el panel en esa sección a los NICTALOPE_DEMO_SETTINGS_MS (2500 por defecto) y, opcional,
     /// previsualiza un diseño (`hover`), lo elige (`pick`), pone la transparencia (`pct`), el atajo de la
     /// terminal rápida (`hotkey=alt+space`) o cambia opciones de privacidad (`quick`, `nosend`, `nowarn`, `capture`).
+    /// En `layout`, `hover` y `pick` son distribuciones (`pick` hace el clic) y `newtabs` marca «Usar en
+    /// pestañas nuevas».
     /// `NICTALOPE_DEMO_SETTINGS_SAVE_MS` además pulsa «Guardar» a esos milisegundos.
     pub(super) fn settings_dev_hooks(&mut self, t: Duration) {
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
@@ -582,6 +607,7 @@ impl App {
             self.dev.settings_opened = true;
             let mut parts = spec.split(':');
             let section = match parts.next() {
+                Some("layout") => Section::Layout,
                 Some("colors") => Section::Colors,
                 Some("pet") => Section::Pet,
                 Some("window") => Section::Window,
@@ -592,7 +618,9 @@ impl App {
             for p in parts {
                 let Some(s) = self.settings.as_mut() else { break };
                 let design = |id: &str| DESIGNS.iter().find(|d| d.id == id).map(Design::look);
-                if let Some(id) = p.strip_prefix("hover=") {
+                if section == Section::Layout {
+                    s.layout.dev_hook(p);
+                } else if let Some(id) = p.strip_prefix("hover=") {
                     s.hover = design(id);
                     self.dev.settings_hover = s.hover.clone();
                 } else if let Some(id) = p.strip_prefix("pick=")

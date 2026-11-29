@@ -44,6 +44,8 @@ pub struct Config {
     pub secrets: crate::secrets_guard::GuardConfig,
     /// Terminal rápida con atajo global (`[quick_terminal]`). Ver quick.rs.
     pub quick_terminal: crate::quick::QuickConfig,
+    /// Distribución con que nacen las pestañas nuevas (`[layout] default`). Ver distribution.rs.
+    pub layout: crate::distribution::LayoutConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -280,6 +282,8 @@ pub struct WindowConfig {
 #[serde(default)]
 pub struct SidebarConfig {
     pub visible: bool,
+    /// "left" o "right": de qué lado de la ventana va.
+    pub side: String,
     pub width: f32,
     /// Porcentaje de la ventana de contexto desde el que la tarjeta avisa y ofrece `/compact` (0 = nunca).
     pub context_warn: u8,
@@ -337,6 +341,7 @@ impl Default for Config {
             stuck: crate::stuck::StuckConfig::default(),
             secrets: crate::secrets_guard::GuardConfig::default(),
             quick_terminal: crate::quick::QuickConfig::default(),
+            layout: crate::distribution::LayoutConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -403,7 +408,13 @@ impl Default for WindowConfig {
 
 impl Default for SidebarConfig {
     fn default() -> Self {
-        Self { visible: true, width: 250.0, context_warn: crate::context::DEFAULT_THRESHOLD, git: Default::default() }
+        Self {
+            visible: true,
+            side: "left".into(),
+            width: 250.0,
+            context_warn: crate::context::DEFAULT_THRESHOLD,
+            git: Default::default(),
+        }
     }
 }
 
@@ -685,6 +696,7 @@ blur = false                    # desenfoca lo que hay detrás (macOS; se nota c
 
 [sidebar]
 visible = true
+side = "left"                   # left | right (también desde ⚙ Ajustes → Distribución)
 width = 250.0
 context_warn = 80               # % de la ventana de contexto desde el que la tarjeta avisa y ofrece /compact (0 = nunca)
 # Cada tarjeta muestra la rama git, el PR abierto con su CI (gh), los puertos que escuchan y el costo de la rama.
@@ -745,6 +757,11 @@ hotkey = "ctrl+grave"           # ctrl, alt (opt), shift, cmd + tecla; grave es 
 height = 40                     # alto en % de la pantalla (10 a 100)
 hide_on_escape = true           # Esc la esconde si el panel está en el prompt (sin programa corriendo)
 autohide = true                 # se esconde sola al pasar a otra ventana
+
+# Distribución con que nacen las pestañas nuevas (⌘T): destacado, columnas, mosaico o pila abren los
+# shells que hagan falta en la misma carpeta. Vacío = un panel. Se elige en ⚙ Ajustes → Distribución.
+[layout]
+default = ""
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
@@ -879,5 +896,7 @@ mod tests {
         assert_eq!(cfg.window.opacity, d.window.opacity);
         assert_eq!(cfg.window.blur, d.window.blur);
         assert_eq!(cfg.quick_terminal, d.quick_terminal);
+        assert_eq!(cfg.layout, d.layout);
+        assert_eq!(cfg.sidebar.side, d.sidebar.side);
     }
 }

@@ -351,7 +351,12 @@ fn num(x: f32) -> f64 {
 
 /// `[table] key = v` (o `key = v` en la raíz), creando la tabla si no existe. Si la clave ya estaba,
 /// el valor nuevo hereda sus espacios y su comentario.
-fn set(doc: &mut toml_edit::DocumentMut, table: Option<&str>, key: &str, mut v: toml_edit::Value) -> Result<(), String> {
+pub(crate) fn set(
+    doc: &mut toml_edit::DocumentMut,
+    table: Option<&str>,
+    key: &str,
+    mut v: toml_edit::Value,
+) -> Result<(), String> {
     let t: &mut dyn toml_edit::TableLike = match table {
         None => doc.as_table_mut(),
         Some(name) => {

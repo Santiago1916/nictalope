@@ -17,6 +17,7 @@ use epaint as _;
 mod composer;
 mod config;
 mod context;
+mod distribution;
 mod finder;
 mod flight;
 mod git_info;
