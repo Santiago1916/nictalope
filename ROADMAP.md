@@ -66,6 +66,6 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 ## Hecho
 
 - **v0.1:** emulador, pestañas y splits, sidebar de agentes, tokens por sesión, retomado con `claude --resume`, temas con vista previa, mascotas, bienvenida y sugerencias, aviso de versiones, seguridad de pegado y portapapeles, `nictalope.app`.
-- **v0.2 a v0.4, Extender y épicas 004 y 005:** ver el plan por versiones de arriba.
+- **v0.2.0** (publicada desde develop con todo lo de ese momento): v0.2 a v0.4 y Extender del plan de arriba, perfiles de cuenta (Claude + GitHub + git) y reglas open source del repo.
+- **Épicas 004 y 005:** ver el plan por versiones de arriba.
 - **Ideas propias ya hechas:** detector de choques entre agentes, archivos tocados por sesión, detector de agente atascado, costo por rama, guardia de secretos y grabadora de vuelo.
-- **Sin publicar:** perfiles de cuenta (Claude + GitHub + git) y reglas open source del repo.

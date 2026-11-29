@@ -90,7 +90,7 @@ Todo se detecta en local. Se apaga con `mask` y `warn` en `[secrets]`.
 - **Enviar al agente** le pega todos los comentarios como un solo prompt, con `archivo:línea` y el código de cada uno, y Claude se pone a corregir.
 - Los comentarios que no mandaste siguen ahí si vuelves a abrir la revisión del mismo panel.
 
-En Linux y Windows es Ctrl+Shift+R. Con otros agentes, o en una terminal normal, compara lo que no está commiteado contra `HEAD`.
+En Linux y Windows es Ctrl+Shift+Alt+R. Con otros agentes, o en una terminal normal, compara lo que no está commiteado contra `HEAD`.
 
 ![Revisión de cambios con comentarios por línea](docs/img/review.png)
 
@@ -389,16 +389,30 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 | Ver otra pestaña al lado | arrastrar la pestaña al terminal, o clic derecho › Ver junto a la pestaña actual |
 | Cerrar panel | ⌘W |
 | Panel siguiente / anterior | ⌘⌥→ / ⌘⌥← (o ⌘] / ⌘[) |
-| Pestaña siguiente / anterior | ⌃Tab / ⌃⇧Tab |
+| Pestaña siguiente / anterior | ⌃Tab / ⌃⇧Tab (o ⌘⇧] / ⌘⇧[) |
 | Ir a la pestaña 1–9 | ⌘1 … ⌘9 |
 | Mostrar u ocultar sidebar | ⌘B |
 | Barra de búsqueda | Ctrl+Espacio o ⌘P (Ctrl+Shift+P en Linux/Windows) |
+| Buscar en el historial | ⌘F |
+| Selección rápida | ⌘E |
+| Prompt anterior / siguiente | ⌘↑ / ⌘↓ |
+| Copiar la salida del último comando | ⌘⇧G |
+| Revisar los cambios del agente | ⌘⇧R |
+| Compositor de prompts | ⌘⇧E |
+| Lector en markdown | ⌘⇧M |
+| Línea de tiempo del agente | ⌘⇧L |
+| Mandarle a Claude la selección | ⌘⌥K |
+| Mostrar los secretos tapados | ⌘⌥V |
+| Mismo prompt a varios agentes | ⌘⇧N |
+| Grabar el panel | ⌘⇧O |
+| Métricas de uso | ⌘⇧U |
+| Terminal rápida (si la activas) | ⌃\` (global, se cambia en `[quick_terminal] hotkey`) |
 | Siguiente tema | ⌘⌥T |
 | Tamaño de fuente | ⌘= / ⌘- / ⌘0 |
 | Limpiar pantalla e historial | ⌘K |
 | Abrir la config | ⌘, |
 
-En **Linux y Windows** el ⌘ de la tabla es **Ctrl+Shift** (Ctrl+Shift+T nueva pestaña, Ctrl+Shift+D dividir…), porque Ctrl+letra tiene que llegar al shell. Ctrl+C copia si hay texto seleccionado y si no interrumpe, Ctrl+Shift+C / Ctrl+Shift+V copian y pegan, y Alt+1…9 cambia de pestaña.
+En **Linux y Windows** el ⌘ de la tabla es **Ctrl+Shift** (Ctrl+Shift+T nueva pestaña, Ctrl+Shift+D dividir…), porque Ctrl+letra tiene que llegar al shell, y ⌘⇧ o ⌘⌥ suman Alt (⌘⇧R = Ctrl+Shift+Alt+R). Ctrl+C copia si hay texto seleccionado y si no interrumpe, Ctrl+Shift+C / Ctrl+Shift+V copian y pegan, y Alt+1…9 cambia de pestaña.
 
 Todos se cambian en `[keys]`. En teclado español ⌥ escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: ⌥←/⌥→ saltan palabras igual.
 
