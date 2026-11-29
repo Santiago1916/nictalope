@@ -16,6 +16,7 @@ mod composer;
 mod config;
 mod context;
 mod finder;
+mod git_info;
 mod i18n;
 mod ide;
 mod image;

@@ -34,6 +34,7 @@ mod api_view;
 mod attempts_view;
 mod cauce_view;
 mod composer_view;
+mod git_info_view;
 mod ide_view;
 mod metrics_view;
 mod orchestrate_view;
@@ -217,6 +218,8 @@ pub struct App {
     share: Option<crate::share::Job>,
     /// Formulario para cerrar una tarea de cauce con su evidencia.
     cauce_done: Option<cauce_view::DoneForm>,
+    /// Rama, PR, puertos y costo de la rama de cada panel (hilos de `git_info`).
+    git: git_info_view::GitSide,
 }
 
 struct Approval {
@@ -269,6 +272,8 @@ struct DevHooks {
     injected: bool,
     review_sent: bool,
     shot: Option<PathBuf>,
+    /// Eventos de `hover:`/`at:` para la entrada cruda del cuadro siguiente (así los ven los widgets).
+    raw: Vec<egui::Event>,
 }
 
 const TERM_ID: &str = "nictalope-term";
@@ -372,6 +377,7 @@ impl App {
             }),
             share: None,
             cauce_done: None,
+            git: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -2185,6 +2191,7 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
+        self.git_sync();
         // En macOS el contenido va debajo de los botones de la ventana.
         ui.add_space(if IS_MAC { 30.0 } else { 6.0 });
         let mut launch: Option<(String, Option<String>)> = None;
@@ -2474,7 +2481,10 @@ impl App {
                     for e in items {
                         let selected = Some(e.id) == focused;
                         let ctx_warn = self.context_warn(e.id);
-                        let h = 38.0 + if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
+                        let git = self.git_of(e.id);
+                        let h = 38.0
+                            + if git.is_some() { 14.0 } else { 0.0 }
+                            + if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
                         resp.dnd_set_drag_payload(DragItem::Pane(e.id));
                         let eid = e.id;
@@ -2579,6 +2589,9 @@ impl App {
                         );
                         if self.is_picked(e.id) {
                             self.paint_picked(painter, rect);
+                        }
+                        if let Some(g) = &git {
+                            self.git_chips(ui, rect, 36.0, e.id, g);
                         }
                         if let Some(pct) = ctx_warn
                             && self.paint_context_row(ui, rect, e.id, pct)
@@ -3238,6 +3251,22 @@ impl App {
                 }
                 continue;
             }
+            // `hover:X:Y` y `at:X:Y`: mover el puntero (o hacer clic) en puntos de la ventana (p. ej. el sidebar).
+            if let Some((kind, rest)) = item.split_once(':').filter(|(k, _)| matches!(*k, "hover" | "at")) {
+                let mut it = rest.split(':').filter_map(|n| n.parse::<f32>().ok());
+                let (Some(x), Some(y)) = (it.next(), it.next()) else { continue };
+                let pos = egui::pos2(x, y);
+                self.dev.raw.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false].into_iter().filter(|_| kind == "at") {
+                    self.dev.raw.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                }
+                continue;
+            }
             let mut m = egui::Modifiers::default();
             let mut key = None;
             for part in item.split('+') {
@@ -3261,6 +3290,9 @@ impl App {
             }
         }
         ui.ctx().input_mut(|i| i.events.extend(events));
+        if !self.dev.raw.is_empty() {
+            ui.ctx().request_repaint();
+        }
     }
 
     fn dev_hooks(&mut self) {
@@ -3851,8 +3883,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        cauce_view::dev_clicks(ctx, raw_input);
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        cauce_view::dev_clicks(ctx, raw);
+        raw.events.append(&mut self.dev.raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
