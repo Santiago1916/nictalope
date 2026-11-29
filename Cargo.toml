@@ -17,14 +17,20 @@ dirs = "7.0.0"
 # accesskit: los lectores de pantalla (VoiceOver, Narrador, Orca) leen la interfaz y el texto de los paneles.
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"] }
 egui_commonmark = { version = "0.26.0", default-features = false, features = ["pulldown_cmark"] }
-# Emoji monocromos para la interfaz (el botón de copiar del lector, títulos con emoji).
-epaint = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+# Emoji monocromos para la interfaz (el botón de copiar del lector, títulos con emoji) y glifos a color
+# (sbix, CBDT, COLR) para los emoji de la grilla con `[font] color_emoji` (ver glyphs.rs).
+epaint = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts", "color_fonts"] }
 keyring = "4.2.0"
+# La fuente de emoji del sistema (~190 MB en macOS) se mapea en vez de copiarse (ya venía en el árbol).
+memmap2 = "0.9.12"
 notify = "9.0.0"
 # Terminal rápida: atajo global del sistema (Carbon en macOS, sin permisos de accesibilidad; Win32; X11).
 global-hotkey = "0.10.0"
-# PNG comprimido para la tarjeta de compartir (ya venía con eframe/arboard).
+# PNG comprimido para la tarjeta de compartir (ya venía con eframe/arboard); también decodifica las
+# imágenes del protocolo gráfico de kitty.
 png = "0.18.1"
+# zlib de las imágenes de kitty (`o=z`); ya venía en el árbol con png.
+flate2 = "1.1.11"
 # Handle nativo de la ventana para el desenfoque de fondo (la misma versión que trae eframe).
 raw-window-handle = "0.6.2"
 # Para envolver el PTY de alacritty al grabar (la misma versión que usa alacritty_terminal).
@@ -41,6 +47,11 @@ toml_edit = "0.25.21"
 # Servidor WebSocket local para que Claude Code use nictalope como su IDE (sin tokio).
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+# Tests de glyphs.rs: el shaper que usa epaint y sus fuentes por defecto (ya en el árbol).
+epaint_default_fonts = "0.37.0"
+harfrust = "0.12.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

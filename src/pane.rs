@@ -241,6 +241,14 @@ pub struct Pane {
     /// El panel que lo abrió por la API (`nictalope split`): ese puede leerlo y escribirle aunque
     /// `[api] read_other_panes` y `send_other_panes` estén apagados.
     pub opened_by: Option<PaneId>,
+    /// Imágenes del protocolo gráfico de kitty y sixel (ver graphics.rs); `None` si están apagadas.
+    pub images: Option<crate::graphics::Images>,
+    /// Texturas ya subidas de esas imágenes (versión del almacén con que se revisaron).
+    textures: std::sync::Mutex<(u64, HashMap<u64, egui::TextureHandle>)>,
+    /// Para pasar el tamaño de celda a píxeles de pantalla.
+    ctx: egui::Context,
+    /// Celda en píxeles de pantalla con que se informó el último tamaño al PTY.
+    cell_px: Vec2,
 }
 
 impl Pane {
@@ -320,10 +328,18 @@ impl Pane {
         // El PTY va envuelto: así la salida se puede grabar sin tocar el parser de alacritty.
         let rec = crate::record::Tap::default();
         let marks = crate::shell_marks::Marks::default();
-        let pty = crate::record::RecPty::new(pty, rec.clone())
+        let repaint_ctx = ctx.clone();
+        let images = cfg
+            .images
+            .enabled
+            .then(|| crate::graphics::Images::new(&cfg.images, Arc::new(move || repaint_ctx.request_repaint())));
+        let mut pty = crate::record::RecPty::new(pty, rec.clone())
             .with_watch(crate::agy_osc::Watch::new(id, ctx.clone()))
             .with_notify(crate::osc_notify::Watch::new(id, ctx.clone()))
             .with_marks(marks.clone());
+        if let Some(img) = &images {
+            pty = pty.with_images(img.filter());
+        }
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
@@ -356,6 +372,10 @@ impl Pane {
             shell: shell_name,
             rec,
             marks,
+            images,
+            textures: Default::default(),
+            ctx,
+            cell_px: Vec2::ZERO,
         })
     }
 
@@ -417,26 +437,36 @@ impl Pane {
 
     pub fn resize(&mut self, cols: usize, rows: usize, cell: Vec2) {
         let (cols, rows) = (cols.max(2), rows.max(1));
-        if cols == self.cols && rows == self.rows {
+        // La celda en píxeles de pantalla: con ella el lector pasa las imágenes a celdas.
+        let px = cell * self.ctx.pixels_per_point();
+        if let Some(img) = &self.images {
+            img.geo.set((px.x, px.y), cols, rows);
+        }
+        // También cuando solo cambia la escala de la pantalla: los programas calculan con los píxeles.
+        if cols == self.cols && rows == self.rows && px == self.cell_px {
             return;
         }
         self.cols = cols;
         self.rows = rows;
+        self.cell_px = px;
         self.term.lock().resize(TermSize::new(cols, rows));
         self.notifier.on_resize(WindowSize {
             num_lines: rows as u16,
             num_cols: cols as u16,
-            cell_width: cell.x.round() as u16,
-            cell_height: cell.y.round() as u16,
+            cell_width: px.x.round() as u16,
+            cell_height: px.y.round() as u16,
         });
     }
 
+    /// Tamaño para el PTY y `CSI 14 t`, en píxeles de pantalla (como kitty: los programas que
+    /// mandan imágenes calculan con él).
     pub fn window_size(&self, cell: Vec2) -> WindowSize {
+        let px = cell * self.ctx.pixels_per_point();
         WindowSize {
             num_lines: self.rows as u16,
             num_cols: self.cols as u16,
-            cell_width: cell.x.round() as u16,
-            cell_height: cell.y.round() as u16,
+            cell_width: px.x.round() as u16,
+            cell_height: px.y.round() as u16,
         }
     }
 
@@ -570,6 +600,8 @@ impl Pane {
         let cursor_col = cursor.point.column.0;
         let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR) && cursor.shape != CursorShape::Hidden;
         let mut cursor_char = (' ', theme.bg);
+        // Emoji a color (`None` si está apagado): la fuente ya del tamaño que cabe en dos celdas.
+        let emoji = crate::glyphs::emoji_font(painter.ctx(), font, cell);
 
         for indexed in content.display_iter {
             let cell_ref = indexed.cell;
@@ -633,7 +665,14 @@ impl Pane {
                         run_next_col = usize::MAX;
                         let mut buf = [0u8; 4];
                         let s = c.encode_utf8(&mut buf);
-                        painter.text(pos2(p.x, p.y + text_dy), Align2::LEFT_TOP, &*s, font.clone(), fg);
+                        match emoji.as_ref().filter(|_| crate::glyphs::is_emoji_presentation(c)) {
+                            Some(ef) => {
+                                paint_color_emoji(painter, s, Rect::from_min_size(p, vec2(cell.x * width, cell.y)), ef, fg)
+                            }
+                            None => {
+                                painter.text(pos2(p.x, p.y + text_dy), Align2::LEFT_TOP, &*s, font.clone(), fg);
+                            }
+                        }
                     }
                 }
             } else if fg == run_color && run_start.0 == line && run_next_col == col && !run.is_empty() {
@@ -652,6 +691,8 @@ impl Pane {
             }
         }
         flush(&mut run, run_start, run_color);
+        // Las imágenes van encima del texto (sus celdas son espacios) y debajo del cursor.
+        self.paint_images(painter, rect, cell, &term);
 
         if show_cursor && cursor_line >= 0 && (cursor_line as usize) < term.screen_lines() {
             let p = cell_pos(cursor_line, cursor_col);
@@ -677,6 +718,49 @@ impl Pane {
             }
         }
     }
+}
+
+impl Pane {
+    /// Tapa las celdas ancladas a una imagen con su trozo de textura (ver graphics.rs). Las texturas
+    /// se suben acá, en el hilo de la interfaz; el lector solo decodifica.
+    fn paint_images(&self, painter: &Painter, rect: Rect, cell: Vec2, term: &Term<Listener>) {
+        let Some(images) = &self.images else { return };
+        let mut store = images.store.lock();
+        crate::graphics::sweep(term, &mut store, Instant::now());
+        let draws = crate::graphics::visible(term, &mut store);
+        let Ok(mut cache) = self.textures.lock() else { return };
+        let (seen, textures) = &mut *cache;
+        if *seen != store.version {
+            textures.retain(|k, _| store.image(*k).is_some());
+            *seen = store.version;
+        }
+        for d in draws {
+            let tex = match textures.get(&d.image) {
+                Some(t) => t.clone(),
+                None => {
+                    // Las que todavía se decodifican no llegan acá (`visible` las salta).
+                    let Some((img, rgba)) = store.image(d.image).and_then(|i| Some((i, i.rgba.as_ref()?))) else { continue };
+                    let max = painter.ctx().input(|i| i.max_texture_side) as u32;
+                    let color = match crate::graphics::fit(img.w, img.h, rgba, max) {
+                        Some((w, h, px)) => egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px),
+                        None => egui::ColorImage::from_rgba_unmultiplied([img.w as usize, img.h as usize], rgba),
+                    };
+                    let t = painter.ctx().load_texture(format!("nictalope-img-{}", d.image), color, egui::TextureOptions::LINEAR);
+                    textures.insert(d.image, t.clone());
+                    t
+                }
+            };
+            let at = |x: f32, y: f32| pos2(rect.left() + x * cell.x, rect.top() + y * cell.y);
+            let uv = Rect::from_min_max(pos2(d.uv[0], d.uv[1]), pos2(d.uv[2], d.uv[3]));
+            painter.image(tex.id(), Rect::from_min_max(at(d.x0, d.y0), at(d.x1, d.y1)), uv, Color32::WHITE);
+        }
+    }
+}
+
+/// Un emoji a color centrado en sus celdas (dos, si alacritty lo marcó `WIDE_CHAR`). egui no tiñe
+/// los glifos a color; `fg` solo cuenta si la fuente a color no trae ese emoji y sale el monocromo.
+fn paint_color_emoji(painter: &Painter, s: &str, cells: Rect, font: &FontId, fg: Color32) {
+    painter.text(cells.center(), Align2::CENTER_CENTER, s, font.clone(), fg);
 }
 
 /// Secuencia de un evento del ratón: SGR (`CSI < b;x;y M/m`) o la clásica X10 (`CSI M` + 3 bytes).

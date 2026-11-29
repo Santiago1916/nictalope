@@ -1509,7 +1509,9 @@ impl App {
         };
         self.error = None;
         self.translucency_reload(&cfg);
-        let font_changed = cfg.font.path != self.cfg.font.path;
+        let font_changed = cfg.font.path != self.cfg.font.path
+            || cfg.font.ligatures != self.cfg.font.ligatures
+            || cfg.font.color_emoji != self.cfg.font.color_emoji;
         if (cfg.font.size - self.cfg.font.size).abs() > f32::EPSILON {
             self.font_size = cfg.font.size;
         }
@@ -1926,7 +1928,8 @@ impl App {
                         notes.push(t("toast.clip_blocked").to_string());
                     }
                 }
-                TermEvent::PtyWrite(s) => p.write_raw(s.into_bytes()),
+                // Con imágenes, el DA1 anuncia sixel (ver graphics.rs).
+                TermEvent::PtyWrite(s) => p.write_raw(crate::graphics::device_attributes(s, p.images.is_some()).into_bytes()),
                 TermEvent::ColorRequest(i, f) => {
                     let rgb = {
                         let term = p.term.lock();
@@ -4095,8 +4098,12 @@ fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Point};
     let grid = term.grid();
-    // Los links con que se marcan los prompts (shell_marks.rs) no son links de verdad.
-    let uri = grid[point].hyperlink().filter(|h| !crate::shell_marks::is_ours(h.uri()))?.uri().to_string();
+    // Los links con que se marcan los prompts (shell_marks.rs) y las imágenes (graphics.rs) no son links de verdad.
+    let uri = grid[point]
+        .hyperlink()
+        .filter(|h| !crate::shell_marks::is_ours(h.uri()) && !crate::graphics::is_ours(h.uri()))?
+        .uri()
+        .to_string();
     let same = |c: usize| grid[Point::new(point.line, Column(c))].hyperlink().is_some_and(|h| h.uri() == uri);
     let mut start = point.column.0;
     while start > 0 && same(start - 1) {
@@ -4142,6 +4149,8 @@ fn install_fonts(ctx: &egui::Context, cfg: &Config) {
     for path in candidates {
         let path = shellexpand(&path);
         if let Ok(bytes) = std::fs::read(&path) {
+            // Ligaduras apagadas: la fuente va sin `liga`/`calt` (ver glyphs.rs).
+            let bytes = if cfg.font.ligatures { bytes } else { crate::glyphs::without_ligatures(bytes) };
             defs.font_data.insert("term".into(), Arc::new(FontData::from_owned(bytes)));
             if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
                 mono.insert(0, "term".into());
@@ -4161,6 +4170,7 @@ fn install_fonts(ctx: &egui::Context, cfg: &Config) {
             }
         }
     }
+    crate::glyphs::install_emoji(&mut defs, cfg.font.color_emoji);
     // Negrita de verdad para los títulos (va después de los respaldos, para heredarlos).
     ui_kit::install_bold(&mut defs);
     ctx.set_fonts(defs);
