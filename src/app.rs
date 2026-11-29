@@ -37,6 +37,7 @@ mod api_view;
 mod attempts_view;
 mod cauce_view;
 mod composer_view;
+mod flight_view;
 mod git_info_view;
 mod ide_view;
 mod metrics_view;
@@ -167,6 +168,9 @@ pub struct App {
     reader: Option<crate::reader::Reader>,
     /// Panel de métricas de uso (ocupa el área del terminal).
     metrics: Option<crate::metrics::Panel>,
+    /// Línea de tiempo de la sesión del agente (grabadora de vuelo) y el registro de estados en vivo.
+    flight: Option<crate::flight::Flight>,
+    flight_rec: crate::flight::Recorder,
     /// Flujos guardados: su lista para la barra y los diálogos de parámetros y de guardar.
     workflows: crate::workflows::State,
     drafts: HashMap<PaneId, String>,
@@ -347,6 +351,8 @@ impl App {
             composer: None,
             reader: None,
             metrics: None,
+            flight: None,
+            flight_rec: crate::flight::Recorder::new(Some(crate::flight::dir())),
             workflows: Default::default(),
             drafts: HashMap::new(),
             prompt_history: crate::composer::History::load(),
@@ -755,7 +761,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 24] = [
+        let actions: [(Action, &'static str); 25] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -780,6 +786,7 @@ impl App {
             (Action::PrevPrompt, "act.prev_prompt"),
             (Action::NextPrompt, "act.next_prompt"),
             (Action::CopyLastOutput, "act.copy_last_output"),
+            (Action::Flight, "act.flight"),
         ];
         for (a, key) in actions {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
@@ -1594,6 +1601,7 @@ impl App {
                 self.handle_api(ev);
                 continue;
             }
+            self.flight_event(&ev);
             self.handle_bridge(ev, window_focused);
         }
         // Los pedidos que Claude ya dejó de esperar se quitan (Claude muestra su propio prompt).
@@ -2073,6 +2081,7 @@ impl App {
                 }
             }
             Action::Metrics => self.toggle_metrics(),
+            Action::Flight => self.toggle_flight(),
             Action::Review => {
                 if self.review.is_some() {
                     self.review = None;
@@ -2359,6 +2368,7 @@ impl App {
         let mut side_action: Option<Arrange> = None;
         let mut review_pane = None;
         let mut reader_pane = None;
+        let mut flight_pane = None;
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
         let mut orch_act = None;
         let mut extra = None;
@@ -2496,6 +2506,10 @@ impl App {
                                 reader_pane = Some(eid);
                                 ui.close();
                             }
+                            if ui.button(t("menu.flight")).clicked() {
+                                flight_pane = Some(eid);
+                                ui.close();
+                            }
                             if let Some(a) = self.orch_menu(ui, eid) {
                                 orch_act = Some(a);
                             }
@@ -2622,6 +2636,9 @@ impl App {
         }
         if let Some(id) = reader_pane {
             self.open_reader(id);
+        }
+        if let Some(id) = flight_pane {
+            self.open_flight(id);
         }
         if let Some((root, op, task, runner)) = cauce_req {
             self.open_cauce(root, op, task, runner);
@@ -3499,6 +3516,7 @@ impl App {
                     }
                 }
                 Some("reader") => self.run_action(Action::Reader),
+                Some("flight") => self.run_action(Action::Flight),
                 // "menu:col:fila": abre el menú del clic derecho en esa celda del panel enfocado.
                 Some(a) if a.starts_with("menu:") => self.demo_term_menu(&a["menu:".len()..]),
                 // "cauce:claim|release|worktree|done:tarea:runner": abre la confirmación de esa acción de
@@ -3842,6 +3860,17 @@ impl App {
             }
             return;
         }
+        // En la línea de tiempo no se escribe en el terminal; Esc la cierra.
+        if self.flight.is_some() {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open {
+                self.close_flight();
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // Con la barra de búsqueda abierta, el teclado es de ella.
         if self.palette.open {
             for a in actions {
@@ -3956,6 +3985,7 @@ impl eframe::App for App {
         self.a11y_mode(ctx);
         cauce_view::dev_clicks(ctx, raw);
         raw.events.append(&mut self.dev.raw);
+        self.flight_raw_input(raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -3986,6 +4016,7 @@ impl eframe::App for App {
         self.update_status(window_focused);
         self.shell_marks_tick(window_focused);
         self.stuck_tick(window_focused);
+        self.flight_tick();
 
         self.measure_cell();
         self.sync_targets();
@@ -4025,6 +4056,8 @@ impl eframe::App for App {
                 self.reader_ui(ui)
             } else if self.metrics.is_some() {
                 self.metrics_ui(ui)
+            } else if self.flight.is_some() {
+                self.flight_ui(ui)
             } else {
                 self.terminals(ui)
             }

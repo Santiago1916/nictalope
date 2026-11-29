@@ -18,6 +18,7 @@ mod composer;
 mod config;
 mod context;
 mod finder;
+mod flight;
 mod git_info;
 mod i18n;
 mod ide;

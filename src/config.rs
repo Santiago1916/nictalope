@@ -457,6 +457,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("attempts", "cmd+shift+n"),
     // Mostrar unos segundos los secretos tapados en pantalla.
     ("reveal_secrets", "cmd+alt+v"),
+    // Grabadora de vuelo: la línea de tiempo de lo que hizo el agente del panel.
+    ("flight", "cmd+shift+l"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -760,6 +762,7 @@ notify = true                   # aviso del sistema si la ventana no tiene el fo
 # attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
+# flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
