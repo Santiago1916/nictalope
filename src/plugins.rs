@@ -7,6 +7,10 @@
 //! - **Eventos**: un comando cuando un agente termina, edita un archivo o pide permiso (con el
 //!   JSON del evento por la entrada estándar).
 //! - **Segmentos de la barra de estado**: un comando que se corre cada N segundos.
+//! - **Pedidos al agente** (`prompt` en una acción): un texto que se le manda al agente del panel.
+//! - **Entorno** (`env`): variables para los paneles que se abren con el plugin activo.
+//! - **Archivos nuevos** (`[[outputs]]`): un aviso con un botón para abrir lo que el agente dejó en
+//!   la carpeta del panel (ver `plugin_files.rs`).
 //!
 //! **Confianza:** un plugin nuevo o cambiado (cualquier archivo de su carpeta, salvo `.git`) no
 //! hace nada hasta que lo apruebas. Las aprobaciones (nombre → sha256 de la carpeta) se guardan en
@@ -46,6 +50,10 @@ pub struct Manifest {
     pub mcp: Vec<McpEntry>,
     pub events: Vec<EventHook>,
     pub status: Vec<StatusSegment>,
+    /// Variables de entorno para los paneles que se abren con el plugin activo.
+    pub env: BTreeMap<String, String>,
+    /// Archivos que el agente deja en la carpeta del panel y que nictalope ofrece abrir.
+    pub outputs: Vec<OutputWatch>,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,10 +72,33 @@ pub enum Open {
 #[serde(deny_unknown_fields, default)]
 pub struct PluginAction {
     pub title: String,
+    /// Comando que se abre en una pestaña o un split (o `prompt`: uno de los dos).
     pub command: String,
+    /// Texto que se le manda al agente del panel enfocado, como si lo escribieras.
+    pub prompt: String,
+    /// Si no está vacío, se pregunta esto antes y la respuesta reemplaza `{input}`.
+    pub ask: String,
     pub open: Open,
     /// Pide confirmación antes de correrlo.
     pub confirm: bool,
+}
+
+impl PluginAction {
+    /// Le manda un texto al agente en vez de correr un comando.
+    pub fn is_prompt(&self) -> bool {
+        !self.prompt.trim().is_empty()
+    }
+}
+
+/// Un patrón de archivos (relativo a la carpeta del panel): cuando aparece uno nuevo, nictalope
+/// ofrece abrirlo.
+#[derive(Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct OutputWatch {
+    /// `*` y `?` dentro de un nombre, `**` para cualquier cantidad de carpetas.
+    pub glob: String,
+    /// Texto del botón (por defecto «Abrir»).
+    pub label: String,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -134,6 +165,17 @@ pub fn valid_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
+/// Variables que un plugin puede poner en el entorno de los paneles: nada que cambie qué programa
+/// corre (PATH, cargadores dinámicos) ni las de nictalope.
+pub fn valid_env_name(k: &str) -> bool {
+    let shape = !k.is_empty()
+        && !k.starts_with(|c: char| c.is_ascii_digit())
+        && k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    let blocked = ["PATH", "HOME", "SHELL", "USER", "TERM", "PWD"].contains(&k)
+        || ["NICTALOPE_", "LD_", "DYLD_"].iter().any(|p| k.starts_with(p));
+    shape && !blocked
+}
+
 /// Lee y valida un manifiesto. `folder`: nombre de la carpeta (tiene que coincidir con `name`).
 pub fn parse(text: &str, folder: Option<&str>) -> Result<Manifest, String> {
     let m: Manifest = toml::from_str(text).map_err(|e| format!("{MANIFEST}: {}", e.to_string().trim_end()))?;
@@ -152,8 +194,32 @@ pub fn parse(text: &str, folder: Option<&str>) -> Result<Manifest, String> {
         if a.title.trim().is_empty() {
             return Err(format!("{MANIFEST}: a la acción {} le falta `title`", i + 1));
         }
-        if a.command.trim().is_empty() {
-            return Err(format!("{MANIFEST}: a la acción «{}» le falta `command`", a.title));
+        match (a.command.trim().is_empty(), a.prompt.trim().is_empty()) {
+            (true, true) => return Err(format!("{MANIFEST}: a la acción «{}» le falta `command` o `prompt`", a.title)),
+            (false, false) => {
+                return Err(format!("{MANIFEST}: la acción «{}» tiene `command` y `prompt`: va uno de los dos", a.title));
+            }
+            _ => {}
+        }
+        let text = if a.is_prompt() { &a.prompt } else { &a.command };
+        if !a.ask.trim().is_empty() && !text.contains("{input}") {
+            return Err(format!("{MANIFEST}: la acción «{}» pregunta (`ask`) pero no usa {{input}}", a.title));
+        }
+    }
+    for k in m.env.keys() {
+        if !valid_env_name(k) {
+            return Err(format!(
+                "{MANIFEST}: `env`: no se puede usar «{k}» (mayúsculas, números y _, sin PATH, HOME, LD_*, DYLD_* ni NICTALOPE_*)"
+            ));
+        }
+    }
+    for (i, o) in m.outputs.iter().enumerate() {
+        let g = o.glob.trim();
+        if g.is_empty() {
+            return Err(format!("{MANIFEST}: a `outputs` {} le falta `glob`", i + 1));
+        }
+        if Path::new(g).is_absolute() || g.starts_with(['/', '\\']) || g.split(['/', '\\']).any(|c| c == "..") {
+            return Err(format!("{MANIFEST}: `outputs` {}: `glob` va relativo a la carpeta del panel, sin ..", i + 1));
         }
     }
     for (i, s) in m.mcp.iter().enumerate() {
@@ -198,15 +264,25 @@ pub fn parse(text: &str, folder: Option<&str>) -> Result<Manifest, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandKind {
     Action,
+    /// Una acción que le manda un texto al agente (no corre nada por sí misma).
+    Prompt,
     Mcp,
     Event(On),
     Status,
+    /// Una variable de entorno para los paneles.
+    Env,
+    /// Un patrón de archivos que se ofrece abrir.
+    Output,
 }
 
 pub fn commands(m: &Manifest) -> Vec<(CommandKind, String, String)> {
     let mut out = Vec::new();
     for a in &m.actions {
-        out.push((CommandKind::Action, a.title.clone(), a.command.clone()));
+        if a.is_prompt() {
+            out.push((CommandKind::Prompt, a.title.clone(), a.prompt.clone()));
+        } else {
+            out.push((CommandKind::Action, a.title.clone(), a.command.clone()));
+        }
     }
     for s in &m.mcp {
         let cmd = match (&s.command, &s.url) {
@@ -222,6 +298,37 @@ pub fn commands(m: &Manifest) -> Vec<(CommandKind, String, String)> {
     for s in &m.status {
         out.push((CommandKind::Status, format!("{} s", s.interval_secs), s.command.clone()));
     }
+    for (k, v) in &m.env {
+        out.push((CommandKind::Env, k.clone(), format!("{k}={v}")));
+    }
+    for o in &m.outputs {
+        out.push((CommandKind::Output, o.label.clone(), o.glob.clone()));
+    }
+    out
+}
+
+/// Reemplaza `{nombre}` por su valor en una sola pasada (lo que trae un valor no se vuelve a
+/// expandir). Con `quote`, cada valor va entre comillas para el shell. Lo que no está en `vars`
+/// queda igual.
+pub fn expand_vars(text: &str, vars: &[(&str, String)], quote: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let hit = after.find('}').and_then(|j| vars.iter().find(|(k, _)| *k == &after[..j]).map(|(_, v)| (j, v)));
+        match hit {
+            Some((j, v)) => {
+                out.push_str(&if quote { crate::mcp::shell_quote(v) } else { v.clone() });
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -248,6 +355,9 @@ fn approvals_path() -> PathBuf {
 #[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq)]
 pub struct Approvals {
     pub approved: BTreeMap<String, String>,
+    /// Desactivados a mano: siguen aprobados, pero no aportan nada hasta que los actives.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub disabled: std::collections::BTreeSet<String>,
 }
 
 pub fn load_approvals() -> Approvals {
@@ -269,6 +379,15 @@ pub fn approve(name: &str, hash: &str) {
 pub fn revoke(name: &str) {
     let mut a = load_approvals();
     if a.approved.remove(name).is_some() {
+        save_approvals(&a);
+    }
+}
+
+/// Activa o desactiva un plugin sin tocar su aprobación.
+pub fn set_enabled(name: &str, on: bool) {
+    let mut a = load_approvals();
+    let changed = if on { a.disabled.remove(name) } else { a.disabled.insert(name.to_string()) };
+    if changed {
         save_approvals(&a);
     }
 }
@@ -300,16 +419,36 @@ pub fn hash_dir(root: &Path) -> String {
     let mut h = Sha256::new();
     for (path, link) in files.iter().take(5000) {
         let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-        h.update(rel.as_bytes());
-        h.update([0u8]);
         // Un enlace simbólico cuenta por su destino (no se sigue).
         let data = if *link {
             std::fs::read_link(path).map(|t| t.to_string_lossy().into_owned().into_bytes()).unwrap_or_default()
         } else {
             std::fs::read(path).unwrap_or_default()
         };
-        h.update((data.len() as u64).to_le_bytes());
-        h.update(&data);
+        hash_entry(&mut h, &rel, &data);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hash_entry(h: &mut sha2::Sha256, rel: &str, data: &[u8]) {
+    use sha2::Digest;
+    h.update(rel.as_bytes());
+    h.update([0u8]);
+    h.update((data.len() as u64).to_le_bytes());
+    h.update(data);
+}
+
+/// El mismo hash que `hash_dir`, para archivos en memoria (rutas relativas con `/`): así se sabe
+/// si un plugin que viene con la app es igual al instalado.
+pub fn hash_files(files: &[(&str, &[u8])]) -> String {
+    use sha2::{Digest, Sha256};
+    // Mismo orden que `hash_dir` (por ruta, componente a componente).
+    let mut sorted: Vec<(PathBuf, &str, &[u8])> =
+        files.iter().map(|(rel, data)| (rel.split('/').fold(PathBuf::new(), |p, c| p.join(c)), *rel, *data)).collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut h = Sha256::new();
+    for (_, rel, data) in sorted {
+        hash_entry(&mut h, rel, data);
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -331,12 +470,14 @@ pub struct Plugin {
     pub manifest: Result<Manifest, String>,
     pub hash: String,
     pub trust: Trust,
+    /// `false` si lo desactivaste a mano (sigue aprobado).
+    pub enabled: bool,
 }
 
 impl Plugin {
-    /// El manifiesto, solo si el plugin está aprobado y no tiene errores.
+    /// El manifiesto, solo si el plugin está aprobado, activo y sin errores.
     pub fn active(&self) -> Option<&Manifest> {
-        if self.trust == Trust::Approved { self.manifest.as_ref().ok() } else { None }
+        if self.trust == Trust::Approved && self.enabled { self.manifest.as_ref().ok() } else { None }
     }
 
     /// Esperando tu aprobación (nuevo o cambiado, y sin errores).
@@ -368,7 +509,8 @@ pub fn load_one(dir: &Path, approvals: &Approvals) -> Plugin {
         Some(_) => Trust::Changed,
         None => Trust::New,
     };
-    Plugin { id, dir: dir.to_path_buf(), manifest, hash, trust }
+    let enabled = !approvals.disabled.contains(&id);
+    Plugin { id, dir: dir.to_path_buf(), manifest, hash, trust, enabled }
 }
 
 pub fn load_from(root: &Path, approvals: &Approvals) -> Vec<Plugin> {
@@ -415,6 +557,228 @@ static PROMPT_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 pub fn prompt_dirs() -> Vec<PathBuf> {
     PROMPT_DIRS.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+/// Variables de entorno de los plugins activos, para los paneles que se abran (si dos declaran la
+/// misma, gana el primero).
+pub fn env_of(plugins: &[Plugin]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for m in plugins.iter().filter_map(Plugin::active) {
+        for (k, v) in &m.env {
+            if !out.iter().any(|(x, _)| x == k) {
+                out.push((k.clone(), v.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).output().ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !s.is_empty()).then_some(s)
+}
+
+/// La rama actual de `dir` y su base probable (para `{branch}` y `{base}`): de las ramas
+/// principales que existen (la de `origin/HEAD`, develop, main, master), la que está a menos
+/// commits de la rama actual. Vacías si no es un repo.
+pub fn branch_and_base(dir: &Path) -> (String, String) {
+    let Some(branch) = git_out(dir, &["rev-parse", "--abbrev-ref", "HEAD"]) else { return Default::default() };
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(h) = git_out(dir, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+        candidates.push(h.trim_start_matches("origin/").to_string());
+    }
+    for c in ["develop", "main", "master"] {
+        if !candidates.iter().any(|x| x == c) {
+            candidates.push(c.to_string());
+        }
+    }
+    let mut best: Option<(u64, String)> = None;
+    for c in candidates.into_iter().filter(|c| *c != branch) {
+        // La rama local, o la del remoto si no hay local.
+        let Some(r) = [c.clone(), format!("origin/{c}")]
+            .into_iter()
+            .find(|r| git_out(dir, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_some())
+        else {
+            continue;
+        };
+        let ahead = git_out(dir, &["rev-list", "--count", &format!("{r}..HEAD")]).and_then(|n| n.parse().ok());
+        if let Some(n) = ahead
+            && best.as_ref().is_none_or(|(b, _)| n < *b)
+        {
+            best = Some((n, r));
+        }
+    }
+    (branch, best.map(|(_, r)| r).unwrap_or_default())
+}
+
+// ------------------------------------------------------------------ los que vienen con la app
+
+/// Un plugin que viene con la app (sus archivos van dentro del binario, que pesan unos KB; lo que
+/// hacen sigue fuera: comandos externos).
+pub struct Bundled {
+    pub name: &'static str,
+    /// (ruta relativa con `/`, contenido).
+    pub files: &'static [(&'static str, &'static str)],
+}
+
+pub const BUNDLED: &[Bundled] = &[
+    Bundled {
+        name: "archify",
+        files: &[
+            ("plugin.toml", include_str!("../plugins/archify/plugin.toml")),
+            ("README.md", include_str!("../plugins/archify/README.md")),
+            ("scripts/install.sh", include_str!("../plugins/archify/scripts/install.sh")),
+        ],
+    },
+    Bundled {
+        name: "playwright",
+        files: &[
+            ("plugin.toml", include_str!("../plugins/playwright/plugin.toml")),
+            ("README.md", include_str!("../plugins/playwright/README.md")),
+            ("prompts/Valida en el navegador.md", include_str!("../plugins/playwright/prompts/Valida en el navegador.md")),
+        ],
+    },
+];
+
+impl Bundled {
+    pub fn manifest(&self) -> Result<Manifest, String> {
+        let text = self.files.iter().find(|(p, _)| *p == MANIFEST).map(|(_, t)| *t).unwrap_or_default();
+        parse(text, Some(self.name))
+    }
+
+    pub fn hash(&self) -> String {
+        let files: Vec<(&str, &[u8])> = self.files.iter().map(|(p, t)| (*p, t.as_bytes())).collect();
+        hash_files(&files)
+    }
+}
+
+pub fn bundled(name: &str) -> Option<&'static Bundled> {
+    BUNDLED.iter().find(|b| b.name == name)
+}
+
+/// En qué está un plugin, para la pestaña de Ajustes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Viene con la app y no está instalado.
+    Available,
+    /// El manifiesto tiene errores: no aporta nada.
+    Broken,
+    /// Instalado, nunca aprobado.
+    New,
+    /// Aprobado, pero su carpeta cambió desde entonces.
+    Changed,
+    /// Aprobado y desactivado a mano.
+    Disabled,
+    /// Aprobado y activo.
+    Active,
+}
+
+pub fn state_of(p: Option<&Plugin>) -> State {
+    match p {
+        None => State::Available,
+        Some(p) if p.manifest.is_err() => State::Broken,
+        Some(p) => match (p.trust, p.enabled) {
+            (Trust::New, _) => State::New,
+            (Trust::Changed, _) => State::Changed,
+            (Trust::Approved, false) => State::Disabled,
+            (Trust::Approved, true) => State::Active,
+        },
+    }
+}
+
+/// Una fila de la pestaña: lo instalado (con su estado) y lo que viene con la app sin instalar.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub id: String,
+    pub description: String,
+    pub state: State,
+    pub installed: Option<Plugin>,
+    /// Viene con la app.
+    pub bundled: bool,
+    /// Viene con la app y la versión de la app es distinta a la instalada.
+    pub update: bool,
+}
+
+/// Lo instalado y lo que viene con la app, por nombre.
+pub fn catalog(list: &[Plugin]) -> Vec<Entry> {
+    let mut out: Vec<Entry> = list
+        .iter()
+        .map(|p| {
+            let b = bundled(&p.id);
+            Entry {
+                id: p.id.clone(),
+                description: p.manifest.as_ref().map(|m| m.description.clone()).unwrap_or_default(),
+                state: state_of(Some(p)),
+                installed: Some(p.clone()),
+                bundled: b.is_some(),
+                update: b.is_some_and(|b| b.hash() != p.hash),
+            }
+        })
+        .collect();
+    for b in BUNDLED {
+        if !out.iter().any(|e| e.id == b.name) {
+            let description = b.manifest().map(|m| m.description).unwrap_or_default();
+            out.push(Entry {
+                id: b.name.to_string(),
+                description,
+                state: State::Available,
+                installed: None,
+                bundled: true,
+                update: false,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+/// Deja `staging` en el lugar de `dest` (reemplaza lo que hubiera).
+fn put_in_place(staging: &Path, dest: &Path) -> Result<(), String> {
+    if dest.exists()
+        && let Err(e) = std::fs::remove_dir_all(dest)
+    {
+        let _ = std::fs::remove_dir_all(staging);
+        return Err(format!("no se pudo reemplazar {}: {e}", dest.display()));
+    }
+    std::fs::rename(staging, dest).map_err(|e| format!("no se pudo instalar: {e}"))
+}
+
+/// Instala (o reinstala) un plugin que viene con la app en `root` y lo aprueba. Lo llama la
+/// pestaña de Ajustes después de mostrar lo que va a poder hacer, y `nictalope plugin add <nombre>`.
+pub fn install_bundled_in(root: &Path, b: &Bundled) -> Result<PathBuf, String> {
+    b.manifest()?;
+    let dest = root.join(b.name);
+    let staging = root.join(format!(".{}-nuevo", b.name));
+    let _ = std::fs::remove_dir_all(&staging);
+    for (rel, text) in b.files {
+        let path = rel.split('/').fold(staging.clone(), |p, c| p.join(c));
+        let write = path.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&path, text));
+        if let Err(e) = write {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("no se pudo escribir {}: {e}", path.display()));
+        }
+    }
+    put_in_place(&staging, &dest)?;
+    Ok(dest)
+}
+
+pub fn install_bundled(b: &Bundled) -> Result<PathBuf, String> {
+    let dest = install_bundled_in(&dir(), b)?;
+    approve(b.name, &hash_dir(&dest));
+    Ok(dest)
+}
+
+/// Borra la carpeta de un plugin y su aprobación.
+pub fn remove(name: &str) -> Result<(), String> {
+    let p = dir().join(name);
+    if !valid_name(name) || !p.is_dir() {
+        return Err(format!("no hay un plugin «{name}» en {}", dir().display()));
+    }
+    std::fs::remove_dir_all(&p).map_err(|e| format!("no se pudo borrar {}: {e}", p.display()))?;
+    revoke(name);
+    set_enabled(name, true);
+    Ok(())
 }
 
 // ------------------------------------------------------------------ correr comandos
@@ -557,11 +921,31 @@ pub struct Runtime {
     /// Servidores MCP que vinieron de plugins (se sacan antes de volver a sumarlos).
     pub merged: Vec<String>,
     pub demo_done: bool,
+    /// Mira los `[[outputs]]` de los plugins activos en las carpetas de los paneles.
+    pub files: crate::plugin_files::Watcher,
+    /// Acción con `ask` esperando la respuesta: (plugin, acción, lo escrito).
+    pub ask: Option<(String, usize, String)>,
+    /// El último archivo nuevo que se ofrece abrir, y desde cuándo.
+    pub found: Option<(crate::plugin_files::Found, Instant)>,
+    /// Pestaña Plugins de Ajustes: la ficha abierta y lo que espera confirmación.
+    pub tab_open: Option<String>,
+    pub tab_confirm: Option<(String, TabOp)>,
+    /// Acción elegida en Ajustes: se corre en el cuadro siguiente, con Ajustes ya cerrado.
+    pub run_next: Option<Pick>,
+}
+
+/// Lo que se confirma en la pestaña Plugins (mostrando antes lo que el plugin va a poder hacer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabOp {
+    Install,
+    Approve,
+    Remove,
 }
 
 impl Runtime {
     pub fn new(ctx: eframe::egui::Context) -> Self {
         let (watcher, rx) = watch(ctx.clone());
+        let files = crate::plugin_files::Watcher::new(ctx.clone());
         Self {
             list: Vec::new(),
             ctx,
@@ -576,6 +960,12 @@ impl Runtime {
             announced: String::new(),
             merged: Vec::new(),
             demo_done: false,
+            files,
+            ask: None,
+            found: None,
+            tab_open: None,
+            tab_confirm: None,
+            run_next: None,
         }
     }
 
@@ -598,6 +988,19 @@ impl Runtime {
         if let Ok(mut d) = PROMPT_DIRS.lock() {
             *d = self.list.iter().filter_map(Plugin::prompts_dir).collect();
         }
+        let outputs = self
+            .list
+            .iter()
+            .filter_map(|p| p.active().map(|m| (p, m)))
+            .flat_map(|(p, m)| {
+                m.outputs.iter().map(|o| crate::plugin_files::Pattern {
+                    plugin: p.id.clone(),
+                    glob: o.glob.trim().to_string(),
+                    label: o.label.clone(),
+                })
+            })
+            .collect();
+        self.files.set_patterns(outputs);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let mut slots = Vec::new();
         for p in &self.list {
@@ -726,9 +1129,12 @@ fn watch(ctx: eframe::egui::Context) -> (Option<notify::RecommendedWatcher>, Rec
 fn kind_label(k: CommandKind) -> String {
     match k {
         CommandKind::Action => "acción".into(),
+        CommandKind::Prompt => "pedido al agente".into(),
         CommandKind::Mcp => "MCP".into(),
         CommandKind::Event(on) => format!("evento {}", on_name(on)),
         CommandKind::Status => "barra de estado".into(),
+        CommandKind::Env => "entorno de los paneles".into(),
+        CommandKind::Output => "ofrece abrir los archivos nuevos".into(),
     }
 }
 
@@ -797,9 +1203,16 @@ pub fn cli(args: &[String]) -> i32 {
             0
         }
         (Some("remove"), Some(name)) => cli_remove(name),
+        (Some(op @ ("enable" | "disable")), Some(name)) => {
+            set_enabled(name, op == "enable");
+            println!("✓ {name}: {}", if op == "enable" { "activado" } else { "desactivado (sigue aprobado)" });
+            0
+        }
         _ => {
+            let names: Vec<&str> = BUNDLED.iter().map(|b| b.name).collect();
             eprintln!(
-                "uso: nictalope plugin list\n     nictalope plugin add <ruta|url de git> [--yes]\n     nictalope plugin approve <nombre> [--yes]\n     nictalope plugin revoke <nombre>\n     nictalope plugin remove <nombre>"
+                "uso: nictalope plugin list\n     nictalope plugin add <ruta|url de git|{}> [--yes]\n     nictalope plugin approve <nombre> [--yes]\n     nictalope plugin enable|disable <nombre>\n     nictalope plugin revoke <nombre>\n     nictalope plugin remove <nombre>",
+                names.join("|")
             );
             2
         }
@@ -820,6 +1233,7 @@ fn cli_list() -> i32 {
         };
         let state = match (&p.manifest, p.trust) {
             (Err(e), _) => format!("error: {e}"),
+            (Ok(_), Trust::Approved) if !p.enabled => format!("desactivado (nictalope plugin enable {})", p.id),
             (Ok(_), Trust::Approved) => "aprobado".into(),
             (Ok(_), Trust::New) => format!("sin aprobar (nictalope plugin approve {})", p.id),
             (Ok(_), Trust::Changed) => format!("cambió desde que lo aprobaste (nictalope plugin approve {})", p.id),
@@ -835,6 +1249,9 @@ fn cli_list() -> i32 {
 }
 
 fn cli_add(src: &str, yes: bool) -> i32 {
+    if let Some(b) = bundled(src).filter(|_| !Path::new(src).exists()) {
+        return cli_add_bundled(b, yes);
+    }
     let mut cloned = None;
     let source = if is_git_url(src) {
         let tmp = crate::config::data_dir().join("plugins-tmp").join(uuid::Uuid::new_v4().simple().to_string());
@@ -896,15 +1313,8 @@ fn install_from(source: &Path, yes: bool) -> i32 {
         let _ = std::fs::remove_dir_all(&staging);
         return 1;
     }
-    if dest.exists()
-        && let Err(e) = std::fs::remove_dir_all(&dest)
-    {
-        eprintln!("✗ no se pudo reemplazar {}: {e}", dest.display());
-        let _ = std::fs::remove_dir_all(&staging);
-        return 1;
-    }
-    if let Err(e) = std::fs::rename(&staging, &dest) {
-        eprintln!("✗ no se pudo instalar: {e}");
+    if let Err(e) = put_in_place(&staging, &dest) {
+        eprintln!("✗ {e}");
         return 1;
     }
     approve(&m.name, &hash_dir(&dest));
@@ -941,18 +1351,44 @@ fn cli_approve(name: &str, yes: bool) -> i32 {
 }
 
 fn cli_remove(name: &str) -> i32 {
-    let p = dir().join(name);
-    if !valid_name(name) || !p.is_dir() {
-        eprintln!("✗ no hay un plugin «{name}» en {}", dir().display());
+    match remove(name) {
+        Ok(()) => {
+            println!("✓ {name} quitado");
+            0
+        }
+        Err(e) => {
+            eprintln!("✗ {e}");
+            1
+        }
+    }
+}
+
+/// `nictalope plugin add archify`: uno de los que vienen con la app.
+fn cli_add_bundled(b: &Bundled, yes: bool) -> i32 {
+    let m = match b.manifest() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("✗ {e}");
+            return 1;
+        }
+    };
+    print_summary(&m);
+    let dest = dir().join(b.name);
+    println!("\nSe instala en {}{}", dest.display(), if dest.exists() { " (reemplaza la versión instalada)" } else { "" });
+    if !yes && !ask("¿Instalar y aprobar este plugin?") {
+        println!("Cancelado: no se instaló nada.");
         return 1;
     }
-    if let Err(e) = std::fs::remove_dir_all(&p) {
-        eprintln!("✗ no se pudo borrar {}: {e}", p.display());
-        return 1;
+    match install_bundled(b) {
+        Ok(_) => {
+            println!("✓ {} instalado y aprobado. Sus acciones están en ⌘P.", b.name);
+            0
+        }
+        Err(e) => {
+            eprintln!("✗ {e}");
+            1
+        }
     }
-    revoke(name);
-    println!("✓ {name} quitado");
-    0
 }
 
 #[cfg(test)]
@@ -1108,6 +1544,178 @@ mod tests {
         assert!(!extension_matches(&hook, Some("/x/a.rs")));
         assert_eq!(one_line("\n  rama main \x1b\nsegunda").as_deref(), Some("rama main"));
         assert_eq!(one_line(&"x".repeat(100)).unwrap().chars().count(), SEGMENT_MAX);
+    }
+
+    #[test]
+    fn the_archify_plugin_parses_and_never_installs_globally() {
+        let b = bundled("archify").expect("archify viene con la app");
+        let m = b.manifest().unwrap();
+        assert_eq!(m.env.get("ARCHIFY_UPDATE_CHECK_DISABLED").map(String::as_str), Some("1"));
+        assert_eq!(m.env.get("ARCHIFY_UPDATE_NOTICE_DISABLED").map(String::as_str), Some("1"));
+        let prompts: Vec<&str> = m.actions.iter().filter(|a| a.is_prompt()).map(|a| a.title.as_str()).collect();
+        for t in ["diagramar este repo", "explicar esta rama o PR", "diagnóstico de arquitectura", "responder como página"] {
+            assert!(prompts.iter().any(|p| p.ends_with(t)), "{t} en {prompts:?}");
+        }
+        let pr = m.actions.iter().find(|a| a.title.ends_with("rama o PR")).unwrap();
+        assert!(pr.prompt.contains("{branch}") && pr.prompt.contains("{base}"));
+        let ask = m.actions.iter().find(|a| !a.ask.is_empty()).unwrap();
+        assert!(ask.prompt.contains("{input}"));
+        let installs: Vec<&PluginAction> = m.actions.iter().filter(|a| !a.is_prompt()).collect();
+        assert_eq!(installs.len(), 2);
+        assert!(installs.iter().all(|a| a.command.contains("{agent}")));
+        assert!(installs[1].command.ends_with("--pr"), "archify-pr va aparte");
+        assert_eq!(m.outputs, vec![OutputWatch { glob: ".archify/**/*.html".into(), label: "Abrir diagrama".into() }]);
+        // El script instala solo en el proyecto, pregunta antes y avisa si falta npx.
+        let script = b.files.iter().find(|(p, _)| *p == "scripts/install.sh").unwrap().1;
+        assert!(script.lines().all(|l| l.trim_start().starts_with('#') || !l.contains("--global")));
+        assert!(script.contains("--skill \"$skill\"") && script.contains("[s/N]") && script.contains("command -v npx"));
+        assert!(!script.contains("--skill archify-pr --skill") && script.contains("skill=\"archify-pr\""));
+    }
+
+    #[test]
+    fn the_bundled_plugins_are_the_ones_in_the_repo() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().join(MANIFEST).is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        on_disk.sort();
+        let mut names: Vec<String> = BUNDLED.iter().map(|b| b.name.to_string()).collect();
+        names.sort();
+        assert_eq!(names, on_disk);
+        for b in BUNDLED {
+            assert!(b.manifest().is_ok(), "{}: {:?}", b.name, b.manifest().err());
+            // Todos los archivos de la carpeta van en el binario (si no, el hash no coincidiría).
+            let copy = tmp("bundled");
+            let dest = install_bundled_in(&copy, b).unwrap();
+            let same: Vec<String> = walk(&root.join(b.name));
+            assert_eq!(walk(&dest), same, "{}", b.name);
+            assert_eq!(hash_dir(&dest), b.hash(), "el hash en memoria es el mismo que el de la carpeta");
+            let _ = std::fs::remove_dir_all(copy);
+        }
+    }
+
+    /// Rutas relativas (con /) de los archivos de una carpeta.
+    fn walk(d: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![d.to_path_buf()];
+        while let Some(x) = stack.pop() {
+            for e in std::fs::read_dir(&x).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    out.push(e.path().strip_prefix(d).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn prompt_actions_env_and_outputs_are_validated() {
+        let ok = "name = \"x\"\nenv = { FOO_1 = \"1\" }\n[[actions]]\ntitle = \"a\"\nprompt = \"hola {input}\"\nask = \"¿qué?\"\n[[outputs]]\nglob = \"out/*.html\"\n";
+        let m = parse(ok, Some("x")).unwrap();
+        assert!(m.actions[0].is_prompt());
+        let kinds: Vec<CommandKind> = commands(&m).iter().map(|c| c.0).collect();
+        assert_eq!(kinds, vec![CommandKind::Prompt, CommandKind::Env, CommandKind::Output]);
+        let e = parse("name = \"x\"\n[[actions]]\ntitle = \"a\"\n", None).unwrap_err();
+        assert!(e.contains("`command` o `prompt`"), "{e}");
+        let e = parse("name = \"x\"\n[[actions]]\ntitle = \"a\"\ncommand = \"ls\"\nprompt = \"p\"\n", None).unwrap_err();
+        assert!(e.contains("uno de los dos"), "{e}");
+        let e = parse("name = \"x\"\n[[actions]]\ntitle = \"a\"\nprompt = \"p\"\nask = \"?\"\n", None).unwrap_err();
+        assert!(e.contains("{input}"), "{e}");
+        for bad in ["PATH", "DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "NICTALOPE_HOOK_TOKEN", "minus", "1X"] {
+            let e = parse(&format!("name = \"x\"\nenv = {{ {bad} = \"1\" }}\n"), None).unwrap_err();
+            assert!(e.contains("env"), "{bad}: {e}");
+        }
+        for bad in ["/etc/*.html", "../fuera/*.html", "a/../../b"] {
+            let e = parse(&format!("name = \"x\"\n[[outputs]]\nglob = \"{bad}\"\n"), None).unwrap_err();
+            assert!(e.contains("glob"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn variables_expand_once_and_quote_for_the_shell() {
+        let vars = vec![("agent", "claude".to_string()), ("branch", "feat/x {input}".to_string()), ("input", "a'b".to_string())];
+        assert_eq!(expand_vars("rama {branch} y {otra} {", &vars, false), "rama feat/x {input} y {otra} {");
+        assert_eq!(expand_vars("{input}", &vars, false), "a'b");
+        if !cfg!(windows) {
+            assert_eq!(expand_vars("sh x.sh {agent} {input}", &vars, true), "sh x.sh 'claude' 'a'\\''b'");
+        }
+        assert_eq!(expand_vars("sin nada", &vars, true), "sin nada");
+    }
+
+    #[test]
+    fn states_follow_approval_and_the_switch() {
+        let root = tmp("states");
+        let d = write_plugin(&root, "demo", "name = \"demo\"\nenv = { DEMO_ON = \"1\" }\n");
+        let mut a = Approvals::default();
+        assert_eq!(state_of(None), State::Available);
+        assert_eq!(state_of(Some(&load_one(&d, &a))), State::New);
+        a.approved.insert("demo".into(), hash_dir(&d));
+        let on = load_one(&d, &a);
+        assert_eq!(state_of(Some(&on)), State::Active);
+        assert_eq!(env_of(std::slice::from_ref(&on)), vec![("DEMO_ON".to_string(), "1".to_string())]);
+        // Desactivado: sigue aprobado, pero no aporta nada.
+        a.disabled.insert("demo".into());
+        let off = load_one(&d, &a);
+        assert_eq!(state_of(Some(&off)), State::Disabled);
+        assert!(off.active().is_none() && !off.pending() && env_of(&[off]).is_empty());
+        a.disabled.clear();
+        std::fs::write(d.join("otro.sh"), "x").unwrap();
+        assert_eq!(state_of(Some(&load_one(&d, &a))), State::Changed);
+        write_plugin(&root, "roto", "name = \"otro\"");
+        assert_eq!(state_of(Some(&load_one(&root.join("roto"), &a))), State::Broken);
+        // El catálogo: lo instalado más lo que viene con la app sin instalar, por nombre.
+        let list = load_from(&root, &a);
+        let cat = catalog(&list);
+        let ids: Vec<&str> = cat.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["archify", "demo", "playwright", "roto"]);
+        let archify = cat.iter().find(|e| e.id == "archify").unwrap();
+        assert!(archify.bundled && archify.installed.is_none() && archify.state == State::Available);
+        assert!(!archify.description.is_empty());
+        assert!(!cat.iter().find(|e| e.id == "demo").unwrap().bundled);
+        // Archify instalado tal cual viene: sin «Actualizar»; si cambia la carpeta, sí.
+        install_bundled_in(&root, bundled("archify").unwrap()).unwrap();
+        let list = load_from(&root, &a);
+        assert!(!catalog(&list).iter().find(|e| e.id == "archify").unwrap().update);
+        std::fs::write(root.join("archify").join("plugin.toml"), "name = \"archify\"\n").unwrap();
+        let list = load_from(&root, &a);
+        assert!(catalog(&list).iter().find(|e| e.id == "archify").unwrap().update);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn approvals_without_the_disabled_list_still_load() {
+        let a: Approvals = serde_json::from_str("{\"approved\":{\"x\":\"abc\"}}").unwrap();
+        assert!(a.disabled.is_empty());
+        assert!(!serde_json::to_string(&a).unwrap().contains("disabled"));
+    }
+
+    #[test]
+    fn the_base_is_the_closest_main_branch() {
+        let d = tmp("git");
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git").arg("-C").arg(&d).args(args).output().unwrap().status.success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "user.email", "demo@example.com"]);
+        git(&["config", "user.name", "demo"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "uno"]);
+        git(&["switch", "-q", "-c", "develop"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "dos"]);
+        git(&["switch", "-q", "-c", "feat/x"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "tres"]);
+        assert_eq!(branch_and_base(&d), ("feat/x".to_string(), "develop".to_string()));
+        git(&["switch", "-q", "develop"]);
+        assert_eq!(branch_and_base(&d), ("develop".to_string(), "main".to_string()));
+        assert_eq!(branch_and_base(&d.join("no-existe")), (String::new(), String::new()));
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[cfg(unix)]

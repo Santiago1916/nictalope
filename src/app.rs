@@ -45,12 +45,14 @@ mod ide_view;
 mod image_preview_view;
 mod metrics_view;
 mod orchestrate_view;
+mod plugin_agent_view;
 mod plugins_view;
 mod project_view;
 mod quick_view;
 mod reader_view;
 mod review_view;
 mod secrets_view;
+mod settings_plugins;
 mod settings_view;
 mod share_view;
 mod shell_marks_view;
@@ -1223,6 +1225,8 @@ impl App {
         }
         let command = inj.as_ref().map(|i| i.command.as_str()).or(command);
         let mut extra_env = inj.as_ref().map(|i| i.env.clone()).unwrap_or_default();
+        // El entorno que declaran los plugins activos (`env` en plugin.toml).
+        extra_env.extend(crate::plugins::env_of(&self.plugins.list));
         // Canal de los hooks: cualquier agente del panel puede avisarle a nictalope. Cada panel lleva
         // su propio token: la app sabe qué panel habla por él (ver bridge.rs).
         if let Some(b) = &self.bridge {

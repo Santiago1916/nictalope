@@ -218,6 +218,8 @@ nictalope plugin list
 
 El de Playwright trae los tests con UI, `codegen`, el último reporte y el MCP de Playwright para que Claude maneje el navegador. El formato está en [docs/PLUGINS.md](docs/PLUGINS.md).
 
+El de [Archify](https://github.com/tt-a1i/archify) (`nictalope plugin add archify`) instala el skill solo en tu proyecto y le pide al agente del panel un diagrama interactivo del repo, de la rama o de una pregunta; cuando el HTML está listo, un aviso lo abre en el navegador.
+
 ![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
 
 ### Terminal rápida con un atajo global
@@ -229,6 +231,8 @@ Viene apagada porque el atajo le gana a las demás apps (⌃\` es también el de
 
 ### Ajustes con vista previa
 El botón **⚙ Ajustes** del pie del sidebar (o ⌘⌥,) abre un panel con ocho secciones. En **Diseño** eliges entre 8 diseños (Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico, Pastel): cada tarjeta es una mini terminal con sus colores, su letra y su mascota, y al pasar el ratón la ventana entera se pone así. **Colores** y **Mascota** son el tema y las mascotas de siempre. En **Ventana** está la transparencia en % (de 0 a 70), el desenfoque de macOS, la letra y las esquinas. **Privacidad** reúne la terminal rápida (con su atajo), lo que la API les permite a los agentes y la guardia de secretos, cada opción con una línea que explica qué hace. **Claves** es la bóveda de secretos: la lista de tus claves (solo el nombre, nunca el valor), dónde la usa cada una y las referencias `secret:x` que apuntan a una que no existe; ahí agregas una (el valor se escribe oculto y va directo al llavero), reemplazas su valor, la borras o copias su referencia `secret:nombre`, y eso se aplica al momento. **Horario** fija el modo despierto (apagado, siempre o auto, y si también la pantalla) y tu jornada, muestra los activadores con su próxima ejecución y abre la vista Horario completa. «Guardar» escribe solo lo que cambió en `config.toml`, sin borrar tus comentarios; Esc deja todo como estaba.
+
+**Plugins** lista los instalados y los que vienen con la app (Playwright, Archify) con su estado, y los instala, aprueba (viendo qué van a poder hacer), activa, desactiva o quita al momento, con sus acciones a un clic.
 
 ![Panel de ajustes con la galería de diseños](docs/img/settings.png)
 

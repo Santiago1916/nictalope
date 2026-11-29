@@ -35,6 +35,7 @@ mod pane;
 mod pasted_images;
 mod pet;
 mod platform;
+mod plugin_files;
 mod plugins;
 mod profiles;
 mod project;

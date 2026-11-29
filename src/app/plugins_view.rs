@@ -22,7 +22,7 @@ impl App {
                 items.push(Item {
                     choice: Choice::Plugin(Pick::Action(p.id.clone(), i)),
                     title: a.title.clone(),
-                    detail: format!("{} · {}", p.id, a.command),
+                    detail: format!("{} · {}", p.id, if a.is_prompt() { &a.prompt } else { &a.command }),
                     cat: "cat.plugin",
                 });
             }
@@ -53,10 +53,16 @@ impl App {
     pub(super) fn plugin_pick(&mut self, pick: Pick) {
         match pick {
             Pick::Action(id, i) => {
-                let confirm = self.plugins.get(&id).and_then(|p| p.active()).and_then(|m| m.actions.get(i)).map(|a| a.confirm);
-                match confirm {
-                    Some(true) => self.plugins.confirm = Some((id, i)),
-                    Some(false) => self.run_plugin_action(&id, i),
+                let a = self.plugins.get(&id).and_then(|p| p.active()).and_then(|m| m.actions.get(i));
+                // Un pedido al agente sin agente en el panel: se avisa antes de preguntar nada.
+                if a.is_some_and(|a| a.is_prompt()) && !self.focused_has_agent() {
+                    return self.toast(t("plugin.no_agent"));
+                }
+                match a.map(|a| (a.confirm, !a.ask.trim().is_empty())) {
+                    // Primero la pregunta; lo escrito ya es la confirmación.
+                    Some((_, true)) => self.plugins.ask = Some((id, i, String::new())),
+                    Some((true, false)) => self.plugins.confirm = Some((id, i)),
+                    Some((false, false)) => self.run_plugin_action(&id, i, None),
                     None => {}
                 }
             }
@@ -69,11 +75,18 @@ impl App {
         }
     }
 
-    /// Abre el comando de la acción en una pestaña nueva o un split, en la carpeta del panel enfocado.
-    fn run_plugin_action(&mut self, id: &str, i: usize) {
+    /// Abre el comando de la acción en una pestaña nueva o un split, en la carpeta del panel enfocado
+    /// (o, si es un `prompt`, se lo manda al agente del panel: plugin_agent_view.rs).
+    pub(super) fn run_plugin_action(&mut self, id: &str, i: usize, input: Option<String>) {
         let Some(p) = self.plugins.get(id) else { return };
         let Some(a) = p.active().and_then(|m| m.actions.get(i)) else { return };
-        let (command, open) = (p.expand(&a.command), a.open);
+        if a.is_prompt() {
+            return self.send_plugin_prompt(id, i, input);
+        }
+        let vars = self.plugin_vars(input.as_deref());
+        let Some(p) = self.plugins.get(id) else { return };
+        let Some(a) = p.active().and_then(|m| m.actions.get(i)) else { return };
+        let (command, open) = (p.expand(&crate::plugins::expand_vars(&a.command, &vars, true)), a.open);
         let cwd = self.focused_cwd();
         let target = self.focused_id();
         let dir = match (open, target) {
@@ -122,6 +135,7 @@ impl App {
         self.plugin_demo();
         self.plugin_review_modal(ui);
         self.plugin_confirm_modal(ui);
+        self.plugin_agent_frame(ui);
     }
 
     /// NICTALOPE_DEMO_PLUGIN="review:nombre" abre el diálogo de un plugin, "approve:nombre" lo aprueba
@@ -149,7 +163,7 @@ impl App {
         }
     }
 
-    fn approve_plugin(&mut self, id: &str) {
+    pub(super) fn approve_plugin(&mut self, id: &str) {
         let Some(p) = self.plugins.get(id).filter(|p| p.manifest.is_ok()) else { return };
         crate::plugins::approve(&p.id, &p.hash);
         let id = id.to_string();
@@ -161,9 +175,34 @@ impl App {
     fn plugin_kind(kind: CommandKind, title: &str) -> String {
         match kind {
             CommandKind::Action => format!("{} «{title}»", t("plugin.kind_action")),
+            CommandKind::Prompt => tf("plugin.kind_prompt", &[("title", title)]),
             CommandKind::Mcp => format!("MCP «{title}»"),
             CommandKind::Event(on) => tf("plugin.kind_event", &[("on", crate::plugins::on_name(on))]),
             CommandKind::Status => tf("plugin.kind_status", &[("s", title)]),
+            CommandKind::Env => t("plugin.kind_env").into(),
+            CommandKind::Output => t("plugin.kind_output").into(),
+        }
+    }
+
+    /// Lo que un plugin va a poder hacer (comandos, pedidos al agente, entorno, archivos que ofrece
+    /// abrir): lo muestran el diálogo de ⌘P y la pestaña Plugins de Ajustes antes de aprobarlo.
+    pub(super) fn plugin_commands_ui(&self, ui: &mut egui::Ui, p: &crate::plugins::Plugin, m: &crate::plugins::Manifest) {
+        ui.label(ui_kit::bold(t("plugin.commands"), 11.0).color(self.ui.text));
+        let cmds = crate::plugins::commands(m);
+        if cmds.is_empty() {
+            ui.label(RichText::new(t("plugin.no_commands")).size(11.0).color(self.ui.muted));
+        }
+        for (kind, title, cmd) in &cmds {
+            ui.label(RichText::new(Self::plugin_kind(*kind, title)).size(11.0).color(self.ui.muted));
+            let line = match kind {
+                CommandKind::Prompt => format!("  › {cmd}"),
+                CommandKind::Output => format!("  ⌕ {cmd}"),
+                _ => format!("  $ {cmd}"),
+            };
+            ui.add(egui::Label::new(RichText::new(line).size(11.5).monospace().color(self.ui.text)).wrap());
+        }
+        if p.dir.join(m.prompts.as_deref().unwrap_or("prompts")).is_dir() {
+            ui.label(RichText::new(t("plugin.prompts")).size(11.0).color(self.ui.muted));
         }
     }
 
@@ -198,20 +237,7 @@ impl App {
                     };
                     ui.label(RichText::new(warn).size(11.0).color(color));
                     ui.add_space(8.0);
-                    ui.label(ui_kit::bold(t("plugin.commands"), 11.0).color(self.ui.text));
-                    let cmds = crate::plugins::commands(m);
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        if cmds.is_empty() {
-                            ui.label(RichText::new(t("plugin.no_commands")).size(11.0).color(self.ui.muted));
-                        }
-                        for (kind, title, cmd) in &cmds {
-                            ui.label(RichText::new(Self::plugin_kind(*kind, title)).size(11.0).color(self.ui.muted));
-                            ui.label(RichText::new(format!("  $ {cmd}")).size(11.5).monospace().color(self.ui.text));
-                        }
-                        if p.dir.join(m.prompts.as_deref().unwrap_or("prompts")).is_dir() {
-                            ui.label(RichText::new(t("plugin.prompts")).size(11.0).color(self.ui.muted));
-                        }
-                    });
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| self.plugin_commands_ui(ui, &p, m));
                 }
             }
             ui.add_space(6.0);
@@ -288,7 +314,7 @@ impl App {
         if let Some(run) = choice {
             self.plugins.confirm = None;
             if run {
-                self.run_plugin_action(&id, i);
+                self.run_plugin_action(&id, i, None);
             }
         }
     }

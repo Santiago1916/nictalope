@@ -25,10 +25,11 @@ pub(super) enum Section {
     Privacy,
     Keys,
     Schedule,
+    Plugins,
 }
 
 impl Section {
-    const ALL: [Section; 8] = [
+    const ALL: [Section; 9] = [
         Section::Design,
         Section::Layout,
         Section::Colors,
@@ -37,6 +38,7 @@ impl Section {
         Section::Privacy,
         Section::Keys,
         Section::Schedule,
+        Section::Plugins,
     ];
 
     fn key(self) -> &'static str {
@@ -49,6 +51,7 @@ impl Section {
             Section::Privacy => "settings.privacy",
             Section::Keys => "settings.keys",
             Section::Schedule => "settings.schedule",
+            Section::Plugins => "settings.plugins",
         }
     }
 }
@@ -315,6 +318,7 @@ impl App {
                             Section::Privacy => self.settings_privacy(ui, &mut s),
                             Section::Keys => key_do = self.settings_keys(ui, &mut s.keys),
                             Section::Schedule => open_schedule = self.settings_schedule(ui, &mut s.sched),
+                            Section::Plugins => self.settings_plugins(ui),
                         },
                     );
                     ui.add_space(6.0);
@@ -677,11 +681,16 @@ impl App {
                 Some("privacy") => Section::Privacy,
                 Some("keys") => Section::Keys,
                 Some("schedule") => Section::Schedule,
+                Some("plugins") => Section::Plugins,
                 _ => Section::Design,
             };
             self.open_settings(section);
             let mut open_schedule = false;
             for p in parts {
+                if section == Section::Plugins {
+                    self.settings_plugins_demo(p);
+                    continue;
+                }
                 let Some(s) = self.settings.as_mut() else { break };
                 let design = |id: &str| DESIGNS.iter().find(|d| d.id == id).map(Design::look);
                 if section == Section::Layout {
