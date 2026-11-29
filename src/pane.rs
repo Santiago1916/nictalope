@@ -66,6 +66,8 @@ pub struct HookState {
     pub files: Vec<String>,
     /// Repo y commit al arrancar la sesión: la base de la revisión de cambios.
     pub base: Option<(std::path::PathBuf, String)>,
+    /// Transcript de la conversación (para el lector en markdown).
+    pub transcript: Option<std::path::PathBuf>,
     pub last_message: Option<String>,
     pub compacting: bool,
     pub quota: Quota,

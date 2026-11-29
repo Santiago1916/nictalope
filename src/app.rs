@@ -31,6 +31,7 @@ use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
 mod composer_view;
+mod reader_view;
 mod review_view;
 
 pub struct Tab {
@@ -138,6 +139,8 @@ pub struct App {
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
     composer: Option<crate::composer::Composer>,
+    /// Lector en markdown de las respuestas del agente.
+    reader: Option<crate::reader::Reader>,
     drafts: HashMap<PaneId, String>,
     prompt_history: crate::composer::History,
     search_pane: Option<PaneId>,
@@ -287,6 +290,7 @@ impl App {
             pending_enter: None,
             review_kept: None,
             composer: None,
+            reader: None,
             drafts: HashMap::new(),
             prompt_history: crate::composer::History::load(),
             search_pane: None,
@@ -548,6 +552,7 @@ impl App {
             TipAction::QuickSelect => self.run_action(Action::QuickSelect),
             TipAction::Review => self.run_action(Action::Review),
             TipAction::Compose => self.run_action(Action::Compose),
+            TipAction::Reader => self.run_action(Action::Reader),
             TipAction::None => {}
         }
     }
@@ -741,11 +746,12 @@ impl App {
             return;
         }
         let mut items = Vec::new();
-        let actions: [(Action, &'static str); 16] = [
+        let actions: [(Action, &'static str); 17] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
             (Action::Compose, "act.compose"),
+            (Action::Reader, "act.reader"),
             (Action::NewTab, "act.new_tab"),
             (Action::NewClaude, "act.new_claude"),
             (Action::SplitRight, "act.split_right"),
@@ -1530,6 +1536,9 @@ impl App {
             return;
         };
         let h = p.hook.get_or_insert_with(Default::default);
+        if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
+            h.transcript = Some(PathBuf::from(tp));
+        }
         match ev.event.as_str() {
             "SessionStart" => {
                 if let Some(sid) = pay["session_id"].as_str() {
@@ -1967,6 +1976,13 @@ impl App {
                 }
             }
             Action::Compose => self.toggle_composer(),
+            Action::Reader => {
+                if self.reader.is_some() {
+                    self.reader = None;
+                } else if let Some(id) = self.focused_id() {
+                    self.open_reader(id);
+                }
+            }
             Action::Review => {
                 if self.review.is_some() {
                     self.review = None;
@@ -2214,6 +2230,7 @@ impl App {
         let mut clicked = None;
         let mut side_action: Option<Arrange> = None;
         let mut review_pane = None;
+        let mut reader_pane = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
@@ -2273,6 +2290,10 @@ impl App {
                             }
                             if ui.button(t("menu.review")).clicked() {
                                 review_pane = Some(eid);
+                                ui.close();
+                            }
+                            if ui.button(t("menu.reader")).clicked() {
+                                reader_pane = Some(eid);
                                 ui.close();
                             }
                         });
@@ -2358,6 +2379,9 @@ impl App {
         }
         if let Some(id) = review_pane {
             self.open_review(id);
+        }
+        if let Some(id) = reader_pane {
+            self.open_reader(id);
         }
 
         let mut pick = None;
@@ -3136,6 +3160,7 @@ impl App {
                         c.set_cursor = Some(c.text.chars().count());
                     }
                 }
+                Some("reader") => self.run_action(Action::Reader),
                 Some(a) if a.starts_with("search:") => {
                     self.term_search.query = a["search:".len()..].to_string();
                     self.run_action(Action::Search);
@@ -3374,6 +3399,20 @@ impl App {
             return;
         }
 
+        // En el lector, Esc lo cierra (← y → los maneja la vista).
+        if self.reader.is_some() && self.review.is_none() {
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc && !self.palette.open {
+                self.reader = None;
+                if let Some(id) = self.focused_id() {
+                    self.focus_pane(id);
+                }
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // En modo revisión el teclado es de la revisión (Esc la cierra si no hay un comentario abierto).
         if let Some(r) = &mut self.review {
             let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
@@ -3543,9 +3582,15 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 2)))
             .show(ui, |ui| self.status_bar(ui));
         let term_bg = self.theme.bg;
-        egui::CentralPanel::no_frame()
-            .frame(egui::Frame::new().fill(term_bg))
-            .show(ui, |ui| if self.review.is_some() { self.review_ui(ui) } else { self.terminals(ui) });
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| {
+            if self.review.is_some() {
+                self.review_ui(ui)
+            } else if self.reader.is_some() {
+                self.reader_ui(ui)
+            } else {
+                self.terminals(ui)
+            }
+        });
 
         self.first_frame();
         self.show_palette(ui);

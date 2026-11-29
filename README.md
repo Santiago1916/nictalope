@@ -62,6 +62,15 @@ En Linux y Windows es Ctrl+Shift+R. Con otros agentes, o en una terminal normal,
 
 ![Compositor de prompts con @archivo](docs/img/compose.png)
 
+### Lee las respuestas en markdown
+La TUI corta los bloques de código y no deja copiarlos enteros. **⌘⇧M** (o clic derecho sobre la sesión › *Leer respuestas*) muestra las respuestas de Claude con formato: títulos, listas, tablas y código con colores, con un botón para **copiar cada bloque completo**.
+
+- **← y →** pasan de una respuesta a otra; arriba de cada una ves el prompt que la pidió.
+- Se actualiza solo cuando Claude termina una respuesta nueva.
+- **Copiar todo** copia la respuesta en markdown.
+
+![Lector en markdown con tabla y bloque de código](docs/img/reader.png)
+
 ### Temas con vista previa en vivo
 Ocho temas incluidos, con el negro minimalista por defecto. Pasas el mouse por uno y lo ves al instante. Aquí, tokyo-night, catppuccin-mocha, dracula y github-light:
 
@@ -99,6 +108,7 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Teclado y ratón modernos para las TUIs:** protocolo de teclado kitty (⇧⏎ hace salto de línea en Claude Code; Esc, Tab y Ctrl+letra sin ambigüedad) y ratón SGR con clics, arrastre y rueda para los programas que lo piden. Con ⇧ + arrastrar seleccionas texto igual.
 - **Revisión de cambios** (⌘⇧R): el diff de la sesión del agente, con comentarios por línea que vuelven a él como un prompt.
 - **Compositor de prompts** (⌘⇧E): varias líneas, `@archivos`, biblioteca de prompts y `/comandos`, e historial.
+- **Lector en markdown** (⌘⇧M): las respuestas de Claude con formato y un botón para copiar cada bloque de código.
 - **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
   - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.
   - Al elegir un archivo con Claude en el panel, inserta `@ruta`; en un shell pega la ruta.

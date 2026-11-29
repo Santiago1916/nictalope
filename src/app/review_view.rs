@@ -28,6 +28,7 @@ impl App {
         match Review::open(id, root, base, agent_files) {
             Ok(r) if r.files.is_empty() => self.toast(t("review.empty")),
             Ok(mut r) => {
+                self.reader = None;
                 if let Some((pane, comments)) = self.review_kept.take() {
                     if pane == id {
                         r.comments = comments;

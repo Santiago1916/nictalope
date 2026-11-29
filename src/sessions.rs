@@ -246,6 +246,19 @@ impl UsageCache {
     }
 }
 
+/// El transcript de una conversación de Claude (para el lector).
+pub fn transcript_path(claude_dir: Option<&Path>, cwd: Option<&Path>, session_id: &str) -> Option<PathBuf> {
+    let root = claude_dir.map(Path::to_path_buf).or_else(|| dirs::home_dir().map(|h| h.join(".claude")))?;
+    let projects = root.join("projects");
+    if let Some(cwd) = cwd {
+        let f = projects.join(slug(cwd)).join(format!("{session_id}.jsonl"));
+        if f.exists() {
+            return Some(f);
+        }
+    }
+    find_session(&projects, session_id)
+}
+
 pub fn slug(cwd: &Path) -> String {
     cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }

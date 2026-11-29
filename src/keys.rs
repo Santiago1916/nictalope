@@ -27,6 +27,7 @@ pub enum Action {
     QuickSelect,
     Review,
     Compose,
+    Reader,
     GotoTab(usize),
 }
 
@@ -54,6 +55,7 @@ impl Action {
             "quick_select" => Self::QuickSelect,
             "review" => Self::Review,
             "compose" => Self::Compose,
+            "reader" => Self::Reader,
             _ => return None,
         })
     }
