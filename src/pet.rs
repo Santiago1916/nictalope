@@ -625,8 +625,77 @@ pub fn resolve(names: &[String], custom: &[CustomPet]) -> Vec<Species> {
         .collect()
 }
 
-pub fn strip_height(species: &[Species], scale: f32) -> f32 {
-    species.iter().map(|s| s.height() as f32 * scale).fold(0.0, f32::max) + 30.0
+/// La escala más chica a la que se achican las mascotas para entrar (por debajo cuesta verlas).
+pub const MIN_SCALE: f32 = 2.0;
+/// Cuántas filas se arman como mucho cuando no entran en una.
+const MAX_ROWS: usize = 3;
+/// Lugar arriba de la franja para los adornos y el salto.
+const STRIP_TOP: f32 = 30.0;
+/// Separación entre filas (para los adornos de la de abajo).
+const ROW_GAP: f32 = 14.0;
+
+/// Cómo se reparten las mascotas en la franja: cada una tiene su carril del ancho de la fila
+/// dividido por las que van en ella, para no encimarse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StripLayout {
+    /// Puntos por pixel del dibujo.
+    pub scale: f32,
+    pub rows: usize,
+    /// Mascotas en cada fila (la última puede tener menos).
+    pub per_row: usize,
+    count: usize,
+    /// Alto del dibujo en pixeles (el más alto).
+    pet_h: f32,
+}
+
+impl StripLayout {
+    /// Alto de la franja entera.
+    pub fn height(&self) -> f32 {
+        let rows = self.rows.max(1) as f32;
+        STRIP_TOP + rows * self.pet_h * self.scale + (rows - 1.0) * ROW_GAP
+    }
+
+    /// El carril de la mascota `i` dentro de `strip` (pintada abajo del carril, con sus adornos encima).
+    pub fn lane(&self, strip: Rect, i: usize) -> Rect {
+        let per_row = self.per_row.max(1);
+        let (row, col) = (i / per_row, i % per_row);
+        let in_row = self.count.saturating_sub(row * per_row).clamp(1, per_row);
+        let w = strip.width() / in_row as f32;
+        let row_h = self.pet_h * self.scale;
+        let bottom = strip.top() + STRIP_TOP + row as f32 * (row_h + ROW_GAP) + row_h;
+        let top = if row == 0 { strip.top() } else { bottom - row_h - STRIP_TOP };
+        Rect::from_min_max(pos2(strip.left() + w * col as f32, top), pos2(strip.left() + w * (col + 1) as f32, bottom))
+    }
+}
+
+/// El reparto de `species` en una franja de ancho `width` con la escala de la config `scale`.
+pub fn strip_layout(species: &[Species], width: f32, scale: f32) -> StripLayout {
+    let pet_w = species.iter().map(Species::width).max().unwrap_or(1) as f32;
+    let pet_h = species.iter().map(Species::height).max().unwrap_or(0) as f32;
+    layout_for(species.len(), pet_w, pet_h, width, scale)
+}
+
+/// Primero se achican (de a medio punto, hasta [`MIN_SCALE`]) y, si así tampoco entran, se reparten
+/// en más filas. Nunca más grandes que `scale`.
+fn layout_for(count: usize, pet_w: f32, pet_h: f32, width: f32, scale: f32) -> StripLayout {
+    let scale = scale.clamp(1.0, 8.0);
+    let min = MIN_SCALE.min(scale);
+    let n = count.max(1);
+    let fit = |per_row: usize| {
+        let lane = width / per_row as f32;
+        ((lane / pet_w.max(1.0) * 2.0).floor() / 2.0).min(scale)
+    };
+    let mut best = None;
+    for rows in 1..=MAX_ROWS.min(n) {
+        let per_row = n.div_ceil(rows);
+        let s = fit(per_row);
+        best = Some((rows, per_row, s.max(min)));
+        if s >= min {
+            break;
+        }
+    }
+    let (rows, per_row, scale) = best.unwrap_or((1, n, scale));
+    StripLayout { scale, rows, per_row, count, pet_h }
 }
 
 /// Ícono de la app (RGBA, `n`×`n`): el búho con ojos de visión nocturna sobre un cuadrado redondeado.
@@ -731,5 +800,56 @@ mod tests {
             let key = voice_key(name).unwrap_or_else(|| panic!("{name}: sin voz"));
             assert!(crate::i18n::t(key).contains("{s}"), "{name}: la voz no incluye el resumen");
         }
+    }
+
+    /// Ninguna mascota se sale de su carril (así no se enciman) y los carriles no se pisan.
+    fn assert_no_overlap(l: &StripLayout, n: usize, width: f32) {
+        let strip = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, l.height()));
+        let lanes: Vec<Rect> = (0..n).map(|i| l.lane(strip, i)).collect();
+        for (i, a) in lanes.iter().enumerate() {
+            assert!(a.width() + 0.01 >= 12.0 * l.scale, "carril {i} más angosto que la mascota: {l:?}");
+            assert!(strip.expand(0.01).contains_rect(*a), "carril {i} fuera de la franja");
+            for b in &lanes[i + 1..] {
+                assert!(a.intersect(*b).area() < 0.01 || a.bottom() <= b.top() + STRIP_TOP, "carriles encimados: {l:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn many_pets_shrink_then_wrap_in_the_default_sidebar() {
+        // El sidebar de fábrica (250 px) deja unos 234 de ancho para la franja; mascotas de 12 px a escala 3.
+        let w = 234.0;
+        let at = |n| layout_for(n, 12.0, 12.0, w, 3.0);
+        // Hasta 6 entran a escala 3, en una fila.
+        assert_eq!((at(6).scale, at(6).rows), (3.0, 1));
+        // Con más, primero se achican (de a medio punto) sin bajar del mínimo legible.
+        assert_eq!((at(7).scale, at(7).rows), (2.5, 1));
+        assert_eq!((at(9).scale, at(9).rows), (2.0, 1));
+        // Las 13: dos filas (7 y 6) a 2,5 en vez de 13 diminutas encimadas.
+        let all = at(13);
+        assert_eq!((all.rows, all.per_row, all.scale), (2, 7, 2.5));
+        assert!(all.height() > at(6).height());
+        for n in 1..=13 {
+            let l = at(n);
+            assert!(l.scale >= MIN_SCALE && l.scale <= 3.0, "{n}: {l:?}");
+            assert_no_overlap(&l, n, w);
+        }
+        // La última fila reparte su ancho entre las que tiene.
+        let strip = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, all.height()));
+        assert!((all.lane(strip, 12).width() - w / 6.0).abs() < 0.01);
+        assert!(all.lane(strip, 7).top() > all.lane(strip, 0).top());
+    }
+
+    #[test]
+    fn the_layout_never_grows_past_the_config_and_handles_few_pets() {
+        // Con sitio de sobra queda la escala de la config, y una escala chica elegida se respeta.
+        assert_eq!(layout_for(2, 12.0, 12.0, 460.0, 3.0).scale, 3.0);
+        assert_eq!(layout_for(13, 12.0, 12.0, 234.0, 1.5).scale, 1.5);
+        // Sin mascotas no se rompe nada.
+        let none = layout_for(0, 1.0, 0.0, 234.0, 3.0);
+        assert_eq!(none.rows, 1);
+        // Muy angosto: hasta tres filas, sin bajar del mínimo.
+        let narrow = layout_for(13, 12.0, 12.0, 120.0, 3.0);
+        assert_eq!((narrow.rows, narrow.scale), (3, 2.0));
     }
 }
