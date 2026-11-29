@@ -46,6 +46,7 @@ mod review_view;
 mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
+mod stuck_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -224,6 +225,8 @@ pub struct App {
     cauce_done: Option<cauce_view::DoneForm>,
     /// Rama, PR, puertos y costo de la rama de cada panel (hilos de `git_info`).
     git: git_info_view::GitSide,
+    /// Agente atascado: el hilo que lee los transcripts y lo que se detectó por panel.
+    stuck: stuck_view::StuckWatch,
 }
 
 struct Approval {
@@ -384,6 +387,7 @@ impl App {
             share: None,
             cauce_done: None,
             git: Default::default(),
+            stuck: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -2273,6 +2277,8 @@ impl App {
             profile: Option<(String, Color32)>,
             /// Carpeta del grupo (la del repo con cauce), para «Nueva sesión de Claude aquí».
             dir: Option<PathBuf>,
+            /// Agente atascado: (texto corto, detalle).
+            stuck: Option<(String, String)>,
         }
         let mut entries = Vec::new();
         for tab in &self.tabs {
@@ -2342,6 +2348,7 @@ impl App {
                 });
                 entries.push(Entry {
                     dir,
+                    stuck: self.stuck_card(id),
                     profile,
                     id,
                     group,
@@ -2403,6 +2410,7 @@ impl App {
         let mut extra = None;
         let mut compact = None;
         let mut new_here = None;
+        let mut stuck_act = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved())
@@ -2501,13 +2509,17 @@ impl App {
                         let selected = Some(e.id) == focused;
                         let ctx_warn = self.context_warn(e.id);
                         let git = self.git_of(e.id);
+                        // Filas extra de la tarjeta: aviso de atascado, git y contexto.
+                        let stuck_row = if e.stuck.is_some() { 16.0 } else { 0.0 };
                         let h = 38.0
+                            + stuck_row
                             + if git.is_some() { 14.0 } else { 0.0 }
                             + if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
                         resp.dnd_set_drag_payload(DragItem::Pane(e.id));
                         let eid = e.id;
                         resp.context_menu(|ui| {
+                            self.stuck_menu(ui, eid, &mut stuck_act);
                             ui.label(RichText::new(t("menu.split_view")).size(11.0).color(self.ui.muted));
                             for (label, z) in [("a la derecha", Zone::Right), ("abajo", Zone::Bottom)] {
                                 if ui.button(label).clicked() {
@@ -2599,6 +2611,16 @@ impl App {
                             FontId::proportional(10.5),
                             color,
                         );
+                        if let Some((label, _)) = &e.stuck {
+                            let label = truncate(label, ((rect.width() - 40.0) / 5.6).max(8.0) as usize);
+                            painter.text(
+                                rect.left_top() + vec2(24.0, 37.0),
+                                egui::Align2::LEFT_TOP,
+                                label,
+                                FontId::proportional(10.5),
+                                stuck_view::STUCK_AMBER,
+                            );
+                        }
                         painter.text(
                             rect.right_top() + vec2(-8.0, 6.0),
                             egui::Align2::RIGHT_TOP,
@@ -2610,13 +2632,17 @@ impl App {
                             self.paint_picked(painter, rect);
                         }
                         if let Some(g) = &git {
-                            self.git_chips(ui, rect, 36.0, e.id, g);
+                            self.git_chips(ui, rect, 36.0 + stuck_row, e.id, g);
                         }
                         if let Some(pct) = ctx_warn
                             && self.paint_context_row(ui, rect, e.id, pct)
                         {
                             compact = Some(e.id);
                         }
+                        let resp = match &e.stuck {
+                            Some((label, detail)) => resp.on_hover_text(format!("{label}\n{detail}")),
+                            None => resp,
+                        };
                         // ⌘ + clic (Ctrl + clic fuera de macOS) elige el panel para la difusión.
                         if resp.clicked() {
                             if ui.input(|i| i.modifiers.command) {
@@ -2655,6 +2681,9 @@ impl App {
         }
         if let Some(dir) = new_here {
             self.new_claude_here(dir);
+        }
+        if let Some(a) = stuck_act {
+            self.apply_stuck(a);
         }
 
         let mut pick = None;
@@ -3334,6 +3363,7 @@ impl App {
         self.dev_attempts(t);
         self.dev_sidebar(t);
         self.dev_cauce();
+        self.dev_stuck(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
@@ -3947,6 +3977,7 @@ impl eframe::App for App {
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
         self.shell_marks_tick(window_focused);
+        self.stuck_tick(window_focused);
 
         self.measure_cell();
         self.sync_targets();
@@ -4004,6 +4035,7 @@ impl eframe::App for App {
         self.attempts_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
+        self.stuck_ui(ui);
         self.workflow_modals(ui);
         self.cauce_done_ui(ui);
         self.dev_hooks();

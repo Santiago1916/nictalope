@@ -42,6 +42,7 @@ mod share;
 mod shell_integration;
 mod shell_marks;
 mod state;
+mod stuck;
 mod themes;
 mod tips;
 mod underline;

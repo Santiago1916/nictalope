@@ -699,6 +699,21 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("marks.hint", "Sin marcas del shell en este panel", "No shell marks in this pane", "Sem marcas do shell neste painel"),
     ("marks.done_ok", "Terminó {cmd} en {t} (código {code})", "{cmd} finished in {t} (code {code})", "{cmd} terminou em {t} (código {code})"),
     ("marks.done_fail", "Falló {cmd} tras {t} (código {code})", "{cmd} failed after {t} (code {code})", "{cmd} falhou após {t} (código {code})"),
+    ("stuck.repeat", "atascado: {tool} igual {n} veces", "stuck: same {tool} {n} times", "travado: {tool} igual {n} vezes"),
+    ("stuck.error", "atascado: mismo error {n} veces", "stuck: same error {n} times", "travado: mesmo erro {n} vezes"),
+    ("stuck.tokens", "atascado: {tokens} tokens sin editar", "stuck: {tokens} tokens without editing", "travado: {tokens} tokens sem editar"),
+    ("stuck.minutes", "atascado: {min} min sin editar", "stuck: {min} min without editing", "travado: {min} min sem editar"),
+    ("stuck.detail_repeat", "Llamó {n} veces a {tool} con la misma entrada:", "Called {tool} {n} times with the same input:", "Chamou {tool} {n} vezes com a mesma entrada:"),
+    ("stuck.detail_error", "El mismo error salió {n} veces ({tool}):", "The same error came back {n} times ({tool}):", "O mesmo erro voltou {n} vezes ({tool}):"),
+    ("stuck.detail_noedit", "{tokens} tokens de salida y {min} min desde la última edición (o desde el inicio del turno), sin ningún Edit/Write exitoso.", "{tokens} output tokens and {min} min since the last edit (or since the turn started), with no successful Edit/Write.", "{tokens} tokens de saída e {min} min desde a última edição (ou desde o início do turno), sem nenhum Edit/Write bem-sucedido."),
+    ("stuck.title", "{name} parece atascado", "{name} looks stuck", "{name} parece travado"),
+    ("stuck.hint", "El aviso se quita solo cuando el agente cambia de rumbo o empieza un turno nuevo.", "The warning clears by itself when the agent changes course or a new turn starts.", "O aviso some sozinho quando o agente muda de rumo ou começa um turno novo."),
+    ("stuck.suggestion", "Para y dime qué intentaste y qué falló.", "Stop and tell me what you tried and what failed.", "Pare e me diga o que você tentou e o que falhou."),
+    ("stuck.send", "Mandarle: «{text}»", "Send it: «{text}»", "Mandar: «{text}»"),
+    ("stuck.see", "Ver por qué está atascado", "See why it is stuck", "Ver por que está travado"),
+    ("stuck.ignore", "Ignorar este aviso", "Ignore this warning", "Ignorar este aviso"),
+    ("stuck.go", "Ir al panel", "Go to pane", "Ir ao painel"),
+    ("stuck.sent", "Sugerencia enviada a {name}", "Suggestion sent to {name}", "Sugestão enviada para {name}"),
 ];
 
 #[cfg(test)]

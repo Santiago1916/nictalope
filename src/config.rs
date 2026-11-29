@@ -38,6 +38,8 @@ pub struct Config {
     pub metrics: crate::metrics::MetricsConfig,
     /// API para los agentes (`nictalope split|send|read-screen|notify|list`). Ver api.rs.
     pub api: crate::api::ApiConfig,
+    /// Aviso de agente atascado (dando vueltas en el turno). Ver stuck.rs.
+    pub stuck: crate::stuck::StuckConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -315,6 +317,7 @@ impl Default for Config {
             profiles: Vec::new(),
             metrics: crate::metrics::MetricsConfig::default(),
             api: crate::api::ApiConfig::default(),
+            stuck: crate::stuck::StuckConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -672,6 +675,15 @@ send_other_panes = true         # `send --pane ID` a un panel que no es el tuyo
 [shell]
 integration = true              # false = el shell arranca tal cual (sin marcas, salvo las que mande él)
 notify_after_secs = 15          # avisar al terminar un comando que tardó más que esto (0 = nunca)
+
+# Agente atascado: la tarjeta del panel avisa cuando el agente da vueltas en el turno (lee su transcript).
+[stuck]
+enabled = true
+repeats = 4                     # la misma herramienta con la misma entrada N veces (seguidas o casi)
+errors = 4                      # el mismo error en los resultados de herramientas N veces
+tokens = 150000                 # tokens de salida sin ningún Edit/Write exitoso (0 = no mirar)
+minutes = 20                    # minutos trabajando sin editar ningún archivo (0 = no mirar)
+notify = true                   # aviso del sistema si la ventana no tiene el foco
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
