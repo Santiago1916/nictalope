@@ -46,6 +46,8 @@ pub struct Target {
     pub shell_pid: u32,
     pub fg_pgid: Option<u32>,
     pub session_id: Option<String>,
+    /// CLAUDE_CONFIG_DIR del panel (perfiles con otra cuenta de Claude).
+    pub claude_dir: Option<PathBuf>,
 }
 
 pub type Targets = Arc<Mutex<Vec<Target>>>;
@@ -114,7 +116,8 @@ fn scan(targets: &[Target], usage: &mut UsageCache) -> Snapshot {
     let cwds = cwds_of(&cwd_pids);
     for (t, cwd_pid, foreground, agent) in per_pane {
         let cwd = cwds.get(&cwd_pid).cloned();
-        let claude = (agent == Some("claude")).then(|| usage.claude(cwd.as_deref(), t.session_id.as_deref()));
+        let claude =
+            (agent == Some("claude")).then(|| usage.claude(t.claude_dir.as_deref(), cwd.as_deref(), t.session_id.as_deref()));
         snap.panes.insert(t.pane, PaneProc { cwd, foreground, agent, claude });
     }
     snap
@@ -210,8 +213,9 @@ pub struct UsageCache {
 
 impl UsageCache {
     /// Claude Code guarda cada conversación en ~/.claude/projects/<cwd con / y . como ->/<id>.jsonl.
-    fn claude(&mut self, cwd: Option<&Path>, session_id: Option<&str>) -> ClaudeInfo {
-        let Some(projects) = dirs::home_dir().map(|h| h.join(".claude/projects")) else { return ClaudeInfo::default() };
+    fn claude(&mut self, claude_dir: Option<&Path>, cwd: Option<&Path>, session_id: Option<&str>) -> ClaudeInfo {
+        let root = claude_dir.map(Path::to_path_buf).or_else(|| dirs::home_dir().map(|h| h.join(".claude")));
+        let Some(projects) = root.map(|r| r.join("projects")) else { return ClaudeInfo::default() };
         let file = match (session_id, cwd) {
             (Some(id), Some(cwd)) => {
                 let f = projects.join(slug(cwd)).join(format!("{id}.jsonl"));

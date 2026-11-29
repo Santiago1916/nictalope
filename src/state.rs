@@ -28,8 +28,22 @@ pub struct State {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SavedNode {
-    Leaf { cwd: Option<PathBuf>, command: Option<String>, agent: Option<String>, session_id: Option<String>, focused: bool },
-    Split { row: bool, ratio: f32, a: Box<SavedNode>, b: Box<SavedNode> },
+    Leaf {
+        cwd: Option<PathBuf>,
+        command: Option<String>,
+        agent: Option<String>,
+        session_id: Option<String>,
+        focused: bool,
+        /// Perfil de cuenta del panel (para retomar la conversación con la misma cuenta).
+        #[serde(default)]
+        profile: Option<String>,
+    },
+    Split {
+        row: bool,
+        ratio: f32,
+        a: Box<SavedNode>,
+        b: Box<SavedNode>,
+    },
 }
 
 impl SavedNode {
@@ -51,7 +65,7 @@ pub fn resume_command(agent: Option<&str>, session_id: Option<&str>, command: Op
 }
 
 pub fn path() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("nictalope/state.json")
+    crate::config::data_dir().join("state.json")
 }
 
 pub fn load() -> Option<State> {
@@ -100,13 +114,21 @@ mod tests {
             tabs: vec![SavedNode::Split {
                 row: true,
                 ratio: 0.4,
-                a: Box::new(SavedNode::Leaf { cwd: None, command: None, agent: None, session_id: None, focused: true }),
+                a: Box::new(SavedNode::Leaf {
+                    cwd: None,
+                    command: None,
+                    agent: None,
+                    session_id: None,
+                    focused: true,
+                    profile: None,
+                }),
                 b: Box::new(SavedNode::Leaf {
                     cwd: Some("/tmp".into()),
                     command: Some("claude".into()),
                     agent: Some("claude".into()),
                     session_id: Some("x".into()),
                     focused: false,
+                    profile: Some("Trabajo".into()),
                 }),
             }],
             ..Default::default()

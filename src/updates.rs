@@ -32,7 +32,7 @@ struct Cache {
 }
 
 fn cache_path() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("nictalope/updates.json")
+    crate::config::data_dir().join("updates.json")
 }
 
 fn load_cache() -> Cache {
