@@ -14,7 +14,7 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
   - arrastrar archivos e imágenes;
   - selección rápida;
   - búsqueda en el historial, enlaces clicables y teclado kitty.
-- **v0.3 «Revisar sin salir»** (en curso; ya está la revisión de diffs con comentarios):
+- **v0.3 «Revisar sin salir»** (en curso; ya están la revisión de diffs con comentarios y el compositor de prompts):
   - el mismo puente para Codex, agy y opencode;
   - archivos tocados y choques entre agentes;
   - revisión de diffs con comentarios que vuelven al agente;

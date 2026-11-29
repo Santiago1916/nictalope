@@ -26,6 +26,7 @@ pub enum Action {
     Search,
     QuickSelect,
     Review,
+    Compose,
     GotoTab(usize),
 }
 
@@ -52,6 +53,7 @@ impl Action {
             "search" => Self::Search,
             "quick_select" => Self::QuickSelect,
             "review" => Self::Review,
+            "compose" => Self::Compose,
             _ => return None,
         })
     }

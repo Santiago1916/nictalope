@@ -6,6 +6,7 @@ use eframe::egui;
 mod app;
 mod bridge;
 mod cauce;
+mod composer;
 mod config;
 mod finder;
 mod i18n;

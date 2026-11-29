@@ -30,6 +30,7 @@ use crate::themes;
 use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
+mod composer_view;
 mod review_view;
 
 pub struct Tab {
@@ -135,6 +136,10 @@ pub struct App {
     pending_enter: Option<(PaneId, Instant)>,
     /// Comentarios sin mandar de la última revisión cerrada (vuelven si se reabre el mismo panel).
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
+    /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
+    composer: Option<crate::composer::Composer>,
+    drafts: HashMap<PaneId, String>,
+    prompt_history: crate::composer::History,
     search_pane: Option<PaneId>,
     /// Selección rápida con etiquetas (⌘E).
     hints: Option<(PaneId, Hints)>,
@@ -281,6 +286,9 @@ impl App {
             review: None,
             pending_enter: None,
             review_kept: None,
+            composer: None,
+            drafts: HashMap::new(),
+            prompt_history: crate::composer::History::load(),
             search_pane: None,
             hints: None,
             patterns: Patterns::new(),
@@ -539,6 +547,7 @@ impl App {
             TipAction::Search => self.run_action(Action::Search),
             TipAction::QuickSelect => self.run_action(Action::QuickSelect),
             TipAction::Review => self.run_action(Action::Review),
+            TipAction::Compose => self.run_action(Action::Compose),
             TipAction::None => {}
         }
     }
@@ -732,10 +741,11 @@ impl App {
             return;
         }
         let mut items = Vec::new();
-        let actions: [(Action, &'static str); 15] = [
+        let actions: [(Action, &'static str); 16] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
+            (Action::Compose, "act.compose"),
             (Action::NewTab, "act.new_tab"),
             (Action::NewClaude, "act.new_claude"),
             (Action::SplitRight, "act.split_right"),
@@ -1956,6 +1966,7 @@ impl App {
                     self.toast(t("hints.help"));
                 }
             }
+            Action::Compose => self.toggle_composer(),
             Action::Review => {
                 if self.review.is_some() {
                     self.review = None;
@@ -2963,6 +2974,11 @@ impl App {
                     "shift" => m.shift = true,
                     "ctrl" => m.ctrl = true,
                     "alt" => m.alt = true,
+                    "cmd" => {
+                        m.command = true;
+                        m.mac_cmd = IS_MAC;
+                        m.ctrl |= !IS_MAC;
+                    }
                     k => key = crate::keys::parse_key_name(k),
                 }
             }
@@ -3110,6 +3126,14 @@ impl App {
                         {
                             r.draft = Some((r.selected, i, text.to_string()));
                         }
+                    }
+                }
+                // "compose:texto": abre el compositor con ese texto (\\n = salto de línea).
+                Some(a) if a.starts_with("compose") => {
+                    self.toggle_composer();
+                    if let Some(c) = self.composer.as_mut() {
+                        c.text = a.strip_prefix("compose:").unwrap_or("").replace("\\n", "\n");
+                        c.set_cursor = Some(c.text.chars().count());
                     }
                 }
                 Some(a) if a.starts_with("search:") => {
@@ -3284,6 +3308,22 @@ impl App {
             }
         }
 
+        // Con el compositor abierto, el teclado es suyo (Esc lo cierra y guarda el borrador).
+        if self.composer.is_some() && !self.palette.open {
+            if ui.memory(|m| m.focused().is_none())
+                && let Some(c) = self.composer.as_mut()
+            {
+                c.focus = true;
+            }
+            let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+            if esc {
+                self.close_composer();
+            }
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         let nothing_focused = ui.memory(|m| m.focused().is_none());
         if nothing_focused {
             ui.memory_mut(|m| m.request_focus(term_id));
@@ -3509,6 +3549,8 @@ impl eframe::App for App {
 
         self.first_frame();
         self.show_palette(ui);
+        let ctx = ui.ctx().clone();
+        self.composer_ui(&ctx);
         self.welcome(ui);
         self.paste_confirm(ui);
         self.secret_modal(ui);
