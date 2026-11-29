@@ -16,6 +16,7 @@
 | `src/profiles.rs` | Perfiles de cuenta (Claude + GitHub + git) y el entorno que reciben sus paneles. |
 | `src/pet.rs`, `src/tips.rs` | Mascotas en pixel art, ícono de la app y sugerencias. |
 | `src/updates.rs` | Aviso de versiones nuevas (GitHub Releases). |
+| `src/cauce.rs` | Integración de solo lectura con cauce: detecta la instancia y lee `runners`, `human`, `inbox` y `recurring` (`--json`) en un hilo aparte. |
 | `src/image.rs` | PNG e ICO sin dependencias, para exportar el ícono. |
 | `src/state.rs` | `state.json`: pestañas, carpetas y session id para retomar conversaciones. |
 

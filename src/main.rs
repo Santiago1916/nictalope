@@ -4,6 +4,7 @@
 use eframe::egui;
 
 mod app;
+mod cauce;
 mod config;
 mod image;
 mod keys;

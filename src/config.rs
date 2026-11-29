@@ -19,6 +19,7 @@ pub struct Config {
     pub pet: PetConfig,
     pub updates: UpdatesConfig,
     pub security: SecurityConfig,
+    pub integrations: IntegrationsConfig,
     pub colors: ColorConfig,
     pub window: WindowConfig,
     pub sidebar: SidebarConfig,
@@ -75,6 +76,28 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self { animations: true, animation_time: 0.18, corner_radius: 6, tips: true }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct IntegrationsConfig {
+    pub cauce: CauceConfig,
+}
+
+/// [cauce](https://github.com/ingeniomaps/cauce): planificación verificable para agentes.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct CauceConfig {
+    /// Leer las instancias de cauce de los repos abiertos (solo lectura, necesita Node.js).
+    pub enabled: bool,
+    /// Cada cuántos segundos se refresca.
+    pub interval_secs: u64,
+}
+
+impl Default for CauceConfig {
+    fn default() -> Self {
+        Self { enabled: true, interval_secs: 30 }
     }
 }
 
@@ -212,6 +235,7 @@ impl Default for Config {
             pet: PetConfig::default(),
             updates: UpdatesConfig::default(),
             security: SecurityConfig::default(),
+            integrations: IntegrationsConfig::default(),
             colors: ColorConfig::default(),
             window: WindowConfig::default(),
             sidebar: SidebarConfig::default(),
@@ -462,6 +486,12 @@ check = true                    # avisa si hay versión nueva (GET a la API púb
 [security]
 confirm_multiline_paste = true  # confirma antes de pegar varias líneas en el shell
 allow_clipboard_write = true    # programas pueden copiar al portapapeles (OSC 52); leerlo nunca
+
+# cauce (https://github.com/ingeniomaps/cauce): si un repo tiene una instancia, el sidebar muestra
+# qué tarea tiene cada agente y lo que espera decisión humana. Solo lectura; necesita Node.js.
+[integrations.cauce]
+enabled = true
+interval_secs = 30
 
 [window]
 padding = 8.0
