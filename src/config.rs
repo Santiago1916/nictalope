@@ -420,7 +420,7 @@ pub fn watch(ctx: egui::Context) -> (Option<notify::RecommendedWatcher>, Receive
     let target = path.clone();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res
-            && ev.paths.iter().any(|p| p.file_name() == target.file_name())
+            && ev.paths.iter().any(|p| p.file_name() == target.file_name() || p.file_name().is_some_and(|n| n == "mcp.toml"))
         {
             let _ = tx.send(());
             ctx.request_repaint();

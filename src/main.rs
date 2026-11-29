@@ -10,11 +10,13 @@ mod i18n;
 mod image;
 mod keys;
 mod layout;
+mod mcp;
 mod palette;
 mod pane;
 mod pet;
 mod platform;
 mod profiles;
+mod secrets;
 mod sessions;
 mod state;
 mod themes;
@@ -36,6 +38,10 @@ fn main() -> eframe::Result {
         };
         res.expect("no se pudo escribir el ícono");
         return Ok(());
+    }
+    // `nictalope secret set <nombre>` (lee el valor de la entrada estándar), `secret list`, `secret rm <nombre>`.
+    if args.get(1).map(String::as_str) == Some("secret") {
+        std::process::exit(secret_cli(&args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("--version") {
         println!("nictalope {}", env!("CARGO_PKG_VERSION"));
@@ -79,5 +85,43 @@ fn scrub_host_agent_env() {
     for k in keys {
         // Seguro: corre al inicio de main, antes de crear cualquier hilo.
         unsafe { std::env::remove_var(&k) };
+    }
+}
+
+fn secret_cli(args: &[String]) -> i32 {
+    match (args.first().map(String::as_str), args.get(1)) {
+        (Some("set"), Some(name)) => {
+            let mut value = String::new();
+            if std::io::stdin().read_line(&mut value).is_err() {
+                eprintln!("no se pudo leer el valor");
+                return 1;
+            }
+            let note = args.get(2).cloned().unwrap_or_default();
+            match secrets::save(name, value.trim_end_matches(['\n', '\r']), &note) {
+                Ok(()) => {
+                    println!("✓ guardado en el llavero del sistema; úsalo como secret:{name}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("✗ {e}");
+                    1
+                }
+            }
+        }
+        (Some("list"), _) => {
+            for s in secrets::list() {
+                println!("{}\t{}\t{}", s.name, s.created, s.note);
+            }
+            0
+        }
+        (Some("rm"), Some(name)) => {
+            let _ = secrets::delete(name);
+            println!("✓ borrado: {name}");
+            0
+        }
+        _ => {
+            eprintln!("uso: nictalope secret set <nombre> [nota] < valor | secret list | secret rm <nombre>");
+            2
+        }
     }
 }

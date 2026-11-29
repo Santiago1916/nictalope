@@ -153,6 +153,24 @@ pub struct App {
     palette: Palette,
     /// Idioma elegido en la app (se guarda en state.json).
     lang_override: Option<String>,
+    /// Servidores de mcp.toml.
+    mcp: Vec<crate::mcp::McpServer>,
+    secret_dialog: Option<SecretDialog>,
+    confirm: Option<Confirm>,
+}
+
+#[derive(Default)]
+struct SecretDialog {
+    name: String,
+    value: String,
+    note: String,
+    error: Option<String>,
+}
+
+/// Confirmación de una acción delicada.
+enum Confirm {
+    DeleteSecret(String),
+    AgySync,
 }
 
 #[derive(Default)]
@@ -235,7 +253,11 @@ impl App {
             pending_paste: None,
             palette: Palette::default(),
             lang_override: saved.as_ref().and_then(|s| s.language.clone()),
+            mcp: Vec::new(),
+            secret_dialog: None,
+            confirm: None,
         };
+        app.load_mcp();
         i18n::set(i18n::resolve(app.lang_override.as_deref().unwrap_or(&app.cfg.ui.language)));
         if app.cfg.updates.check && std::env::var_os("NICTALOPE_SCREENSHOT").is_none() {
             app.update_rx = Some(updates::spawn_check(ctx.clone()));
@@ -699,6 +721,27 @@ impl App {
                 items.push(Item { choice: Choice::Cauce(cmd), title: cmd.into(), detail: t(key).into(), cat: "cat.cauce" });
             }
         }
+        // MCP y secretos.
+        items.push(Item { choice: Choice::OpenMcp, title: t("act.open_mcp").into(), detail: String::new(), cat: "cat.action" });
+        items.push(Item { choice: Choice::AgySync, title: t("act.agy_sync").into(), detail: String::new(), cat: "cat.action" });
+        items.push(Item {
+            choice: Choice::NewSecret,
+            title: t("act.new_secret").into(),
+            detail: String::new(),
+            cat: "cat.action",
+        });
+        for s in &self.mcp {
+            let agents = if s.agents.is_empty() { "claude, codex, agy".to_string() } else { s.agents.join(", ") };
+            items.push(Item { choice: Choice::OpenMcp, title: s.name.clone(), detail: agents, cat: "cat.mcp" });
+        }
+        for s in crate::secrets::list() {
+            items.push(Item {
+                choice: Choice::Secret(s.name.clone()),
+                title: s.name.clone(),
+                detail: if s.note.is_empty() { tf("secret.use", &[("name", &s.name)]) } else { s.note.clone() },
+                cat: "cat.secret",
+            });
+        }
         let current_theme = self.theme_override.clone().or_else(|| self.cfg.theme.clone()).unwrap_or_else(|| "nictalope".into());
         for th in themes::PRESETS {
             let detail = if *th == current_theme { "✓".to_string() } else { String::new() };
@@ -746,6 +789,20 @@ impl App {
                 self.save_state(true);
             }
             Choice::Lang(l) => self.set_language(l),
+            Choice::NewSecret => self.secret_dialog = Some(SecretDialog::default()),
+            Choice::Secret(name) => {
+                if alt {
+                    self.confirm = Some(Confirm::DeleteSecret(name));
+                } else {
+                    self.ctx.copy_text(format!("secret:{name}"));
+                    self.toast(tf("secret.copied", &[("name", &name)]));
+                }
+            }
+            Choice::OpenMcp => {
+                let _ = crate::mcp::load();
+                platform::open_text(&crate::mcp::path());
+            }
+            Choice::AgySync => self.confirm = Some(Confirm::AgySync),
             Choice::Cauce(cmd) => {
                 let repo =
                     self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).map(|c| c.repo.clone());
@@ -771,6 +828,137 @@ impl App {
                     self.ctx.memory_mut(|m| m.request_focus(Id::unique(TERM_ID)));
                 }
             }
+        }
+    }
+
+    fn modal_frame(&self, danger: bool) -> egui::Frame {
+        let stroke = if danger { Color32::from_rgb(255, 110, 110) } else { self.ui.accent.gamma_multiply(0.5) };
+        egui::Frame::new()
+            .fill(self.ui.bg)
+            .stroke(Stroke::new(1.0, stroke))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(18))
+    }
+
+    /// Diálogo para guardar un secreto en el llavero del sistema. El valor nunca se muestra.
+    fn secret_modal(&mut self, ui: &mut egui::Ui) {
+        let Some(mut d) = self.secret_dialog.take() else { return };
+        let mut done = None;
+        let frame = self.modal_frame(false);
+        let resp = egui::Modal::new(Id::unique("secret-dialog")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new(format!("🔒 {}", t("secret.title"))).size(15.0).strong().color(self.ui.text));
+            ui.label(RichText::new(t("secret.body")).size(11.5).color(self.ui.muted));
+            ui.add_space(8.0);
+            ui.label(RichText::new(t("secret.name")).size(11.0).color(self.ui.muted));
+            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("bitbucket").desired_width(f32::INFINITY));
+            ui.label(RichText::new(t("secret.value")).size(11.0).color(self.ui.muted));
+            let v = ui.add(egui::TextEdit::singleline(&mut d.value).password(true).desired_width(f32::INFINITY));
+            ui.label(RichText::new(t("secret.note")).size(11.0).color(self.ui.muted));
+            ui.add(egui::TextEdit::singleline(&mut d.note).desired_width(f32::INFINITY));
+            ui.add_space(6.0);
+            ui.label(RichText::new(t("secret.warn")).size(10.5).color(self.ui.working));
+            if let Some(e) = &d.error {
+                ui.label(RichText::new(e).size(11.0).color(Color32::from_rgb(255, 120, 120)));
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let enter = v.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if enter
+                    || ui
+                        .add(egui::Button::new(RichText::new(t("secret.save")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
+                        .clicked()
+                {
+                    done = Some(true);
+                }
+                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+        if resp.should_close() && done.is_none() {
+            done = Some(false);
+        }
+        match done {
+            Some(true) => {
+                let name = d.name.trim().to_lowercase();
+                match crate::secrets::save(&name, &d.value, d.note.trim()) {
+                    Ok(()) => {
+                        // El valor se limpia de la memoria de la UI apenas se guarda.
+                        d.value.clear();
+                        self.toast(tf("secret.saved", &[("name", &name)]));
+                    }
+                    Err(e) => {
+                        d.error = Some(tf("secret.error", &[("e", &e)]));
+                        self.secret_dialog = Some(d);
+                    }
+                }
+            }
+            Some(false) => {}
+            None => self.secret_dialog = Some(d),
+        }
+    }
+
+    /// Confirmaciones: borrar un secreto o escribir en la config global de agy.
+    fn confirm_modal(&mut self, ui: &mut egui::Ui) {
+        let Some(c) = self.confirm.take() else { return };
+        let agy_cmds = matches!(c, Confirm::AgySync).then(|| crate::mcp::agy_sync_commands(&self.mcp, None));
+        let (title, body, ok, danger) = match &c {
+            Confirm::DeleteSecret(name) => {
+                (tf("secret.delete_title", &[("name", name)]), t("secret.delete_body").to_string(), t("common.delete"), true)
+            }
+            Confirm::AgySync => {
+                let cmds = agy_cmds.as_deref().unwrap_or_default();
+                if cmds.is_empty() {
+                    self.toast(t("agy.none"));
+                    return;
+                }
+                let names = cmds.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+                (tf("agy.title", &[("n", &cmds.len().to_string())]), tf("agy.body", &[("names", &names)]), t("agy.ok"), false)
+            }
+        };
+        let mut choice = None;
+        let frame = self.modal_frame(danger);
+        let resp = egui::Modal::new(Id::unique("confirm-dialog")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new(&title).size(15.0).strong().color(self.ui.text));
+            ui.label(RichText::new(&body).size(11.5).color(self.ui.muted));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(ok).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked() {
+                    choice = Some(true);
+                }
+                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if resp.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        match choice {
+            Some(true) => match c {
+                Confirm::DeleteSecret(name) => {
+                    let _ = crate::secrets::delete(&name);
+                }
+                Confirm::AgySync => {
+                    let cmds = agy_cmds.unwrap_or_default();
+                    let mut failed = Vec::new();
+                    for (name, args) in &cmds {
+                        let ok = std::process::Command::new("agy").args(args).status().map(|s| s.success()).unwrap_or(false);
+                        if !ok {
+                            failed.push(name.clone());
+                        }
+                    }
+                    if failed.is_empty() {
+                        self.toast(tf("agy.done", &[("n", &cmds.len().to_string())]));
+                    } else {
+                        self.toast(tf("agy.failed", &[("names", &failed.join(", "))]));
+                    }
+                }
+            },
+            Some(false) => {}
+            None => self.confirm = Some(c),
         }
     }
 
@@ -933,8 +1121,17 @@ impl App {
         };
         let id = self.next_id;
         self.next_id += 1;
-        match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), self.tx.clone(), self.ctx.clone()) {
-            Ok(p) => {
+        // Servidores MCP compartidos: se agregan al comando del agente, y sus secretos van al entorno del panel.
+        let inj = command.map(|c| crate::mcp::inject(c, &self.mcp, prof.as_ref().map(|p| p.name.as_str())));
+        if let Some(i) = inj.as_ref().filter(|i| !i.missing_secrets.is_empty()) {
+            self.toast(tf("secret.missing", &[("names", &i.missing_secrets.join(", "))]));
+        }
+        let command = inj.as_ref().map(|i| i.command.as_str()).or(command);
+        let extra_env = inj.as_ref().map(|i| i.env.clone()).unwrap_or_default();
+        let mcp_servers = inj.as_ref().map(|i| i.servers.clone()).unwrap_or_default();
+        match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), extra_env, self.tx.clone(), self.ctx.clone()) {
+            Ok(mut p) => {
+                p.mcp_servers = mcp_servers;
                 self.panes.insert(id, p);
                 Some(id)
             }
@@ -1141,7 +1338,15 @@ impl App {
         self.save_state(true);
     }
 
+    fn load_mcp(&mut self) {
+        match crate::mcp::load() {
+            Ok(list) => self.mcp = list,
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     fn reload_config(&mut self) {
+        self.load_mcp();
         let cfg = match config::load(self.theme_override.as_deref()) {
             Ok(c) => c,
             Err(e) => {
@@ -1862,6 +2067,12 @@ impl App {
             {
                 ui.label(RichText::new(format!("◆ {task}")).size(11.0).color(self.ui.accent));
             }
+            if !p.mcp_servers.is_empty() {
+                ui.label(
+                    RichText::new(tf("status.mcp", &[("n", &p.mcp_servers.len().to_string())])).size(11.0).color(self.ui.muted),
+                )
+                .on_hover_text(p.mcp_servers.join(", "));
+            }
             if let Some(name) = &p.profile {
                 let prof = profiles::by_name(&self.cfg, name);
                 let color = prof.and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.accent);
@@ -2293,6 +2504,8 @@ impl eframe::App for App {
         self.show_palette(ui);
         self.welcome(ui);
         self.paste_confirm(ui);
+        self.secret_modal(ui);
+        self.confirm_modal(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.paint_toast(ui);
