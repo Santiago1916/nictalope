@@ -1,0 +1,263 @@
+//! Textos de la interfaz en español, inglés y portugués.
+//! `t("clave")` devuelve el texto en el idioma activo y `tf("clave", &[("n", "3")])` reemplaza `{n}`.
+//! Para sumar un idioma: una columna más en `MESSAGES` y una variante en `Lang` (el test exige que no falte ninguno).
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lang {
+    Es,
+    En,
+    Pt,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 3] = [Lang::Es, Lang::En, Lang::Pt];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::Es => "es",
+            Lang::En => "en",
+            Lang::Pt => "pt",
+        }
+    }
+
+    /// Nombre del idioma en su propio idioma (para el selector).
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Lang::Es => "Español",
+            Lang::En => "English",
+            Lang::Pt => "Português",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Lang> {
+        let c = code.trim().to_lowercase();
+        let c = c.split(['-', '_', '.']).next().unwrap_or("");
+        match c {
+            "es" => Some(Lang::Es),
+            "en" => Some(Lang::En),
+            "pt" => Some(Lang::Pt),
+            _ => None,
+        }
+    }
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+pub fn set(lang: Lang) {
+    CURRENT.store(lang as u8, Ordering::Relaxed);
+}
+
+pub fn current() -> Lang {
+    match CURRENT.load(Ordering::Relaxed) {
+        1 => Lang::En,
+        2 => Lang::Pt,
+        _ => Lang::Es,
+    }
+}
+
+/// `"auto"` usa el idioma del sistema; si no es uno de los soportados, inglés.
+pub fn resolve(setting: &str) -> Lang {
+    if setting != "auto"
+        && !setting.is_empty()
+        && let Some(l) = Lang::from_code(setting)
+    {
+        return l;
+    }
+    sys_locale::get_locale().as_deref().and_then(Lang::from_code).unwrap_or(Lang::En)
+}
+
+fn table() -> &'static HashMap<&'static str, [&'static str; 3]> {
+    static T: OnceLock<HashMap<&'static str, [&'static str; 3]>> = OnceLock::new();
+    T.get_or_init(|| MESSAGES.iter().map(|(k, es, en, pt)| (*k, [*es, *en, *pt])).collect())
+}
+
+/// Texto en el idioma activo. Una clave desconocida se devuelve tal cual (se nota enseguida).
+pub fn t(key: &'static str) -> &'static str {
+    table().get(key).map(|v| v[current() as usize]).unwrap_or(key)
+}
+
+/// Como `t`, reemplazando `{nombre}` por cada valor.
+pub fn tf(key: &'static str, args: &[(&str, &str)]) -> String {
+    let mut s = t(key).to_string();
+    for (k, v) in args {
+        s = s.replace(&format!("{{{k}}}"), v);
+    }
+    s
+}
+
+#[rustfmt::skip]
+const MESSAGES: &[(&str, &str, &str, &str)] = &[
+    // clave, español, English, português
+    ("side.new", "＋  Nueva sesión", "＋  New session", "＋  Nova sessão"),
+    ("side.search", "Buscar agentes", "Search agents", "Buscar agentes"),
+    ("filter.all", "Todos {n}", "All {n}", "Todos {n}"),
+    ("filter.waiting", "Esperando {n}", "Waiting {n}", "Aguardando {n}"),
+    ("filter.working", "Trabajando {n}", "Working {n}", "Trabalhando {n}"),
+    ("status.working", "Trabajando", "Working", "Trabalhando"),
+    ("status.done", "Listo", "Done", "Pronto"),
+    ("status.waiting", "Esperando", "Waiting", "Aguardando"),
+    ("status.idle", "inactivo", "idle", "ocioso"),
+    ("status.context", "contexto {n} ·", "context {n} ·", "contexto {n} ·"),
+    ("footer.pet", "mascota", "pet", "mascote"),
+    ("cauce.decide", "por decidir {n}", "to decide {n}", "para decidir {n}"),
+    ("cauce.inbox", "inbox {n}", "inbox {n}", "inbox {n}"),
+    ("cauce.due", "vencidas {n}", "overdue {n}", "vencidas {n}"),
+    ("cauce.at", "cauce en {p}", "cauce at {p}", "cauce em {p}"),
+    ("cauce.none", "Ningún agente tiene una tarea tomada.", "No agent has claimed a task.", "Nenhum agente pegou uma tarefa."),
+    ("cauce.claims", "Tareas tomadas:", "Claimed tasks:", "Tarefas em andamento:"),
+    ("cauce.onboard", "Conocer el proyecto y escribir la primera épica", "Learn the project and write the first epic", "Conhecer o projeto e escrever o primeiro épico"),
+    ("cauce.flow", "Evaluar una intención y proponer su épica", "Assess an intent and propose its epic", "Avaliar uma intenção e propor seu épico"),
+    ("cauce.autobuild", "Ejecutar una tarea ya promovida", "Run a promoted task", "Executar uma tarefa já promovida"),
+    ("menu.split_view", "Ver en vista dividida", "View side by side", "Ver lado a lado"),
+    ("menu.beside", "Ver junto a la pestaña actual", "View next to the current tab", "Ver junto à aba atual"),
+    ("menu.right", "a la derecha", "to the right", "à direita"),
+    ("menu.left", "a la izquierda", "to the left", "à esquerda"),
+    ("menu.down", "abajo", "below", "abaixo"),
+    ("menu.up", "arriba", "above", "acima"),
+    ("menu.to_new_tab", "Mover a pestaña nueva", "Move to a new tab", "Mover para nova aba"),
+    ("menu.pane_to_tab", "Mover panel enfocado a pestaña nueva", "Move focused pane to a new tab", "Mover painel focado para nova aba"),
+    ("menu.close_tab", "Cerrar pestaña", "Close tab", "Fechar aba"),
+    ("drop.hint", "Soltar para ver en vista dividida", "Drop to view side by side", "Solte para ver lado a lado"),
+    ("toast.restored", "Retomadas {n} conversaciones", "Resumed {n} conversations", "{n} conversas retomadas"),
+    ("toast.theme", "Tema: {name}", "Theme: {name}", "Tema: {name}"),
+    ("toast.lang", "Idioma: {name}", "Language: {name}", "Idioma: {name}"),
+    ("toast.split_tabs", "Pestañas en vista dividida", "Tabs side by side", "Abas lado a lado"),
+    ("toast.split_session", "Sesión en vista dividida", "Session side by side", "Sessão lado a lado"),
+    ("toast.clip_wrote", "Un programa copió texto a tu portapapeles", "A program copied text to your clipboard", "Um programa copiou texto para sua área de transferência"),
+    ("toast.clip_blocked", "Bloqueado: un programa intentó escribir en tu portapapeles", "Blocked: a program tried to write to your clipboard", "Bloqueado: um programa tentou escrever na sua área de transferência"),
+    ("toast.update", "Nueva versión de nictalope: {v}", "New nictalope version: {v}", "Nova versão do nictalope: {v}"),
+    ("toast.pet_arrived", "Llegó {p}", "{p} is here", "{p} chegou"),
+    ("toast.copied_path", "Ruta copiada", "Path copied", "Caminho copiado"),
+    ("error.shell", "no se pudo abrir el shell: {e}", "could not start the shell: {e}", "não foi possível abrir o shell: {e}"),
+    ("pet.calm", "Todo tranquilo por aquí", "All quiet here", "Tudo tranquilo por aqui"),
+    ("pet.working", "{n} trabajando", "{n} working", "{n} trabalhando"),
+    ("pet.done", "{n} listas", "{n} done", "{n} prontas"),
+    ("pet.waiting", "{n} esperándote", "{n} waiting for you", "{n} esperando você"),
+    ("pet.tokens", "{n} tokens", "{n} tokens", "{n} tokens"),
+    ("notify.done", "{agent} terminó", "{agent} finished", "{agent} terminou"),
+    ("tip.next", "Otra ›", "Next ›", "Outra ›"),
+    ("paste.title", "¿Pegar {n} líneas en el shell?", "Paste {n} lines into the shell?", "Colar {n} linhas no shell?"),
+    ("paste.body", "Cada línea se ejecuta apenas se pega.", "Each line runs as soon as it is pasted.", "Cada linha é executada assim que é colada."),
+    ("paste.risky", "Ojo: trae comandos delicados (sudo, rm -rf, curl | sh...). Revísalo antes.", "Careful: it has risky commands (sudo, rm -rf, curl | sh...). Review it first.", "Atenção: há comandos delicados (sudo, rm -rf, curl | sh...). Revise antes."),
+    ("paste.more", "… y {n} más", "… and {n} more", "… e mais {n}"),
+    ("paste.ok", "Pegar", "Paste", "Colar"),
+    ("common.cancel", "Cancelar", "Cancel", "Cancelar"),
+    ("update.available", "⬆ nictalope {v} disponible", "⬆ nictalope {v} available", "⬆ nictalope {v} disponível"),
+    ("update.current", "Tienes la {v}.", "You have {v}.", "Você tem a {v}."),
+    ("update.how", "Cómo actualizar", "How to update", "Como atualizar"),
+    ("update.notes", "Novedades", "What's new", "Novidades"),
+    ("update.skip", "Omitir", "Skip", "Pular"),
+    ("update.copied", "Comando copiado: pégalo en una pestaña para actualizar", "Command copied: paste it in a tab to update", "Comando copiado: cole em uma aba para atualizar"),
+    ("welcome.title", "Bienvenido a nictalope", "Welcome to nictalope", "Bem-vindo ao nictalope"),
+    ("welcome.subtitle", "La terminal que ve en la oscuridad, hecha para trabajar con agentes.", "The terminal that sees in the dark, built for working with agents.", "O terminal que enxerga no escuro, feito para trabalhar com agentes."),
+    ("welcome.f1.title", "Sesiones de agentes", "Agent sessions", "Sessões de agentes"),
+    ("welcome.f1.body", "El sidebar muestra cada agente con su estado: trabajando, esperándote o listo.", "The sidebar shows every agent and its state: working, waiting for you or done.", "A barra lateral mostra cada agente e seu estado: trabalhando, esperando você ou pronto."),
+    ("welcome.f2.title", "Nada se pierde", "Nothing gets lost", "Nada se perde"),
+    ("welcome.f2.body", "Al cerrar, tus conversaciones de Claude se retoman solas al volver.", "When you close it, your Claude conversations resume on their own when you come back.", "Ao fechar, suas conversas do Claude voltam sozinhas quando você reabre."),
+    ("welcome.f3.title", "Busca todo con Ctrl+Espacio", "Find anything with Ctrl+Space", "Encontre tudo com Ctrl+Espaço"),
+    ("welcome.f3.body", "Acciones, sesiones, archivos, temas y mascotas desde una sola barra.", "Actions, sessions, files, themes and pets from a single bar.", "Ações, sessões, arquivos, temas e mascotes em uma só barra."),
+    ("welcome.lang", "Idioma", "Language", "Idioma"),
+    ("welcome.theme", "Elige tu tema (pasa el mouse para verlo)", "Pick your theme (hover to preview)", "Escolha seu tema (passe o mouse para ver)"),
+    ("welcome.pet", "Y tu compañero", "And your companion", "E seu companheiro"),
+    ("welcome.claude", "Abrir Claude Code", "Open Claude Code", "Abrir Claude Code"),
+    ("welcome.start", "Empezar", "Get started", "Começar"),
+    // Barra de búsqueda
+    ("palette.hint", "Buscar acciones, sesiones, archivos, temas…", "Search actions, sessions, files, themes…", "Buscar ações, sessões, arquivos, temas…"),
+    ("palette.keys", "↑↓ elegir · ⏎ abrir · esc cerrar   > acciones   @ sesiones   / archivos   # temas", "↑↓ select · ⏎ open · esc close   > actions   @ sessions   / files   # themes", "↑↓ escolher · ⏎ abrir · esc fechar   > ações   @ sessões   / arquivos   # temas"),
+    ("palette.empty", "Sin resultados", "No results", "Nenhum resultado"),
+    ("palette.file_hint", "⏎ pega la ruta en el terminal · ⌘⏎ abre el archivo", "⏎ pastes the path into the terminal · ⌘⏎ opens the file", "⏎ cola o caminho no terminal · ⌘⏎ abre o arquivo"),
+    ("cat.action", "Acción", "Action", "Ação"),
+    ("cat.session", "Sesión", "Session", "Sessão"),
+    ("cat.file", "Archivo", "File", "Arquivo"),
+    ("cat.theme", "Tema", "Theme", "Tema"),
+    ("cat.pet", "Mascota", "Pet", "Mascote"),
+    ("cat.lang", "Idioma", "Language", "Idioma"),
+    ("cat.launch", "Nueva sesión", "New session", "Nova sessão"),
+    ("cat.cauce", "cauce", "cauce", "cauce"),
+    ("act.new_tab", "Nueva pestaña", "New tab", "Nova aba"),
+    ("act.new_claude", "Nueva pestaña con Claude Code", "New tab with Claude Code", "Nova aba com Claude Code"),
+    ("act.split_right", "Dividir a la derecha", "Split right", "Dividir à direita"),
+    ("act.split_down", "Dividir abajo", "Split down", "Dividir abaixo"),
+    ("act.close_pane", "Cerrar panel", "Close pane", "Fechar painel"),
+    ("act.toggle_sidebar", "Mostrar u ocultar el sidebar", "Show or hide the sidebar", "Mostrar ou ocultar a barra lateral"),
+    ("act.next_theme", "Siguiente tema", "Next theme", "Próximo tema"),
+    ("act.font_bigger", "Letra más grande", "Bigger font", "Fonte maior"),
+    ("act.font_smaller", "Letra más chica", "Smaller font", "Fonte menor"),
+    ("act.font_reset", "Tamaño de letra normal", "Reset font size", "Tamanho de fonte padrão"),
+    ("act.clear", "Limpiar pantalla e historial", "Clear screen and history", "Limpar tela e histórico"),
+    ("act.open_config", "Abrir la configuración", "Open settings", "Abrir configurações"),
+    ("act.show_welcome", "Ver la bienvenida otra vez", "Show the welcome screen again", "Ver a tela de boas-vindas de novo"),
+    ("act.pet_off", "Sin mascota", "No pet", "Sem mascote"),
+    // Sugerencias
+    ("tip.pet.title", "Adopta otra mascota", "Adopt another pet", "Adote outro mascote"),
+    ("tip.pet.body", "El gato también reacciona a tus agentes: camina cuando trabajan y celebra cuando terminan.", "The cat reacts to your agents too: it walks while they work and celebrates when they finish.", "O gato também reage aos seus agentes: anda enquanto trabalham e comemora quando terminam."),
+    ("tip.pet.button", "Traer al gato", "Bring the cat", "Trazer o gato"),
+    ("tip.theme.title", "Temas en vivo", "Live themes", "Temas ao vivo"),
+    ("tip.theme.body", "Pasa el mouse por los temas del selector para verlos antes de elegir. ⌘⌥T salta al siguiente.", "Hover the themes in the picker to preview them. ⌘⌥T jumps to the next one.", "Passe o mouse pelos temas para vê-los antes de escolher. ⌘⌥T vai para o próximo."),
+    ("tip.theme.button", "Probar tokyo-night", "Try tokyo-night", "Testar tokyo-night"),
+    ("tip.claude.title", "Claude en una pestaña", "Claude in a tab", "Claude em uma aba"),
+    ("tip.claude.body", "⌘⇧T abre Claude Code. Si cierras nictalope, la conversación vuelve sola al reabrir.", "⌘⇧T opens Claude Code. If you close nictalope, the conversation comes back when you reopen it.", "⌘⇧T abre o Claude Code. Se você fechar o nictalope, a conversa volta ao reabrir."),
+    ("tip.claude.button", "Abrir Claude", "Open Claude", "Abrir Claude"),
+    ("tip.split.title", "Un agente a cada lado", "One agent on each side", "Um agente de cada lado"),
+    ("tip.split.body", "⌘D divide a la derecha y ⌘⇧D abajo. ⌘⌥← y ⌘⌥→ te mueven entre paneles.", "⌘D splits right and ⌘⇧D down. ⌘⌥← and ⌘⌥→ move between panes.", "⌘D divide à direita e ⌘⇧D abaixo. ⌘⌥← e ⌘⌥→ navegam entre painéis."),
+    ("tip.split.button", "Dividir ahora", "Split now", "Dividir agora"),
+    ("tip.drag.title", "Pestañas lado a lado", "Tabs side by side", "Abas lado a lado"),
+    ("tip.drag.body", "Arrastra una pestaña (o una sesión del sidebar) sobre el terminal y suéltala: queda en vista dividida.", "Drag a tab (or a sidebar session) onto the terminal and drop it: it opens side by side.", "Arraste uma aba (ou uma sessão da barra lateral) sobre o terminal e solte: fica lado a lado."),
+    ("tip.palette.title", "Busca lo que sea", "Find anything", "Encontre qualquer coisa"),
+    ("tip.palette.body", "Ctrl+Espacio (o ⌘P) abre la barra: acciones, sesiones, archivos y temas. Con / buscas archivos.", "Ctrl+Space (or ⌘P) opens the bar: actions, sessions, files and themes. Start with / for files.", "Ctrl+Espaço (ou ⌘P) abre a barra: ações, sessões, arquivos e temas. Comece com / para arquivos."),
+    ("tip.palette.button", "Abrir la barra", "Open the bar", "Abrir a barra"),
+    ("tip.cauce.title", "¿Usas cauce?", "Using cauce?", "Usa o cauce?"),
+    ("tip.cauce.body", "Si un repo tiene una instancia de cauce, el sidebar muestra la tarea de cada agente y lo que espera tu decisión.", "If a repo has a cauce instance, the sidebar shows each agent's task and what needs your decision.", "Se um repo tem uma instância do cauce, a barra lateral mostra a tarefa de cada agente e o que espera sua decisão."),
+    ("tip.custom_pet.title", "Dibuja tu propia mascota", "Draw your own pet", "Desenhe seu próprio mascote"),
+    ("tip.custom_pet.body", "En [[pet.custom]] cada letra es un pixel. Guarda y aparece al instante.", "In [[pet.custom]] each letter is a pixel. Save and it shows up right away.", "Em [[pet.custom]] cada letra é um pixel. Salve e ele aparece na hora."),
+    ("tip.custom_pet.button", "Abrir config", "Open config", "Abrir config"),
+    ("tip.tokens.title", "Tokens a la vista", "Tokens at a glance", "Tokens à vista"),
+    ("tip.tokens.body", "La barra de abajo muestra el contexto y el total de tokens de la sesión de Claude enfocada.", "The bottom bar shows the context and total tokens of the focused Claude session.", "A barra inferior mostra o contexto e o total de tokens da sessão do Claude em foco."),
+    ("tip.agents.title", "Otros agentes", "Other agents", "Outros agentes"),
+    ("tip.agents.body", "Desde «Nueva sesión» lanzas Codex, Antigravity (agy) o Gemini. Agrega los tuyos en [[launchers]].", "Launch Codex, Antigravity (agy) or Gemini from «New session». Add your own in [[launchers]].", "Abra Codex, Antigravity (agy) ou Gemini em «Nova sessão». Adicione os seus em [[launchers]]."),
+    ("tip.agents.button", "Abrir Codex", "Open Codex", "Abrir Codex"),
+    ("tip.edit.title", "Edita como en tu sistema", "Edit like the rest of your system", "Edite como no seu sistema"),
+    ("tip.edit.body", "⌥← y ⌥→ saltan palabras, ⌘← y ⌘→ van al inicio y al final, ⌘⌫ borra la línea.", "⌥← and ⌥→ jump words, ⌘← and ⌘→ go to start and end, ⌘⌫ deletes the line.", "⌥← e ⌥→ pulam palavras, ⌘← e ⌘→ vão ao início e ao fim, ⌘⌫ apaga a linha."),
+    ("tip.ghost.title", "Modo fantasma", "Ghost mode", "Modo fantasma"),
+    ("tip.ghost.body", "Un fantasma que pasea por abajo del terminal: cambia place = \"terminal\" en [pet].", "A ghost that wanders under the terminal: set place = \"terminal\" in [pet].", "Um fantasma passeando embaixo do terminal: mude place = \"terminal\" em [pet]."),
+    ("tip.ghost.button", "Traer al fantasma", "Bring the ghost", "Trazer o fantasma"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_is_translated_once() {
+        let mut seen = std::collections::HashSet::new();
+        for (k, es, en, pt) in MESSAGES {
+            assert!(seen.insert(*k), "clave repetida: {k}");
+            for (lang, s) in [("es", es), ("en", en), ("pt", pt)] {
+                assert!(!s.trim().is_empty(), "{k} sin traducción en {lang}");
+            }
+            // Las variables {x} tienen que ser las mismas en los tres idiomas.
+            let vars = |s: &str| {
+                let mut v: Vec<String> = s.split('{').skip(1).filter_map(|p| p.split('}').next().map(str::to_string)).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(vars(es), vars(en), "{k}: variables distintas en inglés");
+            assert_eq!(vars(es), vars(pt), "{k}: variables distintas en portugués");
+        }
+    }
+
+    #[test]
+    fn switches_language_and_formats() {
+        set(Lang::En);
+        assert_eq!(tf("filter.all", &[("n", "3")]), "All 3");
+        set(Lang::Pt);
+        assert_eq!(t("paste.ok"), "Colar");
+        set(Lang::Es);
+        assert_eq!(Lang::from_code("pt-BR"), Some(Lang::Pt));
+        assert_eq!(Lang::from_code("en_US.UTF-8"), Some(Lang::En));
+    }
+}

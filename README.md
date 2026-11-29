@@ -27,6 +27,10 @@ Terminal para macOS, Linux y Windows hecha en Rust, pensada para trabajar con ag
 - **Amigable desde el primer minuto**: bienvenida para elegir tema y mascota, tarjetas de «prueba esto» con un botón para aplicarlo, y vista previa en vivo de los temas al pasar el mouse.
 - **Aviso de nuevas versiones** con los pasos para actualizar (se apaga con `[updates] check = false`).
 - **Seguridad local**: confirmación al pegar varias líneas, control del portapapeles (OSC 52) y archivos de estado privados. Ver [SECURITY.md](SECURITY.md).
+- **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
+  - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.
+  - Al elegir un archivo con Claude en el panel, inserta `@ruta`; en un shell pega la ruta.
+- **En tu idioma:** español, inglés y portugués. Toma el del sistema o el que elijas en la bienvenida o en la barra.
 - **Config en TOML con recarga en caliente** (`~/.config/nictalope/config.toml`): fuente, colores, atajos, animaciones y lanzadores. Si guardas un error, se queda la config anterior y el error aparece en la barra de estado.
 
 ## Instalar
@@ -128,6 +132,7 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 | Pestaña siguiente / anterior | ⌃Tab / ⌃⇧Tab |
 | Ir a la pestaña 1–9 | ⌘1 … ⌘9 |
 | Mostrar u ocultar sidebar | ⌘B |
+| Barra de búsqueda | Ctrl+Espacio o ⌘P (Ctrl+Shift+P en Linux/Windows) |
 | Siguiente tema | ⌘⌥T |
 | Tamaño de fuente | ⌘= / ⌘- / ⌘0 |
 | Limpiar pantalla e historial | ⌘K |
