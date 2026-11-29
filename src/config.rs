@@ -531,8 +531,8 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// Carga la config. Si no existe, escribe la plantilla comentada.
-/// `theme_override` es el tema elegido en el selector (gana sobre `theme` del archivo).
-pub fn load(theme_override: Option<&str>) -> Result<Config, String> {
+/// `theme_preview` aplica un tema en memoria (vista previa) por encima del `theme` del archivo.
+pub fn load(theme_preview: Option<&str>) -> Result<Config, String> {
     let path = config_path();
     if !path.exists() {
         if let Some(dir) = path.parent() {
@@ -543,7 +543,7 @@ pub fn load(theme_override: Option<&str>) -> Result<Config, String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
     let raw: toml::Table = toml::from_str(&text).map_err(|e| format!("config.toml: {e}"))?;
     let mut cfg: Config = toml::Value::Table(raw.clone()).try_into().map_err(|e| format!("config.toml: {e}"))?;
-    let name = theme_override.map(str::to_string).or_else(|| cfg.theme.clone());
+    let name = theme_preview.map(str::to_string).or_else(|| cfg.theme.clone());
     if let Some(name) = name {
         let base = crate::themes::preset(&name).ok_or_else(|| format!("tema desconocido: {name}"))?;
         // El tema es la base; las claves de [colors] del usuario van encima.

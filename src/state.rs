@@ -1,7 +1,8 @@
-//! Estado entre ejecuciones (~/Library/Application Support/nictalope/state.json):
+//! Estado de la sesión entre ejecuciones (~/Library/Application Support/nictalope/state.json):
 //! pestañas, splits, carpeta de cada panel y la conversación del agente para retomarla.
+//! El tema y las mascotas viven en `config.toml`; si un `state.json` viejo los traía, se migran una vez.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,20 +13,31 @@ pub const VERSION: u32 = 1;
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct State {
     pub version: u32,
-    pub theme: Option<String>,
     pub sidebar_visible: Option<bool>,
     pub font_size: Option<f32>,
     pub active: usize,
     pub tabs: Vec<SavedNode>,
-    /// Mascotas elegidas en el sidebar (gana sobre `[pet] kinds`).
-    #[serde(default)]
-    pub pets: Option<Vec<String>>,
     /// Ya se mostró la bienvenida.
     #[serde(default)]
     pub welcomed: bool,
     /// Idioma elegido en la app (gana sobre `[ui] language`).
     #[serde(default)]
     pub language: Option<String>,
+}
+
+/// Tema y mascotas que versiones anteriores guardaban en `state.json`.
+#[derive(Deserialize, Default, Clone, Debug, PartialEq, Eq)]
+pub struct LegacyLook {
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub pets: Option<Vec<String>>,
+}
+
+impl LegacyLook {
+    pub fn is_empty(&self) -> bool {
+        self.theme.is_none() && self.pets.is_none()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -71,10 +83,31 @@ pub fn path() -> PathBuf {
     crate::config::data_dir().join("state.json")
 }
 
+pub fn parse(text: &str) -> Option<(State, LegacyLook)> {
+    let s: State = serde_json::from_str(text).ok()?;
+    if s.version != VERSION {
+        return None;
+    }
+    let legacy: LegacyLook = serde_json::from_str(text).unwrap_or_default();
+    Some((s, legacy))
+}
+
+/// Carga `state_path` y, si traía `theme` o `pets` de versiones anteriores, los migra una sola vez
+/// a `config_path` (sin pisar lo que ya diga `config.toml`) y reescribe `state_path` sin ellos.
+pub fn load_from(state_path: &Path, config_path: &Path) -> Option<State> {
+    let text = std::fs::read_to_string(state_path).ok()?;
+    let (state, legacy) = parse(&text)?;
+    if !legacy.is_empty()
+        && crate::settings::migrate_file(config_path, legacy.theme.as_deref(), legacy.pets.as_deref()).is_ok()
+        && let Ok(json) = serde_json::to_string_pretty(&state)
+    {
+        write_private(state_path, &json);
+    }
+    Some(state)
+}
+
 pub fn load() -> Option<State> {
-    let text = std::fs::read_to_string(path()).ok()?;
-    let s: State = serde_json::from_str(&text).ok()?;
-    (s.version == VERSION).then_some(s)
+    load_from(&path(), &crate::config::config_path())
 }
 
 pub fn save(state: &State) {
@@ -144,5 +177,83 @@ mod tests {
         };
         let back: State = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert!(back == s);
+    }
+
+    #[test]
+    fn state_never_serializes_theme_or_pets() {
+        let old = r#"{"version":1,"theme":"dracula","pets":["gato","zorro"],"active":0,"tabs":[],"welcomed":true}"#;
+        let (s, legacy) = parse(old).unwrap();
+        assert_eq!(legacy.theme.as_deref(), Some("dracula"));
+        assert_eq!(legacy.pets, Some(vec!["gato".to_string(), "zorro".to_string()]));
+        assert!(s.welcomed);
+        let saved = serde_json::to_string_pretty(&s).unwrap();
+        assert!(!saved.contains("\"theme\""), "{saved}");
+        assert!(!saved.contains("\"pets\""), "{saved}");
+    }
+
+    #[test]
+    fn migrates_legacy_theme_and_pets_when_config_lacks_them() {
+        let dir = std::env::temp_dir().join(format!("nictalope-state-mig-1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+        let st_path = dir.join("state.json");
+        std::fs::write(&cfg_path, "# mi config\n[font]\nsize = 14.0\n").unwrap();
+        std::fs::write(&st_path, r#"{"version":1,"theme":"dracula","pets":["gato"],"active":0,"tabs":[],"welcomed":true}"#)
+            .unwrap();
+
+        let s = load_from(&st_path, &cfg_path).unwrap();
+        assert!(s.welcomed);
+        let cfg_text = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(cfg_text.contains("# mi config"), "{cfg_text}");
+        let cfg: crate::config::Config = toml::from_str(&cfg_text).unwrap();
+        assert_eq!(cfg.theme.as_deref(), Some("dracula"));
+        assert_eq!(cfg.font.size, 14.0);
+        assert!(cfg.pet.enabled);
+        assert_eq!(cfg.pet.kinds, vec!["gato".to_string()]);
+
+        let st_text = std::fs::read_to_string(&st_path).unwrap();
+        assert!(!st_text.contains("\"theme\""), "{st_text}");
+        assert!(!st_text.contains("\"pets\""), "{st_text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_does_not_overwrite_existing_config_theme_or_pets() {
+        let dir = std::env::temp_dir().join(format!("nictalope-state-mig-2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+        let st_path = dir.join("state.json");
+        let initial = "# cabecera\ntheme = \"nord\"\n\n[pet]\nenabled = true\nkinds = [\"zorro\"]\n";
+        std::fs::write(&cfg_path, initial).unwrap();
+        std::fs::write(&st_path, r#"{"version":1,"theme":"dracula","pets":["gato"],"active":0,"tabs":[],"welcomed":true}"#)
+            .unwrap();
+
+        let _ = load_from(&st_path, &cfg_path).unwrap();
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), initial);
+        let st_text = std::fs::read_to_string(&st_path).unwrap();
+        assert!(!st_text.contains("\"theme\"") && !st_text.contains("\"pets\""), "{st_text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_creates_config_from_template_when_missing() {
+        let dir = std::env::temp_dir().join(format!("nictalope-state-mig-3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("sub").join("config.toml");
+        let st_path = dir.join("state.json");
+        std::fs::write(&st_path, r#"{"version":1,"theme":"dracula","pets":[],"active":0,"tabs":[],"welcomed":false}"#).unwrap();
+
+        let _ = load_from(&st_path, &cfg_path).unwrap();
+        let cfg_text = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(cfg_text.starts_with("# nictalope — configuración\n"));
+        let cfg: crate::config::Config = toml::from_str(&cfg_text).unwrap();
+        assert_eq!(cfg.theme.as_deref(), Some("dracula"));
+        assert!(!cfg.pet.enabled);
+        let st_text = std::fs::read_to_string(&st_path).unwrap();
+        assert!(!st_text.contains("\"theme\"") && !st_text.contains("\"pets\""), "{st_text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

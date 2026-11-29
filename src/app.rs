@@ -195,8 +195,6 @@ pub struct App {
     patterns: Patterns,
     /// Foco de la ventana en el cuadro anterior (para avisar a los programas que lo piden).
     window_focus: bool,
-    /// Tema elegido en el selector (se guarda en state.json).
-    theme_override: Option<String>,
     /// Área de terminales del último frame (para abrir paneles con el tamaño correcto).
     last_area: Rect,
     last_saved: Option<State>,
@@ -211,10 +209,8 @@ pub struct App {
     dev: DevHooks,
 
     pets: Vec<Pet>,
-    /// Mascotas elegidas en el sidebar (se guardan en state.json).
-    pet_override: Option<Vec<String>>,
     last_user_input: Instant,
-    /// Tema que se está previsualizando con el mouse.
+    /// Tema que se está previsualizando con el mouse (en memoria; no toca `config.toml`).
     theme_preview: Option<String>,
     tip_idx: usize,
     tip_since: Instant,
@@ -323,8 +319,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
         let saved = state::load();
-        let theme_override = saved.as_ref().and_then(|s| s.theme.clone());
-        let (cfg, error) = match config::load(theme_override.as_deref()) {
+        let (cfg, error) = match config::load(None) {
             Ok(c) => (c, None),
             Err(e) => (Config::default(), Some(e)),
         };
@@ -382,7 +377,6 @@ impl App {
             hints: None,
             patterns: Patterns::new(),
             window_focus: true,
-            theme_override,
             last_area: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0)),
             last_saved: None,
             last_save_at: Instant::now(),
@@ -391,7 +385,6 @@ impl App {
             pending_restore: None,
             dev: DevHooks { shot: std::env::var_os("NICTALOPE_SCREENSHOT").map(PathBuf::from), ..Default::default() },
             pets: Vec::new(),
-            pet_override: saved.as_ref().and_then(|s| s.pets.clone()),
             last_user_input: Instant::now(),
             theme_preview: None,
             tip_idx: (std::process::id() as usize) % TIPS.len(),
@@ -534,12 +527,10 @@ impl App {
     fn snapshot_state(&self) -> State {
         State {
             version: state::VERSION,
-            theme: self.theme_override.clone(),
             sidebar_visible: Some(self.sidebar_visible),
             font_size: Some(self.font_size),
             active: self.active,
             tabs: self.tabs.iter().map(|t| self.save_node(&t.root, t.focused)).collect(),
-            pets: self.pet_override.clone(),
             welcomed: self.welcomed,
             language: self.lang_override.clone(),
         }
@@ -551,10 +542,7 @@ impl App {
         if let Some(pets) = self.settings_pets() {
             return pets;
         }
-        if !self.cfg.pet.enabled {
-            return Vec::new();
-        }
-        self.pet_override.clone().unwrap_or_else(|| self.cfg.pet.kinds.clone())
+        if self.cfg.pet.enabled { self.cfg.pet.kinds.clone() } else { Vec::new() }
     }
 
     /// Recrea las mascotas conservando las que ya estaban (para no cortar su animación).
@@ -569,7 +557,18 @@ impl App {
         }
     }
 
-    fn toggle_pet(&mut self, name: &str) {
+    fn set_pets(&mut self, names: Vec<String>) -> bool {
+        if let Err(e) = crate::settings::save_pets_at(&config::config_path(), &names) {
+            self.toast(tf("settings.error", &[("e", &e)]));
+            self.reload_config();
+            return false;
+        }
+        self.settings_sync_pets(&names);
+        self.reload_config();
+        true
+    }
+
+    fn toggle_pet(&mut self, name: &str) -> bool {
         let mut names = self.pet_names();
         match names.iter().position(|n| n == name) {
             Some(i) => {
@@ -577,9 +576,7 @@ impl App {
             }
             None => names.push(name.to_string()),
         }
-        self.pet_override = Some(names);
-        self.rebuild_pets();
-        self.save_state(true);
+        self.set_pets(names)
     }
 
     fn pet_mood(&self, window_focused: bool) -> Mood {
@@ -646,10 +643,10 @@ impl App {
         match action {
             TipAction::Theme(t) => self.set_theme(t),
             TipAction::Pet(p) => {
-                if !self.pet_names().iter().any(|n| n == p) {
-                    self.toggle_pet(p);
+                let ok = self.pet_names().iter().any(|n| n == p) || self.toggle_pet(p);
+                if ok {
+                    self.toast(tf("toast.pet_arrived", &[("p", p)]));
                 }
-                self.toast(tf("toast.pet_arrived", &[("p", p)]));
             }
             TipAction::Launch(cmd) => self.new_tab(Some(cmd)),
             TipAction::SplitRight => self.split(Dir::Row),
@@ -884,7 +881,7 @@ impl App {
                 cat: "cat.secret",
             });
         }
-        let current_theme = self.theme_override.clone().or_else(|| self.cfg.theme.clone()).unwrap_or_else(|| "nictalope".into());
+        let current_theme = self.cfg.theme.as_deref().unwrap_or("nictalope");
         for th in themes::PRESETS {
             let detail = if *th == current_theme { "✓".to_string() } else { String::new() };
             items.push(Item { choice: Choice::Theme(th.to_string()), title: th.to_string(), detail, cat: "cat.theme" });
@@ -925,11 +922,11 @@ impl App {
             Choice::Launch { command, profile } => self.new_tab_with(Some(&command), profile),
             Choice::Theme(name) => self.set_theme(&name),
             Choice::Distribution(id) => self.apply_distribution(id),
-            Choice::Pet(name) => self.toggle_pet(&name),
+            Choice::Pet(name) => {
+                let _ = self.toggle_pet(&name);
+            }
             Choice::PetOff => {
-                self.pet_override = Some(Vec::new());
-                self.rebuild_pets();
-                self.save_state(true);
+                let _ = self.set_pets(Vec::new());
             }
             Choice::Lang(l) => self.set_language(l),
             // Las claves se guardan en Ajustes › Claves (el valor no queda en memoria ni en el borrador).
@@ -1066,13 +1063,8 @@ impl App {
         if self.theme_preview == name {
             return;
         }
-        self.theme_preview = name.clone();
-        let saved = self.theme_override.clone();
-        if let Some(n) = name {
-            self.theme_override = Some(n);
-        }
+        self.theme_preview = name;
         self.reload_config();
-        self.theme_override = saved;
     }
 
     fn welcome(&mut self, ui: &mut egui::Ui) {
@@ -1115,7 +1107,8 @@ impl App {
             ui.label(RichText::new(t("welcome.theme")).size(12.0).color(self.ui.text));
             ui.horizontal_wrapped(|ui| {
                 for t in themes::PRESETS {
-                    let r = ui.selectable_label(self.cfg.theme.as_deref() == Some(*t), RichText::new(*t).size(11.0));
+                    let r =
+                        ui.selectable_label(self.cfg.theme.as_deref().unwrap_or("nictalope") == *t, RichText::new(*t).size(11.0));
                     if r.hovered() {
                         hovered_theme = Some(t.to_string());
                     }
@@ -1153,7 +1146,7 @@ impl App {
             self.set_language(l);
         }
         if let Some(TipAction::Pet(p)) = action {
-            self.toggle_pet(p);
+            let _ = self.toggle_pet(p);
         } else if let Some(a) = action {
             self.theme_preview = None;
             self.run_tip(a);
@@ -1488,7 +1481,7 @@ impl App {
         if let Some(m) = self.metrics.as_mut() {
             m.invalidate();
         }
-        let cfg = match config::load(self.settings_theme().as_deref()) {
+        let cfg = match config::load(self.settings_theme()) {
             Ok(mut c) => {
                 self.settings_overlay(&mut c);
                 c
@@ -1997,7 +1990,7 @@ impl App {
                 platform::open_text(&config::config_path());
             }
             Action::NextTheme => {
-                let current = self.cfg.theme.clone().unwrap_or_else(|| "nictalope".into());
+                let current = self.cfg.theme.as_deref().unwrap_or("nictalope");
                 let i = themes::PRESETS.iter().position(|t| *t == current).map(|i| (i + 1) % themes::PRESETS.len()).unwrap_or(0);
                 self.set_theme(themes::PRESETS[i]);
             }
@@ -2085,10 +2078,14 @@ impl App {
 
     fn set_theme(&mut self, name: &str) {
         self.theme_preview = None;
-        self.theme_override = Some(name.to_string());
+        if let Err(e) = crate::settings::save_theme_at(&config::config_path(), name) {
+            self.toast(tf("settings.error", &[("e", &e)]));
+            self.reload_config();
+            return;
+        }
+        self.settings_sync_theme(name);
         self.reload_config();
         self.toast(tf("toast.theme", &[("name", name)]));
-        self.save_state(true);
     }
 
     fn match_action(&self, key: Key, m: &egui::Modifiers) -> Option<Action> {
