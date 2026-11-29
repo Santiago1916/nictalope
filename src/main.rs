@@ -4,6 +4,7 @@
 use eframe::egui;
 
 mod agent_bridge;
+mod api;
 mod app;
 mod attempts;
 mod bridge;
@@ -60,6 +61,10 @@ fn main() -> eframe::Result {
     // Lado del agente: hooks de Claude, Codex, agy y opencode, y el statusLine de Claude (corren dentro de la sesión, sin ventana).
     if args.get(1).map(String::as_str) == Some("hook") {
         std::process::exit(bridge::hook_cli(&args[2..]));
+    }
+    // API para los agentes: `nictalope split|send|read-screen|notify|list` (ver docs/API.md).
+    if let Some(cmd) = args.get(1).filter(|c| api::COMMANDS.contains(&c.as_str())) {
+        std::process::exit(api::cli(cmd, &args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("statusline") {
         std::process::exit(bridge::statusline_cli());

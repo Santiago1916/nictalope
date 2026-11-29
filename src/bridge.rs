@@ -6,6 +6,7 @@
 //!   Codex, agy y opencode llaman a `nictalope hook --agent <x> <Evento>`: ver `agent_bridge.rs`.
 //! - `nictalope statusline` recibe el JSON del statusLine (cuotas, costo, contexto), lo manda a la
 //!   app y ejecuta el statusLine que tenías configurado, para que siga igual.
+//! - `nictalope split|send|read-screen|notify|list` usan el mismo canal, de ida y vuelta: ver `api.rs`.
 //! - Al lanzar `claude`, nictalope agrega `--settings <archivo>` con esos hooks: tu
 //!   `settings.json` no se toca.
 
@@ -68,6 +69,14 @@ fn handle(stream: TcpStream, expected: &str, tx: &Sender<BridgeEvent>, ctx: &efr
     let Ok(msg) = serde_json::from_str::<Value>(&line) else { return };
     // Solo los paneles de esta ejecución conocen el token.
     if msg["token"].as_str() != Some(expected) {
+        return;
+    }
+    // Pedidos de la API (`nictalope split|send|read-screen|notify|list`): siempre llevan respuesta.
+    if msg.get("cmd").is_some() {
+        let answer = crate::api::dispatch(&msg, tx, ctx);
+        let mut out = stream;
+        let _ = out.write_all(answer.as_bytes());
+        let _ = out.write_all(b"\n");
         return;
     }
     let Some(pane) = msg["pane"].as_str().and_then(|p| p.parse().ok()) else { return };

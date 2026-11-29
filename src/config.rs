@@ -34,6 +34,8 @@ pub struct Config {
     pub profiles: Vec<Profile>,
     /// Panel de métricas: carpetas de Claude que se leen y precios. Ver metrics.rs.
     pub metrics: crate::metrics::MetricsConfig,
+    /// API para los agentes (`nictalope split|send|read-screen|notify|list`). Ver api.rs.
+    pub api: crate::api::ApiConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -305,6 +307,7 @@ impl Default for Config {
             keys: HashMap::new(),
             profiles: Vec::new(),
             metrics: crate::metrics::MetricsConfig::default(),
+            api: crate::api::ApiConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -524,7 +527,7 @@ pub fn hex(s: &str) -> Color32 {
     if s.len() >= 6 { Color32::from_rgb(p(0), p(2), p(4)) } else { Color32::from_rgb(255, 0, 255) }
 }
 
-const TEMPLATE: &str = r##"# nictalope — configuración
+pub(crate) const TEMPLATE: &str = r##"# nictalope — configuración
 # Se recarga sola al guardar. Borra este archivo para volver a los valores por defecto.
 
 # Tema: nictalope (negro hacker minimalista), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
@@ -636,6 +639,13 @@ kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en lo
 # dir = "~/Movies/nictalope"    # vacío = ~/Movies/nictalope (macOS), ~/Videos/nictalope (Linux/Windows)
 input = false                   # true = graba también lo que tecleas (cuidado: contraseñas y tokens)
 # share_dir = "~/Pictures/nictalope"   # tarjetas PNG de «Compartir esta sesión»
+
+# API para los agentes: `nictalope split | send | read-screen | notify | list` desde un panel (docs/API.md).
+# Solo la usan los procesos de los paneles de nictalope (llevan el token en su entorno), por 127.0.0.1.
+[api]
+enabled = true
+read_other_panes = true         # `read-screen --pane ID` de un panel que no es el tuyo
+send_other_panes = true         # `send --pane ID` a un panel que no es el tuyo
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
