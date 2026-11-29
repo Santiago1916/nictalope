@@ -9,8 +9,11 @@ impl App {
         let Some(p) = self.panes.get(&id) else { return };
         let hook = p.hook.as_ref();
         let cwd = self.procs.get(&id).and_then(|x| x.cwd.clone());
-        let transcript = hook.and_then(|h| h.transcript.clone()).or_else(|| {
-            p.session_id.as_deref().and_then(|sid| sessions::transcript_path(p.claude_dir.as_deref(), cwd.as_deref(), sid))
+        // NICTALOPE_DEMO_READER=<transcript.jsonl>: para probar el lector con un transcript dado.
+        let transcript = std::env::var_os("NICTALOPE_DEMO_READER").map(PathBuf::from).or_else(|| {
+            hook.and_then(|h| h.transcript.clone()).or_else(|| {
+                p.session_id.as_deref().and_then(|sid| sessions::transcript_path(p.claude_dir.as_deref(), cwd.as_deref(), sid))
+            })
         });
         let r = Reader::new(id, transcript, hook.and_then(|h| h.last_message.clone()));
         if r.turns.is_empty() {

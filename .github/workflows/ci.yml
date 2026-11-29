@@ -52,6 +52,74 @@ jobs:
         run: |
           scripts/check-commit.sh "feat(pet): add a fox"
           ! scripts/check-commit.sh "cambios varios"
+      # El job `ui` prueba este mismo binario (no vuelve a compilar).
+      - name: Binario para la prueba de la interfaz
+        uses: actions/upload-artifact@v6
+        with:
+          name: bin-${{ matrix.name }}
+          path: |
+            target/release/nictalope
+            target/release/nictalope.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  # Prueba de humo de la interfaz: abre la app real con escenarios (paleta, ajustes, lector, métricas,
+  # grabadora de vuelo, revisión, split), guarda una captura de cada uno y falla si la app se cae o la
+  # captura sale vacía. Las capturas quedan como artefacto del run y la tabla en el resumen.
+  # Todavía no está en `check`: cuando lleve un tiempo en verde, súmalo a `check.needs`.
+  ui:
+    name: ui (${{ matrix.name }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-latest, bin: nictalope }
+          - { name: macos-apple-silicon, os: macos-latest, bin: nictalope }
+          - { name: windows, os: windows-latest, bin: nictalope.exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: bin-${{ matrix.name }}
+          path: bin
+      - name: Dependencias de Linux (Xvfb y Mesa por software)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 libxkbcommon-x11-0 \
+            libx11-xcb1 libxcursor1 libxrandr2 libxi6 fonts-dejavu-core
+      - name: macOS sin App Nap (la ventana sigue dibujando aunque no tenga el foco)
+        if: runner.os == 'macOS'
+        run: defaults write NSGlobalDomain NSAppSleepDisabled -bool YES
+      - name: Prueba de humo de la interfaz
+        shell: bash
+        env:
+          # llvmpipe: OpenGL por software para el backend glow de eframe.
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          # Sin Wayland: winit usa X11 (el DISPLAY de Xvfb).
+          WAYLAND_DISPLAY: ""
+          # Los runners son lentos con el render por software: la captura se toma más tarde.
+          UI_SMOKE_DELAY_MS: "8000"
+          UI_SMOKE_TIMEOUT: "90"
+        run: |
+          chmod +x "bin/${{ matrix.bin }}"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh --bin "bin/${{ matrix.bin }}" --out ui-shots
+          else
+            scripts/ui-smoke.sh --bin "bin/${{ matrix.bin }}" --out ui-shots
+          fi
+      - name: Subir capturas
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ui-${{ matrix.name }}
+          path: ui-shots
+          if-no-files-found: warn
+          retention-days: 14
 
   # Nombre fijo que exigen las reglas de main y develop: pasa solo si pasaron los 4 sistemas.
   check:
