@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::term::TermMode;
+use egui::accesskit::Role;
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent,
     Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
@@ -30,6 +31,7 @@ use crate::themes;
 use crate::tips::{TIPS, TipAction};
 use crate::updates::{self, Release};
 
+mod a11y_view;
 mod agy_view;
 mod api_view;
 mod attempts_view;
@@ -232,6 +234,8 @@ pub struct App {
     git: git_info_view::GitSide,
     /// Agente atascado: el hilo que lee los transcripts y lo que se detectó por panel.
     stuck: stuck_view::StuckWatch,
+    /// Lo que ven los lectores de pantalla de cada panel (ver a11y.rs).
+    a11y: crate::a11y::Cache,
 }
 
 struct Approval {
@@ -393,6 +397,7 @@ impl App {
             cauce_done: None,
             git: Default::default(),
             stuck: Default::default(),
+            a11y: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -652,6 +657,7 @@ impl App {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
+                                .accessible_name(t("a11y.close_tip"))
                                 .clicked()
                             {
                                 close = true;
@@ -2464,6 +2470,8 @@ impl App {
                             + if git.is_some() { 14.0 } else { 0.0 }
                             + if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
+                        let role = Some(Role::Button);
+                        a11y_view::name_node(ui.ctx(), resp.id, role, || format!("{}, {}", e.name, e.sub), Some(selected));
                         resp.dnd_set_drag_payload(DragItem::Pane(e.id));
                         let eid = e.id;
                         resp.context_menu(|ui| {
@@ -2727,6 +2735,7 @@ impl App {
         let mut add = false;
         let mut arrange: Option<Arrange> = None;
         ui.horizontal_centered(|ui| {
+            a11y_view::name_node(ui.ctx(), ui.unique_id(), Some(Role::TabList), || t("a11y.tabs").into(), None);
             if !self.sidebar_visible {
                 ui.add_space(if IS_MAC { 72.0 } else { 0.0 });
             }
@@ -2748,9 +2757,10 @@ impl App {
                                 self.paint_rec_dot(ui.painter(), rec.center(), 3.5);
                                 r.on_hover_text(t("rec.active"));
                             }
-                            ui.label(RichText::new(name).size(12.0).color(if active { self.ui.text } else { self.ui.muted }));
+                            ui.label(RichText::new(&name).size(12.0).color(if active { self.ui.text } else { self.ui.muted }));
                             if ui
                                 .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
+                                .accessible_name(tf("a11y.close_tab", &[("name", &name)]))
                                 .clicked()
                             {
                                 close = Some(tab.focused);
@@ -2759,6 +2769,7 @@ impl App {
                     })
                     .response;
                 let resp = ui.interact(r.rect, Id::unique(("tab", i)), Sense::click_and_drag());
+                a11y_view::name_node(ui.ctx(), resp.id, Some(Role::Tab), || name.clone(), Some(active));
                 if resp.clicked() {
                     select = Some(i);
                 }
@@ -2793,7 +2804,11 @@ impl App {
                     }
                 });
             }
-            if ui.add(egui::Button::new(RichText::new("+").size(14.0).color(self.ui.muted)).frame(false)).clicked() {
+            if ui
+                .add(egui::Button::new(RichText::new("+").size(14.0).color(self.ui.muted)).frame(false))
+                .accessible_name(t("a11y.new_tab"))
+                .clicked()
+            {
                 add = true;
             }
         });
@@ -2927,10 +2942,12 @@ impl App {
         let mut search_rect = None;
         let mut menus = Vec::new();
         let mut reveal = false;
+        let mut a11y_panes = Vec::new();
 
         // Paneles.
         for (id, rect) in &rects {
             let inner = rect.shrink(pad);
+            a11y_panes.push((*id, *rect, inner));
             let resp = ui.interact(*rect, Id::unique(("pane", *id)), Sense::click_and_drag());
             let cols = (inner.width() / self.cell.x).floor() as usize;
             let flash = self.shell_flash_mark(*id, cols);
@@ -3254,6 +3271,8 @@ impl App {
                 })
             });
         }
+        let kb = ui.memory(|m| m.has_focus(term_id)).then_some(self.tabs[self.active].focused);
+        self.a11y_panes(ui, &a11y_panes, kb);
     }
 
     /// NICTALOPE_DEMO_INPUT="shift+enter,ctrl+c,escape,a,click:3:1" a los NICTALOPE_DEMO_INPUT_MS:
@@ -3933,6 +3952,8 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Primero el modo de accesibilidad: tiene que quedar antes de que egui arme el cuadro.
+        self.a11y_mode(ctx);
         cauce_view::dev_clicks(ctx, raw);
         raw.events.append(&mut self.dev.raw);
     }
@@ -3944,6 +3965,7 @@ impl eframe::App for App {
         }
         self.window_fx(frame);
         self.drain_events();
+        self.a11y_frame(ui.ctx());
         self.dev_inject(ui);
         let focused_now = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         if focused_now != self.window_focus {

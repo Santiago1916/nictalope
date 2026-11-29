@@ -236,6 +236,8 @@ pub struct Pane {
     pub rec: crate::record::Tap,
     /// Comandos del shell según sus marcas OSC 133 (ver shell_marks.rs).
     pub marks: crate::shell_marks::Marks,
+    /// Sube con cada salida del programa: el texto para los lectores de pantalla se rehace solo si cambió.
+    pub changes: u64,
 }
 
 impl Pane {
@@ -345,6 +347,7 @@ impl Pane {
             selecting: false,
             mouse_held: None,
             mouse_last: None,
+            changes: 0,
             shell: shell_name,
             rec,
             marks,
@@ -401,6 +404,7 @@ impl Pane {
     /// es el shell arrancando o un agente redibujando una conversación retomada, no trabajo nuevo
     /// (si contaran, cada reapertura terminaría en un "Done" y una notificación falsa).
     pub fn on_output(&mut self) {
+        self.changes = self.changes.wrapping_add(1);
         if self.created.elapsed().as_secs() >= 5 && self.last_input.elapsed().as_millis() > 250 {
             self.last_activity = Some(Instant::now());
         }

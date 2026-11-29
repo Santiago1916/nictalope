@@ -128,7 +128,10 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("▦  {title}")).size(11.5).strong().color(self.ui.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("✕").size(11.0).color(self.ui.muted)).frame(false)).clicked()
+                        if ui
+                            .add(egui::Button::new(RichText::new("✕").size(11.0).color(self.ui.muted)).frame(false))
+                            .accessible_name(t("a11y.close"))
+                            .clicked()
                         {
                             close = true;
                         }

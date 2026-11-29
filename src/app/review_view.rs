@@ -434,7 +434,7 @@ impl App {
                         ui.label(RichText::new("✎").color(self.ui.accent));
                         ui.label(RichText::new(&c.text).size(12.5).color(self.ui.text));
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            if ui.small_button("✕").clicked() {
+                            if ui.small_button("✕").accessible_name(t("a11y.close")).clicked() {
                                 drop = Some(ci);
                             }
                         });

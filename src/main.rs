@@ -3,6 +3,7 @@
 
 use eframe::egui;
 
+mod a11y;
 mod agent_bridge;
 mod agy_osc;
 mod api;

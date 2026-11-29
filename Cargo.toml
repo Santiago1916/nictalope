@@ -14,7 +14,8 @@ alacritty_terminal = "0.26.0"
 anyhow = "1.0.105"
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 dirs = "7.0.0"
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+# accesskit: los lectores de pantalla (VoiceOver, Narrador, Orca) leen la interfaz y el texto de los paneles.
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"] }
 egui_commonmark = { version = "0.26.0", default-features = false, features = ["pulldown_cmark"] }
 # Emoji monocromos para la interfaz (el botón de copiar del lector, títulos con emoji).
 epaint = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
@@ -47,7 +48,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 
 # Linux: ventana nativa en X11 y Wayland.
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "x11", "wayland"] }
 
 [profile.release]
 lto = "fat"

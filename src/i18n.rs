@@ -742,6 +742,14 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("stuck.ignore", "Ignorar este aviso", "Ignore this warning", "Ignorar este aviso"),
     ("stuck.go", "Ir al panel", "Go to pane", "Ir ao painel"),
     ("stuck.sent", "Sugerencia enviada a {name}", "Suggestion sent to {name}", "Sugestão enviada para {name}"),
+    // Nombres para lectores de pantalla (botones de solo ícono, pestañas, paneles).
+    ("a11y.tabs", "Pestañas", "Tabs", "Abas"),
+    ("a11y.new_tab", "Nueva pestaña", "New tab", "Nova aba"),
+    ("a11y.close_tab", "Cerrar la pestaña {name}", "Close the {name} tab", "Fechar a aba {name}"),
+    ("a11y.close", "Cerrar", "Close", "Fechar"),
+    ("a11y.close_tip", "Cerrar la sugerencia", "Dismiss the tip", "Fechar a sugestão"),
+    ("a11y.sessions", "Sesiones", "Sessions", "Sessões"),
+    ("a11y.recording", "Grabando", "Recording", "Gravando"),
 ];
 
 #[cfg(test)]

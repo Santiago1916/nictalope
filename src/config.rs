@@ -85,11 +85,20 @@ pub struct UiConfig {
     pub tips: bool,
     /// Idioma de la interfaz: "auto" (el del sistema), "es", "en" o "pt".
     pub language: String,
+    /// Árbol para lectores de pantalla: "auto" (cuando uno lo pide), "on" (siempre) u "off" (nunca).
+    pub accessibility: String,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { animations: true, animation_time: 0.18, corner_radius: 6, tips: true, language: "auto".into() }
+        Self {
+            animations: true,
+            animation_time: 0.18,
+            corner_radius: 6,
+            tips: true,
+            language: "auto".into(),
+            accessibility: "auto".into(),
+        }
     }
 }
 
@@ -568,6 +577,7 @@ animation_time = 0.18
 corner_radius = 6
 tips = true                     # tarjetas de sugerencias en el sidebar
 language = "auto"               # idioma: auto (el del sistema), es, en o pt
+accessibility = "auto"          # lectores de pantalla: auto (cuando uno lo pide), on u off
 
 [pet]
 enabled = true

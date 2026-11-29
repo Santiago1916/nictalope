@@ -156,7 +156,12 @@ impl App {
                             ui.label(RichText::new("✎").color(accent));
                             ui.label(RichText::new(tf("compose.title", &[("agent", &name)])).size(12.5).strong().color(text_c));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("✕").on_hover_text(t("compose.close")).clicked() {
+                                if ui
+                                    .small_button("✕")
+                                    .on_hover_text(t("compose.close"))
+                                    .accessible_name(t("a11y.close"))
+                                    .clicked()
+                                {
                                     close = true;
                                 }
                                 ui.menu_button(RichText::new(t("compose.history")).size(11.5).color(muted), |ui| {
