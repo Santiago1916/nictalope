@@ -29,6 +29,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    scrub_host_agent_env();
     // TERM / COLORTERM para los procesos hijos.
     alacritty_terminal::tty::setup_env();
 
@@ -45,4 +46,23 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("nictalope", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}
+
+/// Si nictalope se abre desde dentro de una sesión de Claude Code (p. ej. `./nictalope` en su
+/// terminal), hereda sus marcadores internos y los `claude` de los paneles se creen "sesiones
+/// hijas": no guardan transcript (sin tokens ni retomado) y no ponen título. Se limpian antes
+/// de abrir cualquier shell. Lo que tengas en tu .zshrc se vuelve a cargar en cada panel.
+fn scrub_host_agent_env() {
+    if std::env::var_os("CLAUDECODE").is_none() {
+        return;
+    }
+    let host_only = ["ANTHROPIC_BASE_URL", "MCP_CONNECTION_NONBLOCKING", "MCP_SERVER_CONNECTION_BATCH_SIZE"];
+    let keys: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .filter(|k| k.starts_with("CLAUDE") || host_only.contains(&k.as_str()))
+        .collect();
+    for k in keys {
+        // Seguro: corre al inicio de main, antes de crear cualquier hilo.
+        unsafe { std::env::remove_var(&k) };
+    }
 }

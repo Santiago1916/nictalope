@@ -15,7 +15,7 @@ Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Clau
 ## Qué hace hoy (v0.1)
 
 - **Terminal completa**: emulador de `alacritty_terminal`, colores ANSI/256/truecolor, scrollback, selección con doble y triple clic, pegado con bracketed paste, IME para teclas muertas (´ ¨ ñ).
-- **Pestañas y splits** con divisores arrastrables.
+- **Pestañas y splits** con divisores arrastrables, y **vista dividida como en el navegador**: arrastra una pestaña (o una sesión del sidebar) sobre el terminal y suéltala a un lado; con clic derecho también puedes traerla junto a la actual o devolver un panel a su propia pestaña.
 - **Sidebar de agentes**: cada panel agrupado por proyecto, con estado *Working / Waiting / Done*, búsqueda y filtros. El punto de estado late mientras el agente trabaja.
 - **Detección de agentes**: reconoce `claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`, `cursor-agent` y `copilot` aunque corran bajo node/bun/python.
 - **Tokens por sesión** (Claude Code): contexto actual, total de la conversación y modelo, leídos de forma incremental y sin duplicados desde `~/.claude/projects`.
@@ -99,6 +99,7 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 | Nueva pestaña | ⌘T |
 | Nueva pestaña con Claude Code | ⌘⇧T |
 | Dividir a la derecha / abajo | ⌘D / ⌘⇧D |
+| Ver otra pestaña al lado | arrastrar la pestaña al terminal, o clic derecho › Ver junto a la pestaña actual |
 | Cerrar panel | ⌘W |
 | Panel siguiente / anterior | ⌘⌥→ / ⌘⌥← (o ⌘] / ⌘[) |
 | Pestaña siguiente / anterior | ⌃Tab / ⌃⇧Tab |
