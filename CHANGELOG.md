@@ -1,8 +1,4 @@
-# Cambios
-
-Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versiones con [SemVer](https://semver.org/lang/es/). Cada sección `## [x.y.z]` se usa como notas del release en GitHub.
-
-## [Sin publicar]
+# Changelog
 
 ## [0.1.0] - 2026-11-28
 
@@ -25,6 +21,9 @@ Primera versión pública.
 - 8 temas, con el negro minimalista por defecto; config TOML con recarga en caliente.
 - Aviso de nuevas versiones (opt-out), confirmación de pegado de varias líneas y control de OSC 52.
 - `scripts/install.sh` arma e instala `nictalope.app` con ícono.
+
+- Funciona en macOS (Apple Silicon e Intel), Linux y Windows. En Linux/Windows los atajos usan Ctrl+Shift y Ctrl+C interrumpe salvo que haya selección. Instaladores para cada sistema, releases con paquetes para los tres y CI en los cuatro.
+- Versionado automático con release-please y etiquetado automático de PRs por área.
 
 ### Corregido
 - Abierta desde una terminal con Claude Code, nictalope heredaba sus variables internas y los `claude` de los paneles no guardaban la conversación (sin tokens ni retomado). Ahora se limpian al arrancar.

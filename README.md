@@ -1,16 +1,16 @@
 # nictalope
 
-[![CI](https://github.com/Santiago1916/nictalope/actions/workflows/ci.yml/badge.svg)](https://github.com/Santiago1916/nictalope/actions/workflows/ci.yml) [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-4ade80)](LICENSE) ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-131313)
+[![CI](https://github.com/Santiago1916/nictalope/actions/workflows/ci.yml/badge.svg)](https://github.com/Santiago1916/nictalope/actions/workflows/ci.yml) [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-4ade80)](LICENSE) ![Plataformas](https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-131313) [![Release](https://img.shields.io/github/v/release/Santiago1916/nictalope?color=4ade80)](https://github.com/Santiago1916/nictalope/releases/latest)
 
 > *nictálope: que ve en la oscuridad.*
 
-Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Claude Code, Codex, Antigravity `agy`, Gemini, opencode, aider…). Liviana, sin telemetría y configurable de punta a punta.
+Terminal para macOS, Linux y Windows hecha en Rust, pensada para trabajar con agentes de IA (Claude Code, Codex, Antigravity `agy`, Gemini, opencode, aider…). Liviana, sin telemetría y configurable de punta a punta.
 
 ![nictalope con su tema por defecto](docs/img/nictalope-theme.png)
 
 ![Bienvenida: elige tema y mascota](docs/img/welcome.png)
 
-**English:** a lightweight, telemetry-free macOS terminal written in Rust (egui + alacritty_terminal), built around AI coding agents: a sidebar of agent sessions with live status, per-session token usage, and conversations that come back when you reopen the app. Issues and PRs in English or Spanish are welcome.
+**English:** a lightweight, telemetry-free terminal for macOS, Linux and Windows, written in Rust (egui + alacritty_terminal), built around AI coding agents: a sidebar of agent sessions with live status, per-session token usage, and conversations that come back when you reopen the app. Issues and PRs in English or Spanish are welcome.
 
 ## Qué hace hoy (v0.1)
 
@@ -31,54 +31,76 @@ Terminal para macOS hecha en Rust, pensada para trabajar con agentes de IA (Clau
 
 ## Instalar
 
-### Requisitos
+Funciona en **macOS (Apple Silicon e Intel), Linux y Windows 10/11**.
 
-- macOS 13 o más nuevo, en Apple Silicon (M1 en adelante).
-- Para compilar: [Rust estable](https://rustup.rs) y las herramientas de línea de comandos de Xcode (`xcode-select --install`).
-- Opcional: los agentes que uses (`claude`, `codex`, `agy`…) y [`gh`](https://cli.github.com) si vas a usar perfiles con cuentas de GitHub.
+### Descargar un release (lo más fácil)
 
-### Opción 1: compilar desde el código (recomendada)
+En [Releases](https://github.com/Santiago1916/nictalope/releases/latest) baja el paquete de tu sistema. Cada uno trae su `.sha256` para verificar la descarga.
 
-```bash
-git clone https://github.com/Santiago1916/nictalope.git
-```
+| Sistema | Paquete | Cómo instalarlo |
+|---|---|---|
+| macOS (Apple Silicon e Intel) | `nictalope-vX.Y.Z-macos-universal.zip` | Descomprime y mueve `nictalope.app` a `~/Applications` (ver nota abajo). |
+| Linux x86_64 | `nictalope-vX.Y.Z-linux-x86_64.tar.gz` | `tar xzf` el archivo y corre `./linux/install.sh`: queda en `~/.local/bin` y en el menú de apps. |
+| Windows x86_64 | `nictalope-vX.Y.Z-windows-x86_64.zip` | Descomprime en una carpeta y abre `nictalope.exe`. |
 
-```bash
-cd nictalope && ./scripts/install.sh
-```
-
-El script compila en modo release, arma `nictalope.app` con su ícono, la firma de forma local y la instala en `~/Applications`. Clona la rama `main`, que es la versión estable.
-
-### Opción 2: descargar un release
-
-En [Releases](https://github.com/Santiago1916/nictalope/releases) baja `nictalope-vX.Y.Z-macos-arm64.zip`, descomprímelo y mueve `nictalope.app` a `~/Applications`. La app no está notarizada por Apple, así que la primera vez macOS la bloquea; para permitirla:
+**Nota para macOS:** la app no está notarizada por Apple y la primera vez macOS la bloquea. Para permitirla:
 
 ```bash
 xattr -dr com.apple.quarantine ~/Applications/nictalope.app
 ```
 
-Puedes comprobar la descarga con el archivo `.sha256` que acompaña al zip.
+**Nota para Windows:** SmartScreen puede mostrar «Windows protegió tu PC»; elige «Más información › Ejecutar de todas formas».
+
+### Compilar desde el código
+
+Necesitas [Rust estable](https://rustup.rs). Opcional: los agentes que uses (`claude`, `codex`, `agy`…) y [`gh`](https://cli.github.com) para los perfiles con cuentas de GitHub.
+
+**macOS** (requiere `xcode-select --install`) y **Linux**:
+
+```bash
+git clone https://github.com/Santiago1916/nictalope.git && cd nictalope && ./scripts/install.sh
+```
+
+- En macOS arma `nictalope.app` con su ícono y la deja en `~/Applications`.
+- En Linux deja el binario en `~/.local/bin` y agrega nictalope al menú de aplicaciones.
+- En Linux primero instala las librerías de ventana. Por ejemplo, en Debian/Ubuntu:
+
+```bash
+sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+```
+
+**Windows** (PowerShell, con [Build Tools de Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/) para Rust):
+
+```powershell
+git clone https://github.com/Santiago1916/nictalope.git; cd nictalope; .\scripts\install.ps1
+```
+
+Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio.
+
+Si clonas, usa la rama `main`: es la versión estable.
 
 ### Primer uso
 
-1. Abre **nictalope** desde Spotlight (⌘ espacio) o Launchpad.
+1. Abre **nictalope**: Spotlight o Launchpad en macOS, el menú de aplicaciones en Linux, el Menú Inicio en Windows.
 2. La bienvenida te deja elegir tema y mascota.
-3. Para dejarla en el Dock: clic derecho en el ícono › Opciones › Mantener en el Dock.
-4. La config queda en `~/.config/nictalope/config.toml` (⌘, la abre).
+3. Fíjala en el Dock o en la barra de tareas: clic derecho en el ícono › Mantener en el Dock / Anclar.
+4. La config queda en `~/.config/nictalope/config.toml` (Windows: `%APPDATA%\nictalope\config.toml`). La abres con ⌘, o Ctrl+Shift+,.
 
 ### Actualizar
 
-La app avisa cuando hay una versión nueva, y «Cómo actualizar» copia el comando. Es este:
+La app avisa cuando hay versión nueva. Si instalaste desde un release, baja el paquete nuevo. Si compilaste, «Cómo actualizar» copia el comando:
 
 ```bash
 cd nictalope && git pull && ./scripts/install.sh
 ```
 
+En Windows: `git pull; .\scripts\install.ps1`.
+
 ### Desinstalar
 
-```bash
-rm -rf ~/Applications/nictalope.app ~/.config/nictalope ~/Library/Application\ Support/nictalope
-```
+- **macOS:** `rm -rf ~/Applications/nictalope.app ~/.config/nictalope ~/Library/Application\ Support/nictalope`
+- **Linux:** `rm -f ~/.local/bin/nictalope ~/.local/share/applications/nictalope.desktop && rm -rf ~/.config/nictalope ~/.local/share/nictalope`
+- **Windows:** borra `%LOCALAPPDATA%\Programs\nictalope`, `%APPDATA%\nictalope` y el acceso directo del Menú Inicio.
 
 Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (por ejemplo `~/.claude`).
 
@@ -86,11 +108,12 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 
 | Síntoma | Solución |
 |---|---|
-| «No se puede abrir porque es de un desarrollador no identificado» | Corre el `xattr` de la opción 2, o clic derecho › Abrir. |
-| `claude` o `gh` «command not found» dentro de nictalope | nictalope abre un shell de login (`zsh -l -i`). Revisa que tu `PATH` esté en `~/.zprofile` o `~/.zshrc`. |
+| macOS: «no se puede abrir porque es de un desarrollador no identificado» | Corre el `xattr` de arriba, o clic derecho › Abrir. |
+| `claude` o `gh` «command not found» dentro de nictalope | En macOS y Linux se abre un shell de login: revisa que tu `PATH` esté en `~/.zprofile`, `~/.zshrc` o `~/.bashrc`. |
+| Linux: no abre la ventana | Faltan las librerías de X11/Wayland de arriba, o los drivers de OpenGL. |
+| Windows: quiero otro shell | `[terminal] shell = "pwsh.exe"` (o `cmd.exe`) en la config. |
 | No veo tokens en la barra | Solo aparecen en paneles con Claude Code, después de su primera respuesta. |
-| Tildes o ñ raras | Revisa `LANG` en tu shell; si falta, nictalope usa `es_ES.UTF-8`. |
-| La config no carga | El error aparece abajo en la barra de estado; mientras tanto sigue la config anterior. |
+| La config no carga | El error aparece en la barra de estado; mientras tanto sigue la config anterior. |
 
 ## Atajos por defecto
 
@@ -109,6 +132,8 @@ Las conversaciones de tus agentes no se tocan: viven en sus propias carpetas (po
 | Tamaño de fuente | ⌘= / ⌘- / ⌘0 |
 | Limpiar pantalla e historial | ⌘K |
 | Abrir la config | ⌘, |
+
+En **Linux y Windows** el ⌘ de la tabla es **Ctrl+Shift** (Ctrl+Shift+T nueva pestaña, Ctrl+Shift+D dividir…), porque Ctrl+letra tiene que llegar al shell. Ctrl+C copia si hay texto seleccionado y si no interrumpe, Ctrl+Shift+C / Ctrl+Shift+V copian y pegan, y Alt+1…9 cambia de pestaña.
 
 Todos se cambian en `[keys]`. En teclado español ⌥ escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: ⌥←/⌥→ saltan palabras igual.
 

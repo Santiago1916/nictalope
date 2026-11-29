@@ -84,12 +84,18 @@ pub fn save(state: &State) {
 /// el estado guarda carpetas e ids de conversaciones.
 pub fn write_private(p: &std::path::Path, contents: &str) {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let tmp = p.with_extension("tmp");
-    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&tmp);
     if let Ok(mut f) = file
         && f.write_all(contents.as_bytes()).is_ok()
     {

@@ -96,7 +96,7 @@ pub fn skip(version: &str) {
 fn fetch_latest() -> Option<Release> {
     // curl del sistema: sin dependencias de TLS en el binario. URL fija, respuesta tratada solo como JSON.
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let out = Command::new("/usr/bin/curl")
+    let out = Command::new(crate::platform::curl())
         .args(["-fsSL", "--max-time", "6", "-H", "Accept: application/vnd.github+json", "-A"])
         .arg(format!("nictalope/{CURRENT}"))
         .arg(&url)

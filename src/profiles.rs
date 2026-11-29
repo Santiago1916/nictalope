@@ -76,8 +76,7 @@ fn gh_token(user: &str) -> Option<String> {
         return Some(t.clone());
     }
     // Abierta desde el Dock no hay PATH de Homebrew: se prueban las rutas habituales.
-    let gh =
-        ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "gh"].into_iter().find(|p| !p.starts_with('/') || Path::new(p).exists())?;
+    let gh = crate::platform::gh_candidates().iter().copied().find(|p| !Path::new(p).is_absolute() || Path::new(p).exists())?;
     let out =
         Command::new(gh).args(["auth", "token", "-u", user]).env_remove("GITHUB_TOKEN").env_remove("GH_TOKEN").output().ok()?;
     let token = String::from_utf8_lossy(&out.stdout).trim().to_string();

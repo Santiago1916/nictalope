@@ -82,8 +82,16 @@ impl Combo {
         Some(c)
     }
 
+    /// En macOS `cmd` es ⌘. En Linux y Windows no hay ⌘ y Ctrl+letra tiene que llegar al shell,
+    /// así que `cmd` se vuelve Ctrl+Shift (como Windows Terminal), y `cmd+shift` agrega Alt.
     pub fn matches(&self, key: Key, m: &Modifiers) -> bool {
-        self.key == key && self.cmd == m.mac_cmd && self.ctrl == m.ctrl && self.alt == m.alt && self.shift == m.shift
+        if crate::platform::IS_MAC {
+            return self.key == key && self.cmd == m.mac_cmd && self.ctrl == m.ctrl && self.alt == m.alt && self.shift == m.shift;
+        }
+        let ctrl = self.ctrl || self.cmd;
+        let shift = self.shift || self.cmd;
+        let alt = self.alt || (self.cmd && self.shift);
+        self.key == key && ctrl == m.ctrl && shift == m.shift && alt == m.alt
     }
 }
 
