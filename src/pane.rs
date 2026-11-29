@@ -297,9 +297,11 @@ impl Pane {
         *self.term.lock().mode()
     }
 
-    /// Salida que no es eco de lo que acabamos de teclear.
+    /// Salida que no es eco de lo que acabamos de teclear. Los primeros segundos no cuentan:
+    /// es el shell arrancando o un agente redibujando una conversación retomada, no trabajo nuevo
+    /// (si contaran, cada reapertura terminaría en un "Done" y una notificación falsa).
     pub fn on_output(&mut self) {
-        if self.last_input.elapsed().as_millis() > 250 {
+        if self.created.elapsed().as_secs() >= 5 && self.last_input.elapsed().as_millis() > 250 {
             self.last_activity = Some(Instant::now());
         }
     }
