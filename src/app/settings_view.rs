@@ -97,7 +97,7 @@ impl App {
         }
     }
 
-    fn open_settings(&mut self, section: Section) {
+    pub(super) fn open_settings(&mut self, section: Section) {
         if self.palette.open {
             self.palette.toggle();
         }

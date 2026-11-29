@@ -226,7 +226,6 @@ pub struct App {
     lang_override: Option<String>,
     /// Servidores de mcp.toml.
     mcp: Vec<crate::mcp::McpServer>,
-    secret_dialog: Option<SecretDialog>,
     confirm: Option<Confirm>,
     /// Canal local con los hooks de los agentes.
     bridge: Option<crate::bridge::Bridge>,
@@ -275,14 +274,6 @@ pub struct BgSession {
     name: String,
     state: String,
     cwd: String,
-}
-
-#[derive(Default)]
-struct SecretDialog {
-    name: String,
-    value: String,
-    note: String,
-    error: Option<String>,
 }
 
 /// Confirmación de una acción delicada.
@@ -413,7 +404,6 @@ impl App {
             palette: Palette::default(),
             lang_override: saved.as_ref().and_then(|s| s.language.clone()),
             mcp: Vec::new(),
-            secret_dialog: None,
             confirm: None,
             bridge: None,
             bridge_rx: None,
@@ -933,7 +923,8 @@ impl App {
                 self.save_state(true);
             }
             Choice::Lang(l) => self.set_language(l),
-            Choice::NewSecret => self.secret_dialog = Some(SecretDialog::default()),
+            // Las claves se guardan en Ajustes › Claves (el valor no queda en memoria ni en el borrador).
+            Choice::NewSecret => self.open_settings(settings_view::Section::Keys),
             Choice::Secret(name) => {
                 if alt {
                     self.confirm = Some(Confirm::DeleteSecret(name));
@@ -983,62 +974,6 @@ impl App {
 
     fn modal_frame(&self, danger: bool) -> egui::Frame {
         self.kit().modal_frame(danger)
-    }
-
-    /// Diálogo para guardar un secreto en el llavero del sistema. El valor nunca se muestra.
-    fn secret_modal(&mut self, ui: &mut egui::Ui) {
-        let Some(mut d) = self.secret_dialog.take() else { return };
-        let mut done = None;
-        let kit = self.kit();
-        let frame = kit.modal_frame(false);
-        let resp = egui::Modal::new(Id::unique("secret-dialog")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(440.0);
-            ui.label(kit.heading(format!("🔒 {}", t("secret.title"))));
-            ui.label(RichText::new(t("secret.body")).size(11.5).color(self.ui.muted));
-            ui.add_space(8.0);
-            ui.label(RichText::new(t("secret.name")).size(11.0).color(self.ui.muted));
-            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("bitbucket").desired_width(f32::INFINITY));
-            ui.label(RichText::new(t("secret.value")).size(11.0).color(self.ui.muted));
-            let v = ui.add(egui::TextEdit::singleline(&mut d.value).password(true).desired_width(f32::INFINITY));
-            ui.label(RichText::new(t("secret.note")).size(11.0).color(self.ui.muted));
-            ui.add(egui::TextEdit::singleline(&mut d.note).desired_width(f32::INFINITY));
-            ui.add_space(6.0);
-            ui.label(RichText::new(t("secret.warn")).size(10.5).color(self.ui.working));
-            if let Some(e) = &d.error {
-                kit.error(ui, e);
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let enter = v.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if enter || ui.add(kit.button(t("secret.save"))).clicked() {
-                    done = Some(true);
-                }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
-                    done = Some(false);
-                }
-            });
-        });
-        if resp.should_close() && done.is_none() {
-            done = Some(false);
-        }
-        match done {
-            Some(true) => {
-                let name = d.name.trim().to_lowercase();
-                match crate::secrets::save(&name, &d.value, d.note.trim()) {
-                    Ok(()) => {
-                        // El valor se limpia de la memoria de la UI apenas se guarda.
-                        d.value.clear();
-                        self.toast(tf("secret.saved", &[("name", &name)]));
-                    }
-                    Err(e) => {
-                        d.error = Some(tf("secret.error", &[("e", &e)]));
-                        self.secret_dialog = Some(d);
-                    }
-                }
-            }
-            Some(false) => {}
-            None => self.secret_dialog = Some(d),
-        }
     }
 
     /// Confirmaciones: borrar un secreto o escribir en la config global de agy.
@@ -4110,7 +4045,6 @@ impl eframe::App for App {
         self.settings_ui(&ctx);
         self.welcome(ui);
         self.paste_confirm(ui);
-        self.secret_modal(ui);
         self.confirm_modal(ui);
         self.plugins_frame(ui);
         self.broadcast_ui(ui);
