@@ -203,6 +203,7 @@ enum Confirm {
 struct DevHooks {
     started: Option<Instant>,
     typed: bool,
+    keys_sent: bool,
     enter_at: Option<Instant>,
     arranged: bool,
     palette: bool,
@@ -1565,6 +1566,12 @@ impl App {
                     .or(input["pattern"].as_str())
                     .map(str::to_string)
                     .unwrap_or_else(|| input.to_string());
+                // Rutas cortas: relativas a la carpeta del agente o con ~ (más fáciles de leer).
+                let cwd = pay["cwd"].as_str().map(str::to_string);
+                let summary = match &cwd {
+                    Some(c) if summary.starts_with(&format!("{c}/")) => summary[c.len() + 1..].to_string(),
+                    _ => short_path(std::path::Path::new(&summary)),
+                };
                 let approvals_on = self.cfg.integrations.claude.approvals;
                 match ev.reply {
                     Some(reply) if approvals_on => {
@@ -2224,10 +2231,13 @@ impl App {
                             FontId::proportional(12.5),
                             self.ui.text,
                         );
+                        // El subtítulo se corta antes de la etiqueta del perfil para no encimarse.
+                        let reserve = if e.profile.is_some() { 78.0 } else { 16.0 };
+                        let sub = truncate(&e.sub, ((rect.width() - 24.0 - reserve) / 5.6).max(8.0) as usize);
                         painter.text(
                             rect.left_top() + vec2(24.0, 22.0),
                             egui::Align2::LEFT_TOP,
-                            &e.sub,
+                            sub,
                             FontId::proportional(10.5),
                             color,
                         );
@@ -2684,9 +2694,25 @@ impl App {
         // NICTALOPE_DEMO_ARRANGE=1: abre una segunda pestaña y la pone en vista dividida con la primera.
         if !self.dev.arranged && t > Duration::from_millis(800) && std::env::var_os("NICTALOPE_DEMO_ARRANGE").is_some() {
             self.dev.arranged = true;
-            self.new_tab(Some("echo 'pestaña 2: llegó arrastrada a la vista dividida'"));
+            let second = std::env::var("NICTALOPE_DEMO_SECOND")
+                .unwrap_or_else(|_| "echo 'pestaña 2: llegó arrastrada a la vista dividida'".into());
+            let cwd = std::env::var_os("NICTALOPE_CWD").map(PathBuf::from);
+            self.new_tab_in(cwd, Some(&second), None);
             self.active = 0;
             self.apply_arrange(Arrange::Attach(DragItem::Tab(1), Zone::Right));
+            // El foco vuelve al primer panel (donde se teclea la demo).
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.focused = leaves(&tab.root)[0];
+            }
+        }
+        // NICTALOPE_KEYS: teclas crudas antes del texto (\\e = Esc, \\r = Enter), p. ej. para aceptar un diálogo.
+        if !self.dev.keys_sent && t > ms("NICTALOPE_KEYS_MS", 6000) {
+            self.dev.keys_sent = true;
+            if let Ok(k) = std::env::var("NICTALOPE_KEYS")
+                && let Some(p) = self.focused_id().and_then(|id| self.panes.get_mut(&id))
+            {
+                p.write(k.replace("\\e", "\x1b").replace("\\r", "\r").into_bytes());
+            }
         }
         if !self.dev.typed && t > ms("NICTALOPE_TYPE_DELAY_MS", 1500) {
             self.dev.typed = true;
