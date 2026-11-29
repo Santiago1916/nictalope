@@ -157,6 +157,10 @@ pub struct Pane {
     pub command: Option<String>,
     /// Id de la conversación del agente (lo fijamos al lanzar `claude`).
     pub session_id: Option<String>,
+    /// Perfil de cuenta con el que se abrió.
+    pub profile: Option<String>,
+    /// CLAUDE_CONFIG_DIR del perfil (dónde buscar sus transcripts).
+    pub claude_dir: Option<PathBuf>,
     pub title: String,
     pub created: Instant,
     pub last_activity: Option<Instant>,
@@ -176,6 +180,7 @@ impl Pane {
         cwd: Option<PathBuf>,
         command: Option<&str>,
         size: (usize, usize),
+        profile: Option<&crate::config::Profile>,
         tx: Sender<(PaneId, Event)>,
         ctx: egui::Context,
     ) -> anyhow::Result<Self> {
@@ -195,6 +200,9 @@ impl Pane {
         env.insert("TERM_PROGRAM".into(), "nictalope".into());
         env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
         env.insert("NICTALOPE_PANE_ID".into(), id.to_string());
+        if let Some(p) = profile {
+            env.extend(crate::profiles::env(p));
+        }
         if std::env::var("LANG").map(|l| l.is_empty()).unwrap_or(true) {
             // Lanzada desde Finder no hay LANG: sin esto zsh pinta mal las tildes y la ñ.
             env.insert("LANG".into(), "es_ES.UTF-8".into());
@@ -235,6 +243,8 @@ impl Pane {
             shell_pid,
             pgrp_fd,
             command: command.map(|c| strip_session_flag(&c)),
+            profile: profile.map(|p| p.name.clone()),
+            claude_dir: crate::profiles::claude_dir(profile),
             session_id,
             title: String::new(),
             created: Instant::now(),

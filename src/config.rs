@@ -27,6 +27,28 @@ pub struct Config {
     pub keys: HashMap<String, String>,
     /// Comandos que aparecen en "Nueva sesión" del sidebar.
     pub launchers: Vec<Launcher>,
+    /// Perfiles de cuenta (Claude + GitHub + git). Ver profiles.rs.
+    pub profiles: Vec<Profile>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    /// Color de la etiqueta en el sidebar.
+    pub color: Option<String>,
+    /// Se usa cuando la carpeta no coincide con ningún perfil.
+    pub default: bool,
+    /// Carpeta de Claude Code de esta cuenta (CLAUDE_CONFIG_DIR). Cada carpeta es un login distinto.
+    pub claude_config_dir: Option<String>,
+    /// Cuenta de `gh` (ya logueada con `gh auth login`); su token va solo a los paneles de este perfil.
+    pub github_user: Option<String>,
+    pub git_name: Option<String>,
+    pub git_email: Option<String>,
+    /// Carpetas donde este perfil se elige solo.
+    pub paths: Vec<String>,
+    /// Variables de entorno extra.
+    pub env: HashMap<String, String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -195,6 +217,7 @@ impl Default for Config {
             sidebar: SidebarConfig::default(),
             terminal: TerminalConfig::default(),
             keys: HashMap::new(),
+            profiles: Vec::new(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -299,8 +322,20 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("open_config", "cmd+,"),
 ];
 
+/// `NICTALOPE_CONFIG` permite usar otro archivo (pruebas, instalaciones portables).
 pub fn config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("NICTALOPE_CONFIG") {
+        return PathBuf::from(p);
+    }
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".config/nictalope/config.toml")
+}
+
+/// Carpeta de estado (`NICTALOPE_DATA_DIR` o ~/Library/Application Support/nictalope).
+pub fn data_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("NICTALOPE_DATA_DIR") {
+        return PathBuf::from(p);
+    }
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("nictalope")
 }
 
 /// Carga la config. Si no existe, escribe la plantilla comentada.
@@ -471,6 +506,28 @@ restore_sessions = true         # al reabrir, recrea pestañas y retoma las conv
 # font_reset = "cmd+0"
 # clear = "cmd+k"
 # open_config = "cmd+,"
+
+# Perfiles de cuenta: cada uno con su Claude, su GitHub y su identidad de git.
+# Un panel usa el perfil que elijas en «Nueva sesión» o el de su carpeta (paths).
+# La primera vez que abras Claude con un claude_config_dir nuevo, inicia sesión con /login.
+#
+# [[profiles]]
+# name = "Personal"
+# color = "#4ade80"
+# default = true
+# claude_config_dir = "~/.claude"
+# github_user = "tu-usuario"
+# git_name = "Tu Nombre"
+# git_email = "tu-usuario@users.noreply.github.com"
+# paths = ["~/Documents/Private"]
+#
+# [[profiles]]
+# name = "Trabajo"
+# color = "#7aa2d9"
+# claude_config_dir = "~/.claude-trabajo"
+# github_user = "tu-usuario-trabajo"
+# git_email = "tu@empresa.com"
+# paths = ["~/Documents/Working"]
 
 # Comandos del botón "Nueva sesión". command vacío = shell normal.
 [[launchers]]

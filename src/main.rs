@@ -6,6 +6,7 @@ mod keys;
 mod layout;
 mod pane;
 mod pet;
+mod profiles;
 mod sessions;
 mod state;
 mod themes;

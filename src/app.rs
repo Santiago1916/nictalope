@@ -18,6 +18,7 @@ use crate::keys::{Action, Combo, key_to_bytes, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
 use crate::pane::{Pane, Status, Theme};
 use crate::pet::{self, Mood, Pet};
+use crate::profiles;
 use crate::sessions::{self, PaneProc, Snapshot, Target, Targets};
 use crate::state::{self, SavedNode, State};
 use crate::themes;
@@ -256,11 +257,11 @@ impl App {
 
     fn restore_node(&mut self, node: &SavedNode, focused: &mut Option<PaneId>, restored: &mut usize) -> Option<Node> {
         match node {
-            SavedNode::Leaf { cwd, command, agent, session_id, focused: f } => {
+            SavedNode::Leaf { cwd, command, agent, session_id, focused: f, profile } => {
                 let cmd = state::resume_command(agent.as_deref(), session_id.as_deref(), command.as_deref());
                 *restored += cmd.is_some() as usize;
                 let cwd = cwd.clone().filter(|c| c.is_dir());
-                let id = self.spawn_pane(cwd, cmd.as_deref(), self.grid_size(self.last_area))?;
+                let id = self.spawn_pane(cwd, cmd.as_deref(), self.grid_size(self.last_area), profile.clone())?;
                 if *f {
                     *focused = Some(id);
                 }
@@ -693,6 +694,7 @@ impl App {
                     agent,
                     session_id,
                     focused: *id == focused,
+                    profile: pane.and_then(|p| p.profile.clone()),
                 }
             }
             Node::Split { dir, ratio, a, b } => SavedNode::Split {
@@ -718,10 +720,21 @@ impl App {
 
     // ---------------------------------------------------------------- paneles
 
-    fn spawn_pane(&mut self, cwd: Option<PathBuf>, command: Option<&str>, size: (usize, usize)) -> Option<PaneId> {
+    /// `profile`: perfil elegido a mano; si es `None` se usa el de la carpeta (o el por defecto).
+    fn spawn_pane(
+        &mut self,
+        cwd: Option<PathBuf>,
+        command: Option<&str>,
+        size: (usize, usize),
+        profile: Option<String>,
+    ) -> Option<PaneId> {
+        let prof = match profile.as_deref() {
+            Some(name) => profiles::by_name(&self.cfg, name).cloned(),
+            None => profiles::for_cwd(&self.cfg, cwd.as_deref()).cloned(),
+        };
         let id = self.next_id;
         self.next_id += 1;
-        match Pane::spawn(id, &self.cfg, cwd, command, size, self.tx.clone(), self.ctx.clone()) {
+        match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), self.tx.clone(), self.ctx.clone()) {
             Ok(p) => {
                 self.panes.insert(id, p);
                 Some(id)
@@ -742,9 +755,13 @@ impl App {
     }
 
     fn new_tab(&mut self, command: Option<&str>) {
+        self.new_tab_with(command, None);
+    }
+
+    fn new_tab_with(&mut self, command: Option<&str>, profile: Option<String>) {
         let cwd = self.focused_cwd();
         let size = self.grid_size(self.last_area);
-        if let Some(id) = self.spawn_pane(cwd, command, size) {
+        if let Some(id) = self.spawn_pane(cwd, command, size, profile) {
             self.tabs.push(Tab { root: Node::Leaf(id), focused: id });
             self.active = self.tabs.len() - 1;
         }
@@ -759,7 +776,9 @@ impl App {
             Dir::Column => Rect::from_min_size(a.min, vec2(a.width(), a.height() / 2.0)),
         };
         let size = self.grid_size(half);
-        if let Some(id) = self.spawn_pane(cwd, None, size) {
+        // El panel nuevo hereda el perfil del que se divide.
+        let profile = self.panes.get(&target).and_then(|p| p.profile.clone());
+        if let Some(id) = self.spawn_pane(cwd, None, size, profile) {
             let tab = &mut self.tabs[self.active];
             tab.root.split(target, id, dir);
             tab.focused = id;
@@ -817,6 +836,7 @@ impl App {
                 shell_pid: p.shell_pid,
                 fg_pgid: p.foreground_pgid(),
                 session_id: p.session_id.clone(),
+                claude_dir: p.claude_dir.clone(),
             })
             .collect();
         if let Ok(mut t) = self.targets.lock() {
@@ -1069,18 +1089,30 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(30.0); // espacio para los botones de la ventana
-        let mut launch: Option<String> = None;
+        let mut launch: Option<(String, Option<String>)> = None;
         ui.horizontal(|ui| {
             ui.menu_button(RichText::new("＋  Nueva sesión").color(self.ui.text), |ui| {
                 for l in &self.cfg.launchers {
-                    if ui.button(&l.name).clicked() {
-                        launch = Some(l.command.clone());
+                    if self.cfg.profiles.is_empty() {
+                        if ui.button(&l.name).clicked() {
+                            launch = Some((l.command.clone(), None));
+                        }
+                    } else {
+                        // Con perfiles, cada lanzador pregunta con qué cuenta abrir.
+                        ui.menu_button(&l.name, |ui| {
+                            for p in &self.cfg.profiles {
+                                let color = p.color.as_deref().map(hex).unwrap_or(self.ui.accent);
+                                if ui.button(RichText::new(format!("● {}", p.name)).color(color)).clicked() {
+                                    launch = Some((l.command.clone(), Some(p.name.clone())));
+                                }
+                            }
+                        });
                     }
                 }
             });
         });
-        if let Some(cmd) = launch {
-            self.new_tab(Some(&cmd));
+        if let Some((cmd, profile)) = launch {
+            self.new_tab_with(Some(&cmd), profile);
         }
         ui.add_space(6.0);
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar agentes").desired_width(f32::INFINITY));
@@ -1095,6 +1127,7 @@ impl App {
             status: Status,
             agent: bool,
             age: Duration,
+            profile: Option<(String, Color32)>,
         }
         let mut entries = Vec::new();
         for tab in &self.tabs {
@@ -1119,7 +1152,13 @@ impl App {
                     Some(a) => format!("{a} · {sub}"),
                     None => sub,
                 };
+                let profile = p.profile.as_ref().map(|name| {
+                    let color =
+                        profiles::by_name(&self.cfg, name).and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.muted);
+                    (name.clone(), color)
+                });
                 entries.push(Entry {
+                    profile,
                     id,
                     group,
                     name: self.display_name(id),
@@ -1207,6 +1246,16 @@ impl App {
                         }
                         if e.status == Status::Done {
                             painter.circle_filled(rect.right_top() + vec2(-10.0, 26.0), 3.0, self.ui.done);
+                        }
+                        if let Some((pname, pcolor)) = &e.profile {
+                            let x = if e.status == Status::Done { -20.0 } else { -8.0 };
+                            painter.text(
+                                rect.right_top() + vec2(x, 21.0),
+                                egui::Align2::RIGHT_TOP,
+                                pname,
+                                FontId::proportional(9.5),
+                                *pcolor,
+                            );
                         }
                         let name = truncate(&e.name, ((rect.width() - 70.0) / 6.8) as usize);
                         painter.text(
@@ -1390,6 +1439,12 @@ impl App {
         ui.horizontal_centered(|ui| {
             let muted = self.ui.muted;
             let small = |t: String| RichText::new(t).size(11.0).color(muted);
+            if let Some(name) = &p.profile {
+                let prof = profiles::by_name(&self.cfg, name);
+                let color = prof.and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.accent);
+                let gh = prof.and_then(|x| x.github_user.as_deref()).map(|u| format!(" · gh {u}")).unwrap_or_default();
+                ui.label(RichText::new(format!("● {name}{gh}")).size(11.0).color(color));
+            }
             if let Some(cwd) = proc.and_then(|x| x.cwd.as_ref()) {
                 ui.label(small(short_path(cwd)));
             }
