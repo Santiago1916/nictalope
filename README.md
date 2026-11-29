@@ -185,6 +185,40 @@ paths = ["~/Documents/Working"]
 
 «Nueva sesión» pregunta con qué perfil abrir, y los paneles en esas carpetas lo eligen solos. El sidebar y la barra de estado muestran el perfil y la cuenta de GitHub de cada panel.
 
+## MCP compartido entre agentes
+
+Declara tus servidores MCP una sola vez en `~/.config/nictalope/mcp.toml` (en Windows, `%APPDATA%\nictalope\mcp.toml`). nictalope se los pasa a cada agente al abrirlo, sin tocar la configuración de cada uno:
+
+```toml
+[[servers]]
+name = "bitbucket"
+command = "npx"
+args = ["-y", "@aashari/mcp-server-atlassian-bitbucket"]
+env = { ATLASSIAN_USER_EMAIL = "tu@correo.com", ATLASSIAN_API_TOKEN = "secret:bitbucket" }
+agents = ["claude", "codex", "agy"]   # vacío = todos
+profiles = ["Trabajo"]                # vacío = todos
+```
+
+| Agente | Cómo lo recibe |
+|---|---|
+| Claude Code | `--mcp-config` por sesión. El archivo generado lleva `${NICTALOPE_SECRET_…}` y el valor real va solo en el entorno del panel. |
+| Codex | `-c mcp_servers.…` por sesión (servidores sin secretos). |
+| agy | No tiene MCP por sesión: barra de búsqueda › «Sincronizar MCP con agy». Corre `agy mcp add` después de pedirte confirmación. |
+
+La barra de estado muestra **⚡ MCP n** en los paneles que recibieron servidores.
+
+## Bóveda de secretos
+
+Guarda tokens y claves en el **llavero del sistema** (Keychain en macOS, Credential Manager en Windows, Secret Service en Linux), cifrados por el sistema operativo:
+- **Desde la app:** barra de búsqueda › «Guardar un secreto». El valor se escribe oculto.
+- **Desde la terminal:** `nictalope secret set bitbucket < token.txt`, `nictalope secret list` y `nictalope secret rm bitbucket`.
+
+Úsalos como `secret:nombre` en `mcp.toml` o en el `env` de un perfil: el valor llega solo al panel que lo necesita y nunca queda en un archivo. nictalope guarda solo la lista de nombres.
+
+**Importante:**
+- Un agente puede leer las variables de su entorno, y lo que lee viaja al servidor de su modelo. Usa **tokens con permisos acotados y revocables**, no las contraseñas de tus cuentas personales.
+- La primera vez (y después de cada actualización), macOS te pide permiso para que nictalope lea el llavero. Elige «Permitir siempre».
+
 ## Integración con cauce
 
 Si un repo tiene una instancia de [cauce](https://github.com/ingeniomaps/cauce) (planificación verificable para agentes), nictalope la detecta sola:

@@ -16,7 +16,10 @@ use crate::layout::PaneId;
 pub enum Choice {
     Action(Action),
     Session(PaneId),
-    Launch { command: String, profile: Option<String> },
+    Launch {
+        command: String,
+        profile: Option<String>,
+    },
     Theme(String),
     Pet(String),
     PetOff,
@@ -24,6 +27,11 @@ pub enum Choice {
     File(PathBuf),
     Cauce(&'static str),
     Welcome,
+    NewSecret,
+    /// Copia la referencia `secret:nombre` (nunca el valor); ⌘⏎ lo borra.
+    Secret(String),
+    OpenMcp,
+    AgySync,
 }
 
 pub struct Item {
@@ -105,7 +113,16 @@ impl Palette {
         let mut scored: Vec<(i32, Item)> = items
             .into_iter()
             .filter(|it| match mode {
-                Some('>') => matches!(it.choice, Choice::Action(_) | Choice::Launch { .. } | Choice::Welcome | Choice::Cauce(_)),
+                Some('>') => matches!(
+                    it.choice,
+                    Choice::Action(_)
+                        | Choice::Launch { .. }
+                        | Choice::Welcome
+                        | Choice::Cauce(_)
+                        | Choice::NewSecret
+                        | Choice::OpenMcp
+                        | Choice::AgySync
+                ),
                 Some('@') => matches!(it.choice, Choice::Session(_)),
                 Some('/') => matches!(it.choice, Choice::File(_)),
                 Some('#') => matches!(it.choice, Choice::Theme(_)),

@@ -161,6 +161,8 @@ pub struct Pane {
     pub profile: Option<String>,
     /// CLAUDE_CONFIG_DIR del perfil (dónde buscar sus transcripts).
     pub claude_dir: Option<PathBuf>,
+    /// Servidores MCP que se le pasaron al agente de este panel.
+    pub mcp_servers: Vec<String>,
     pub title: String,
     pub created: Instant,
     pub last_activity: Option<Instant>,
@@ -181,6 +183,7 @@ impl Pane {
         command: Option<&str>,
         size: (usize, usize),
         profile: Option<&crate::config::Profile>,
+        extra_env: HashMap<String, String>,
         tx: Sender<(PaneId, Event)>,
         ctx: egui::Context,
     ) -> anyhow::Result<Self> {
@@ -197,6 +200,8 @@ impl Pane {
         if let Some(p) = profile {
             env.extend(crate::profiles::env(p));
         }
+        // Secretos de los servidores MCP de este panel (solo en su entorno).
+        env.extend(extra_env);
         if cfg!(unix) && std::env::var("LANG").map(|l| l.is_empty()).unwrap_or(true) {
             // Lanzada desde Finder no hay LANG: sin esto zsh pinta mal las tildes y la ñ.
             env.insert("LANG".into(), "es_ES.UTF-8".into());
@@ -245,6 +250,7 @@ impl Pane {
             command: command.map(|c| strip_session_flag(&c)),
             profile: profile.map(|p| p.name.clone()),
             claude_dir: crate::profiles::claude_dir(profile),
+            mcp_servers: Vec::new(),
             session_id,
             title: String::new(),
             created: Instant::now(),
