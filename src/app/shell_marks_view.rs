@@ -191,7 +191,8 @@ impl App {
             return;
         }
         for (id, f) in done.into_iter().filter(|(_, f)| f.secs >= min as f64) {
-            let cmd = f.cmd.clone().unwrap_or_else(|| self.display_name(id));
+            // El comando puede traer un secreto (`export TOKEN=…`): sale tapado al aviso, al push y al toast.
+            let cmd = crate::secrets_guard::redact(&f.cmd.clone().unwrap_or_else(|| self.display_name(id)));
             let code = f.exit.map(|c| c.to_string()).unwrap_or_else(|| "?".into());
             let key = if f.exit == Some(0) { "marks.done_ok" } else { "marks.done_fail" };
             let msg = tf(key, &[("cmd", &truncate(&cmd, 60)), ("t", &fmt_secs(f.secs)), ("code", &code)]);
