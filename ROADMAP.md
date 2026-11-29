@@ -14,21 +14,23 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
   - arrastrar archivos e imágenes;
   - selección rápida;
   - búsqueda en el historial, enlaces clicables y teclado kitty.
-- **v0.3 «Revisar sin salir»** (en curso; ya están la revisión de diffs con comentarios, el compositor de prompts y el lector en markdown):
+- **v0.3 «Revisar sin salir»** (hecha):
   - el mismo puente para Codex, agy y opencode;
   - archivos tocados y choques entre agentes;
   - revisión de diffs con comentarios que vuelven al agente;
   - nictalope como «IDE» de Claude Code;
   - compositor de prompts;
   - lector en markdown.
-- **v0.4 «Orquestar»:**
+- **v0.4 «Orquestar»** (hecha):
   - mismo prompt a N agentes en worktrees;
   - cola de prompts y relevo entre agentes;
   - layouts por proyecto;
   - difusión a paneles;
   - grabación asciicast;
   - tarjeta para compartir.
-- **Integraciones:** cauce (fase 1 hecha: estado de solo lectura). Siguen las acciones con confirmación (`claim`, `done`) y abrir el worktree de una tarea en una pestaña.
+- **Extender** (hecho): plugins declarativos con el de Playwright de ejemplo, flujos guardados y panel de métricas.
+- **Integraciones:** cauce, fases 1 y 2 hechas: estado, sidecar `<repo>-ops` al lado del repo, tomar y soltar tareas con confirmación y abrir su worktree. Falta cerrar una tarea (`done`) desde la app, que necesita la evidencia que escribe el runner.
+- **Lo que sigue:** probar a mano en Linux y Windows; Codex y opencode reales; la aprobación de agy desde la bandeja (OSC 7501); recordar los grupos de intentos entre reinicios.
 
 ## v0.2: lo que más falta frente a las demás
 
