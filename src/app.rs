@@ -1834,7 +1834,7 @@ impl App {
         }
         let a = self.approvals.remove(index);
         let Some(reply) = a.reply else {
-            self.answer_agy(a.pane, decision);
+            self.answer_agy(a.pane, &a.summary, decision);
             return;
         };
         let json = match decision {
