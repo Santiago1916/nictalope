@@ -62,6 +62,8 @@ pub struct Config {
     pub verify: crate::verify::VerifyConfig,
     /// Imágenes en la terminal (protocolo gráfico de kitty y sixel). Ver graphics.rs.
     pub images: crate::graphics::ImagesConfig,
+    /// Daemon dueño de los PTY: los procesos sobreviven al cierre de la ventana. Ver daemon.rs.
+    pub daemon: crate::daemon::DaemonConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -373,6 +375,7 @@ impl Default for Config {
             budget: crate::budget::BudgetConfig::default(),
             verify: crate::verify::VerifyConfig::default(),
             images: crate::graphics::ImagesConfig::default(),
+            daemon: crate::daemon::DaemonConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -752,6 +755,14 @@ restore_sessions = true         # al reabrir, recrea pestañas y retoma las conv
 kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
 image_previews = true           # miniatura de las imágenes pegadas junto a su [Image #1]; pasar el ratón la agranda
 # editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
+
+# Daemon: los procesos de los paneles siguen vivos al cerrar la ventana (macOS y Linux; en Windows
+# no hace nada). Al reabrir, cada panel vuelve a su lugar con lo último de su pantalla. Cerrar un
+# panel sigue matando su proceso. `nictalope daemon list` muestra lo que corre y `daemon stop` lo cierra.
+[daemon]
+enabled = false
+buffer_kib = 2048               # salida reciente que se guarda por panel para mostrarla al volver
+linger_secs = 30                # sin paneles ni ventana por este tiempo, el daemon termina
 
 # Grabar un panel (⌘⇧O): asciicast v2, se reproduce con `asciinema play archivo.cast`.
 [recording]

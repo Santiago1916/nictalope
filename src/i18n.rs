@@ -175,6 +175,12 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("menu.close_tab", "Cerrar pestaña", "Close tab", "Fechar aba"),
     ("drop.hint", "Soltar para ver en vista dividida", "Drop to view side by side", "Solte para ver lado a lado"),
     ("toast.restored", "Retomadas {n} conversaciones", "Resumed {n} conversations", "{n} conversas retomadas"),
+    (
+        "toast.reattached",
+        "Reconectados {n} paneles que siguieron corriendo",
+        "Reattached {n} panes that kept running",
+        "{n} painéis que continuaram rodando foram reconectados",
+    ),
     ("toast.theme", "Tema: {name}", "Theme: {name}", "Tema: {name}"),
     (
         "toast.translucency_restart",

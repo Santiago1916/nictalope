@@ -52,6 +52,9 @@ pub enum SavedNode {
         /// Perfil de cuenta del panel (para retomar la conversación con la misma cuenta).
         #[serde(default)]
         profile: Option<String>,
+        /// Id del panel en el daemon (`[daemon] enabled`): al reabrir se reconecta en vez de recrearse.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        daemon: Option<u64>,
     },
     Split {
         row: bool,
@@ -163,6 +166,7 @@ mod tests {
                     session_id: None,
                     focused: true,
                     profile: None,
+                    daemon: None,
                 }),
                 b: Box::new(SavedNode::Leaf {
                     cwd: Some("/tmp".into()),
@@ -171,6 +175,7 @@ mod tests {
                     session_id: Some("x".into()),
                     focused: false,
                     profile: Some("Trabajo".into()),
+                    daemon: Some(9_007_199_254_740_991),
                 }),
             }],
             ..Default::default()
@@ -255,5 +260,14 @@ mod tests {
         let st_text = std::fs::read_to_string(&st_path).unwrap();
         assert!(!st_text.contains("\"theme\"") && !st_text.contains("\"pets\""), "{st_text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Un state.json de antes del daemon se sigue leyendo (sin `daemon`), y sin daemon no se escribe.
+    #[test]
+    fn daemon_id_is_optional() {
+        let old = r#"{"version":1,"active":0,"tabs":[{"kind":"leaf","cwd":null,"command":null,"agent":null,"session_id":null,"focused":true}]}"#;
+        let s: State = serde_json::from_str(old).unwrap();
+        assert!(matches!(&s.tabs[0], SavedNode::Leaf { daemon: None, .. }));
+        assert!(!serde_json::to_string(&s).unwrap().contains("daemon"));
     }
 }
