@@ -19,6 +19,7 @@
 | `src/cauce.rs` | Integración de solo lectura con cauce: detecta la instancia y lee `runners`, `human`, `inbox` y `recurring` (`--json`) en un hilo aparte. |
 | `src/i18n.rs` | Textos de la interfaz en español, inglés y portugués; idioma automático según el sistema. |
 | `src/palette.rs` | Barra de búsqueda rápida: búsqueda difusa de acciones, sesiones, archivos, temas, mascotas e idiomas. |
+| `src/bridge.rs` | Puente con los agentes: canal local, `nictalope hook` y `nictalope statusline`, y los settings por sesión para Claude. |
 | `src/mcp.rs` | MCP compartido: lee `mcp.toml` y se lo pasa a cada agente al abrirlo (`--mcp-config`, `-c` o `agy mcp add`). |
 | `src/secrets.rs` | Bóveda de secretos en el llavero del sistema (crate `keyring`); referencias `secret:nombre`. |
 | `src/image.rs` | PNG e ICO sin dependencias, para exportar el ícono. |

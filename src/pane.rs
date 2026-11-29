@@ -51,6 +51,33 @@ pub enum Status {
     Waiting,
 }
 
+/// Estado exacto de una sesión de Claude, según sus hooks y su statusLine.
+#[derive(Clone, Debug, Default)]
+pub struct HookState {
+    /// Entre `UserPromptSubmit` y `Stop`.
+    pub working: bool,
+    pub needs_permission: bool,
+    /// (id, título, terminada).
+    pub tasks: Vec<(String, String, bool)>,
+    /// Subagentes corriendo (su tipo).
+    pub subagents: Vec<String>,
+    /// Archivos que editó en esta sesión.
+    pub files: Vec<String>,
+    pub last_message: Option<String>,
+    pub compacting: bool,
+    pub quota: Quota,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Quota {
+    pub model: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub context_pct: Option<f64>,
+    /// (porcentaje usado, reinicio en segundos Unix).
+    pub five_hour: Option<(f64, i64)>,
+    pub seven_day: Option<(f64, i64)>,
+}
+
 pub struct Theme {
     pub fg: Color32,
     pub bg: Color32,
@@ -169,6 +196,8 @@ pub struct Pane {
     pub last_input: Instant,
     pub status: Status,
     pub bell: bool,
+    /// Lo que avisan los hooks del agente (gana sobre la heurística de salida).
+    pub hook: Option<HookState>,
     pub cols: usize,
     pub rows: usize,
     selecting: bool,
@@ -258,6 +287,7 @@ impl Pane {
             last_input: Instant::now(),
             status: Status::Idle,
             bell: false,
+            hook: None,
             cols,
             rows,
             selecting: false,
