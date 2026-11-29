@@ -359,7 +359,13 @@ mod tests {
         assert_eq!(delete_branch(repo, "intento/x-1").display(), "git -C /r/web branch -D intento/x-1");
         let c = commit_all(wt, "intento 1: haz 'esto'");
         assert_eq!(c[0].display(), "git -C /r/web-intentos/x-1 add -A");
-        assert_eq!(c[1].display(), "git -C /r/web-intentos/x-1 commit -m 'intento 1: haz '\\''esto'\\'''");
+        // Se muestra con las comillas de la plataforma (en Windows se duplica la comilla simple).
+        let expected = if cfg!(windows) {
+            "git -C /r/web-intentos/x-1 commit -m 'intento 1: haz ''esto'''"
+        } else {
+            "git -C /r/web-intentos/x-1 commit -m 'intento 1: haz '\\''esto'\\'''"
+        };
+        assert_eq!(c[1].display(), expected);
         assert_eq!(GitCmd::new(Path::new("/con espacio"), &["status"]).display(), "git -C '/con espacio' status");
     }
 
@@ -427,7 +433,13 @@ mod tests {
         if review::git(&repo, &["init", "-q", "-b", "main"]).is_err() {
             return; // sin git en la máquina de pruebas
         }
-        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false"), ("core.hooksPath", "/dev/null")] {
+        for (k, v) in [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", "/dev/null"),
+            ("core.autocrlf", "false"),
+        ] {
             git_ok(&repo, &["config", k, v]);
         }
         std::fs::write(repo.join("saludo.txt"), "hola\n").unwrap();
@@ -492,7 +504,13 @@ mod tests {
         if review::git(&repo, &["init", "-q", "-b", "main"]).is_err() {
             return;
         }
-        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false"), ("core.hooksPath", "/dev/null")] {
+        for (k, v) in [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", "/dev/null"),
+            ("core.autocrlf", "false"),
+        ] {
             git_ok(&repo, &["config", k, v]);
         }
         std::fs::write(repo.join("a.txt"), "uno\n").unwrap();
