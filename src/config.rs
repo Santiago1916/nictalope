@@ -103,6 +103,28 @@ impl Default for CauceConfig {
     }
 }
 
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct IntegrationsConfig {
+    pub cauce: CauceConfig,
+}
+
+/// [cauce](https://github.com/ingeniomaps/cauce): planificación verificable para agentes.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct CauceConfig {
+    /// Leer las instancias de cauce de los repos abiertos (solo lectura, necesita Node.js).
+    pub enabled: bool,
+    /// Cada cuántos segundos se refresca.
+    pub interval_secs: u64,
+}
+
+impl Default for CauceConfig {
+    fn default() -> Self {
+        Self { enabled: true, interval_secs: 30 }
+    }
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct UpdatesConfig {
