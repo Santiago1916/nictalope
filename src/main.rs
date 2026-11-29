@@ -11,7 +11,9 @@ mod app;
 mod attempts;
 mod awake;
 mod bridge;
+mod budget;
 mod cauce;
+mod checkpoints;
 // Solo para activar sus fuentes de emoji (ver Cargo.toml).
 use epaint as _;
 
@@ -30,6 +32,7 @@ mod layout;
 mod mcp;
 mod metrics;
 mod orchestrate;
+mod osc_notify;
 mod palette;
 mod pane;
 mod pasted_images;
@@ -60,6 +63,7 @@ mod ui_kit;
 mod underline;
 mod updates;
 mod vault;
+mod verify;
 mod workflows;
 
 fn main() -> eframe::Result {

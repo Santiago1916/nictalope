@@ -41,6 +41,10 @@ impl App {
         match request {
             Request::Split { target: t, down, cwd, command, focus } => {
                 let at = target(t, Access::Other, self)?;
+                // Un agente retenido por el presupuesto (y en modo bypass) no abre otro agente al lado.
+                if command.as_deref().is_some_and(|c| !c.trim().is_empty()) && self.budget_holds(caller) {
+                    return Err("el panel está sin presupuesto: no puede abrir otro panel con un comando".into());
+                }
                 if let Some(c) = cwd.as_ref().filter(|c| !c.is_dir()) {
                     return Err(format!("no existe la carpeta {}", c.display()));
                 }
@@ -52,6 +56,17 @@ impl App {
             }
             Request::Send { target: t, text, enter } => {
                 let id = target(t, Access::Send, self)?;
+                // Sin presupuesto (o esperando el costo del turno): un prompt va a la cola del panel y
+                // un pegado suelto o un Enter solo no se escriben (completarían lo que quedó a medias).
+                if self.budget_gate_send(id, if enter { &text } else { "" }) {
+                    // Encolado sale después (no es un error: reintentarlo lo duplicaría); lo demás no se
+                    // escribió y vuelve como error, para que el CLI lo diga y termine con 1.
+                    return if enter && !text.trim().is_empty() {
+                        Ok(json!({"queued": "el panel está sin presupuesto: el texto quedó en su cola de nictalope"}))
+                    } else {
+                        Err("el panel está sin presupuesto: nictalope no escribió nada".into())
+                    };
+                }
                 // Trae un secreto: se pega cuando la persona lo confirme (o tapado, si lo elige).
                 let held = if enter { self.hold_send(vec![id], &text, None) } else { self.hold_paste(id, &text) };
                 if held {

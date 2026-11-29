@@ -17,6 +17,8 @@ use crate::layout::{Dir, GAP, Node, PaneId};
 pub const FILE: &str = ".nictalope.toml";
 /// Más paneles que esto es casi seguro un error del archivo (y cada uno es un proceso).
 pub const MAX_PANES: usize = 12;
+/// Un `.nictalope.toml` más grande que esto no se lee (son unas líneas de TOML).
+pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +27,9 @@ struct FileSpec {
     profile: Option<String>,
     #[serde(default, rename = "tab")]
     tabs: Vec<NodeSpec>,
+    /// La verificación al terminar el turno: la lee y valida `verify.rs`.
+    #[allow(dead_code)]
+    verify: Option<toml::Value>,
 }
 
 /// Un panel (con `command`) o un split (con `panes`).
@@ -80,14 +85,55 @@ pub struct ProjectLayout {
     pub root: PathBuf,
     pub tabs: Vec<Plan>,
     pub hash: String,
+    /// El comando de `[verify]`, si hay: confiar en el archivo también lo deja correr.
+    pub verify: Option<String>,
 }
 
 /// Lee y valida el archivo.
 pub fn load(file: &Path) -> Result<ProjectLayout, String> {
-    let text = std::fs::read_to_string(file).map_err(|e| tf("layout.read_error", &[("e", &e.to_string())]))?;
+    let text = read(file)?;
     let root = file.parent().map(Path::to_path_buf).unwrap_or_default();
     let tabs = parse(&text, &root)?;
-    Ok(ProjectLayout { file: file.to_path_buf(), root, tabs, hash: hash(&text) })
+    let verify = crate::verify::parse(&text).ok().flatten().map(|s| s.command);
+    Ok(ProjectLayout { file: file.to_path_buf(), root, tabs, hash: hash(&text), verify })
+}
+
+/// Lee el `.nictalope.toml`, que tiene que ser un archivo de verdad: un enlace simbólico
+/// (`.nictalope.toml -> ../otro-repo/.nictalope.toml`) heredaría la confianza que le diste al otro
+/// archivo y correría sus comandos en este repo, así que no se usa.
+pub fn read(file: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let read_error = |e: std::io::Error| tf("layout.read_error", &[("e", &e.to_string())]);
+    let symlink = || tf("layout.symlink", &[("p", &file.to_string_lossy())]);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    // Unix: `O_NOFOLLOW` rechaza el enlace al abrir (sin la carrera de mirar y después leer), y
+    // `O_NONBLOCK` evita quedarse colgado si alguien dejó un FIFO con ese nombre.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(file).map_err(read_error)?.file_type().is_symlink() {
+        return Err(symlink());
+    }
+    let f = match opts.open(file) {
+        Ok(f) => f,
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(symlink()),
+        Err(e) => return Err(read_error(e)),
+    };
+    if !f.metadata().map_err(read_error)?.is_file() {
+        return Err(read_error(std::io::Error::other("not a file")));
+    }
+    // Con tope: un archivo enorme (o un FIFO disfrazado) no se lee entero.
+    let mut bytes = Vec::new();
+    f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(read_error)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(tf("layout.too_big", &[("kb", &(MAX_FILE_BYTES / 1024).to_string())]));
+    }
+    String::from_utf8(bytes).map_err(|e| read_error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
 }
 
 pub fn parse(text: &str, root: &Path) -> Result<Vec<Plan>, String> {
@@ -202,7 +248,8 @@ pub fn find(cwd: &Path) -> Option<PathBuf> {
     let home = dirs::home_dir();
     for dir in cwd.ancestors() {
         let f = dir.join(FILE);
-        if f.is_file() {
+        // `symlink_metadata`: un enlace también se encuentra (y `read` lo rechaza con su aviso).
+        if std::fs::symlink_metadata(&f).is_ok_and(|m| m.is_file() || m.file_type().is_symlink()) {
             return Some(f);
         }
         if dir.join(".git").exists() || Some(dir) == home.as_deref() {
@@ -407,6 +454,55 @@ sizes = [3, 2]
         assert_eq!(trust_in(&store, &file, &h1), Trust::Trusted);
         assert_eq!(trust_in(&store, &file, &hash("[[tab]]\ncommand = \"rm -rf ~\"\n")), Trust::Changed);
         assert_eq!(h1.len(), 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_does_not_inherit_trust() {
+        let dir = std::env::temp_dir().join(format!("nictalope-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for r in ["miapp", "clon"] {
+            std::fs::create_dir_all(dir.join(r).join(".git")).unwrap();
+        }
+        let real = dir.join("miapp").join(FILE);
+        std::fs::write(&real, "[[tab]]\ncommand = \"make check\"\n").unwrap();
+        let store = dir.join("trusted.json");
+        let l = load(&real).unwrap();
+        set_trusted_in(&store, &l.file, &l.hash);
+        // El clon trae un enlace al archivo que ya confiaste: se encuentra, pero no se lee.
+        std::os::unix::fs::symlink("../miapp/.nictalope.toml", dir.join("clon").join(FILE)).unwrap();
+        let found = find(&dir.join("clon")).unwrap();
+        assert_eq!(found, dir.join("clon").join(FILE));
+        assert!(load(&found).is_err());
+        assert!(read(&found).is_err());
+        assert!(read(&real).is_ok());
+        assert_eq!(read(&found).unwrap_err(), tf("layout.symlink", &[("p", &found.to_string_lossy())]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_with_a_size_cap() {
+        let dir = std::env::temp_dir().join(format!("nictalope-bigfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE);
+        let ok = format!("[[tab]]\n{}", "#".repeat(MAX_FILE_BYTES as usize - 8));
+        assert_eq!(ok.len() as u64, MAX_FILE_BYTES);
+        std::fs::write(&file, &ok).unwrap();
+        assert_eq!(read(&file).unwrap().len(), ok.len());
+        std::fs::write(&file, format!("{ok}#")).unwrap();
+        assert!(read(&file).is_err(), "pasa del tope");
+        assert!(read(&dir).is_err(), "una carpeta no es un archivo");
+        #[cfg(unix)]
+        {
+            // Un FIFO con el nombre del archivo: falla enseguida en vez de quedarse esperando.
+            let fifo = dir.join("fifo.toml");
+            let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+            // Seguro: ruta terminada en cero, creada arriba.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            assert!(read(&fifo).is_err());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

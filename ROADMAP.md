@@ -59,7 +59,7 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 
 ## En curso
 
-- **Épica 007** (en ramas de trabajo; aún no está en `develop`):
+- **Épica 007** (la tanda 1 ya está en `develop`: avisos OSC, costo por PR, puntos de control, verificación al terminar el turno y freno de gasto; lo demás, en ramas de trabajo):
   - **Avisos de escritorio OSC 9 / 99 / 777** desde el PTY, con límite de frecuencia por panel. *(baja)*
   - **Imágenes en la grilla** con el protocolo gráfico de kitty y sixel, ancladas al scroll y con tope de memoria por panel. *(alta)*
   - **Ligaduras tipográficas opt-in y emoji a color** en la grilla (`[font] ligatures` y `color_emoji`). *(alta)*
@@ -77,7 +77,7 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 
 ## Ideas propias (ninguna terminal las tiene, según lo revisado)
 
-- **En curso en la épica 007** (aún no en `develop`): costo acumulado por PR entre ramas y worktrees, freno de gasto por sesión, puntos de control por turno para cualquier agente y verificación del repo al terminar el turno.
+- **De la épica 007, ya en `develop`:** costo acumulado por PR entre ramas y worktrees, freno de gasto por sesión, puntos de control por turno para cualquier agente y verificación del repo al terminar el turno.
 
 ## Hecho
 

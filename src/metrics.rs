@@ -8,7 +8,8 @@
 //! en `[metrics.prices]`), así que cambiar un precio no obliga a reindexar.
 //!
 //! Aparte se acumula el uso por (proyecto, rama git, modelo) con el `gitBranch` de cada línea: es
-//! lo que muestra el sidebar como «costo de la rama» (ver `branch_cost`).
+//! lo que muestra el sidebar como «costo de la rama» (ver `branch_cost`) y, sumando las ramas y
+//! carpetas de un PR, como «costo del PR» (ver `spend`).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -748,29 +749,67 @@ pub fn shared_indexer(cfg: &Config, ctx: &egui::Context) -> Arc<Indexer> {
 
 // ------------------------------------------------------------------ costo por rama
 
-/// `path` es `prefix` o está adentro.
+/// Una ruta para comparar: `/` como separador, sin el prefijo `\\?\` de `canonicalize` en Windows
+/// ni la barra final (y en Windows sin mayúsculas: `C:` y `c:` son la misma unidad). Así la ruta
+/// que escribe git (`C:/x/.git`) y el `cwd` del transcript (`C:\x`) coinciden.
+fn norm(path: &str) -> String {
+    let p = path.replace('\\', "/");
+    let p = p.strip_prefix("//?/").unwrap_or(&p);
+    let p = p.trim_end_matches('/');
+    if cfg!(windows) { p.to_lowercase() } else { p.to_string() }
+}
+
+/// `path` es `prefix` o está adentro (los dos ya pasados por [`norm`]).
 fn under(path: &str, prefix: &str) -> bool {
-    let prefix = prefix.trim_end_matches(['/', '\\']);
-    !prefix.is_empty() && path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+    !prefix.is_empty() && path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Lo gastado en un conjunto de ramas y carpetas.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spend {
+    pub tokens: Tokens,
+    pub cost: f64,
+    /// Ramas que tuvieron sesiones (ordenadas).
+    pub branches: Vec<String>,
+    /// Carpetas (proyectos del índice) que tuvieron sesiones.
+    pub folders: usize,
+}
+
+/// Tokens y costo de las sesiones de Claude en las ramas `branches` dentro de las carpetas
+/// `repos`: una sesión entra si su rama es una de esas y su proyecto está en alguna carpeta (los
+/// worktrees de `.claude/worktrees` ya vienen plegados al repo). Cada modelo se cobra con su precio.
+pub fn spend(snap: &Snapshot, repos: &[String], branches: &[String], custom: &HashMap<String, PriceConfig>) -> Spend {
+    let repos: Vec<String> = repos.iter().map(|r| norm(&project_of(r))).filter(|r| !r.is_empty()).collect();
+    let mut prices: HashMap<u32, Option<Price>> = HashMap::new();
+    let mut out = Spend::default();
+    let (mut names, mut folders) = (HashSet::new(), HashSet::new());
+    for &((project, b, model), t) in &snap.branches {
+        let branch = snap.str(b);
+        if !branches.iter().any(|x| x == branch) {
+            continue;
+        }
+        let path = norm(snap.str(project));
+        if !repos.iter().any(|r| under(&path, r)) {
+            continue;
+        }
+        out.tokens.add(&t);
+        names.insert(branch);
+        folders.insert(project);
+        if let Some(p) = *prices.entry(model).or_insert_with(|| price_for(snap.str(model), custom)) {
+            out.cost += t.cost(&p);
+        }
+    }
+    out.branches = names.into_iter().map(str::to_string).collect();
+    out.branches.sort();
+    out.folders = folders.len();
+    out
 }
 
 /// Tokens y costo de las sesiones de Claude en la rama `branch` de un repo. `repos` son las
-/// carpetas que cuentan como ese repo (la del worktree y la del repo principal): una sesión entra
-/// si su proyecto está en alguna (los worktrees de `.claude/worktrees` ya vienen plegados al repo).
+/// carpetas que cuentan como ese repo (la del worktree y la del repo principal).
 pub fn branch_cost(snap: &Snapshot, repos: &[String], branch: &str, custom: &HashMap<String, PriceConfig>) -> (Tokens, f64) {
-    let repos: Vec<String> = repos.iter().map(|r| project_of(r)).collect();
-    let mut prices: HashMap<u32, Option<Price>> = HashMap::new();
-    let (mut tokens, mut cost) = (Tokens::default(), 0.0);
-    for &((project, b, model), t) in &snap.branches {
-        if snap.str(b) != branch || !repos.iter().any(|r| under(snap.str(project), r)) {
-            continue;
-        }
-        tokens.add(&t);
-        if let Some(p) = *prices.entry(model).or_insert_with(|| price_for(snap.str(model), custom)) {
-            cost += t.cost(&p);
-        }
-    }
-    (tokens, cost)
+    let s = spend(snap, repos, &[branch.to_string()], custom);
+    (s.tokens, s.cost)
 }
 
 // ------------------------------------------------------------------ informe
@@ -1099,6 +1138,44 @@ mod tests {
         let back = Index::load(&path).snapshot();
         assert_eq!(branch_cost(&back, &["/w/app".into()], "feat/x", &none).0.messages, 3);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Lo que suma el costo del PR: varias ramas, varias carpetas del mismo repo y cada modelo con
+    /// su precio.
+    #[test]
+    fn spends_across_branches_folders_and_models() {
+        let mut idx = Index::default();
+        let root = idx.intern("/c");
+        let ctx = FileCtx { root, project: "-w-app".into(), agent: None, subagent: false };
+        let mut add = |id: &str, cwd: &str, branch: &str, model: &str| {
+            let l = line(id, id, "2026-11-28T10:00:00Z", model, &format!(r#","gitBranch":"{branch}""#));
+            idx.add(&parse_line(&l.replace("\"cwd\":\"/w/app\"", &format!("\"cwd\":\"{cwd}\""))).unwrap(), &ctx);
+        };
+        add("1", "/w/app", "feat/x", "claude-opus-5-5");
+        add("2", "/w/app-wt", "feat/x", "claude-sonnet-4-5");
+        add("3", "/w/app-intentos/x-1", "intento/x-1", "claude-opus-5-5");
+        add("4", "/w/app", "main", "claude-opus-5-5");
+        add("5", "/w/otro", "feat/x", "claude-opus-5-5");
+        let snap = idx.snapshot();
+        let none = HashMap::new();
+        let folders: Vec<String> = ["/w/app", "/w/app-wt/", "/w/app-intentos"].map(String::from).to_vec();
+        let per = |model: &str| {
+            Tokens { input: 10, cache_write: 60, cache_write_1h: 40, cache_read: 1000, output: 20, messages: 1 }
+                .cost(&price_for(model, &none).unwrap())
+        };
+        // Dos carpetas del mismo repo en la misma rama: se suman, cada una con el precio de su modelo.
+        let s = spend(&snap, &folders, &["feat/x".into()], &none);
+        assert_eq!((s.tokens.messages, s.folders, s.branches.clone()), (2, 2, vec!["feat/x".to_string()]));
+        assert!((s.cost - per("claude-opus-5-5") - per("claude-sonnet-4-5")).abs() < 1e-12);
+        assert!(per("claude-opus-5-5") != per("claude-sonnet-4-5"), "los modelos tienen precios distintos");
+        // Una rama fusionada en la del PR suma; la base (main) y otro repo no.
+        let s = spend(&snap, &folders, &["feat/x".into(), "intento/x-1".into()], &none);
+        assert_eq!((s.tokens.messages, s.folders), (3, 3));
+        assert_eq!(s.branches, vec!["feat/x".to_string(), "intento/x-1".to_string()]);
+        assert_eq!(spend(&snap, &folders, &["otra".into()], &none), Spend::default());
+        // Rutas al estilo Windows o canonicalizadas en Windows: se comparan igual.
+        assert_eq!(norm("C:\\w\\app\\"), norm("//?/C:/w/app"));
+        assert!(under(&norm("/w/app/src"), &norm("/w/app/")) && !under(&norm("/w/app-wt"), &norm("/w/app")));
     }
 
     /// Un ~/.claude sintético: dos sesiones (una repite una respuesta de la otra, como al retomar),

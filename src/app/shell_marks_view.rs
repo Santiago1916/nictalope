@@ -177,6 +177,9 @@ impl App {
         if !has_marks {
             ui.label(RichText::new(t("marks.hint")).size(11.0).color(self.ui.muted));
         }
+        if let Some(b) = self.budget_menu(ui, id) {
+            self.budget_apply(b);
+        }
     }
 
     /// Cada cuadro: avisa de los comandos largos que terminaron.

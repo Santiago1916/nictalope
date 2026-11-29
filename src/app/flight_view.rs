@@ -169,6 +169,7 @@ impl App {
         let name = self.display_name(f.pane);
         let muted = self.ui.muted;
         let mut open_turn = None;
+        let mut checkpoints = false;
 
         let kit = self.kit();
         let close = kit
@@ -195,6 +196,10 @@ impl App {
                         .clicked()
                     {
                         f.window = None;
+                    }
+                    // Los puntos de control de cada turno, para volver a uno de ellos.
+                    if ui.button(RichText::new(t("menu.checkpoints")).size(ui_kit::TEXT_BODY)).clicked() {
+                        checkpoints = true;
                     }
                 },
             )
@@ -236,10 +241,14 @@ impl App {
                 None => self.toast(t("flight.no_turn")),
             }
         }
+        let pane = f.pane;
         if close {
             self.close_flight();
         } else {
             self.flight = Some(f);
+        }
+        if checkpoints {
+            self.open_checkpoints(pane);
         }
     }
 
