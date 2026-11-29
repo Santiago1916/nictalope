@@ -11,14 +11,14 @@ use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::term::TermMode;
 use egui::accesskit::Role;
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent,
-    Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, Key,
+    Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
 };
 
 use crate::config::{self, Config, hex};
 use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
-use crate::keys::{Action, Combo, key_to_bytes, parse_list};
+use crate::keys::{Action, Combo, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
 use crate::palette::{Choice, Item, Palette};
 use crate::pane::{Mark, Pane, Status, Theme, View};
@@ -58,6 +58,7 @@ mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
 mod stuck_view;
+mod term_input;
 mod translucency_view;
 mod ui_kit_view;
 mod unattended_view;
@@ -3855,112 +3856,7 @@ impl App {
             && actions.is_empty()
             && let Some(id) = self.focused_id()
         {
-            let opt_alt = self.cfg.terminal.option_as_alt;
-            let had_ime = events.iter().any(|e| matches!(e, egui::Event::Ime(ImeEvent::Commit(_))));
-            let copy_text = self.panes.get(&id).and_then(|p| p.selection_text());
-            let confirm_paste = self.cfg.security.confirm_multiline_paste;
-            let warn_secrets = self.cfg.secrets.warn;
-            // Varias líneas para un shell o un secreto: se pega después de confirmar (ver secrets_view.rs).
-            let held = |t: &str, shell: bool| {
-                let lines = confirm_paste && shell && t.trim_end().contains('\n');
-                (lines || (warn_secrets && crate::secrets_guard::contains(t))).then_some(lines)
-            };
-            let mut paste_later = None;
-            let mut copy_later = None;
-            let mut image_later = None;
-            let agent_here = self.procs.get(&id).and_then(|x| x.agent).is_some();
-            if let Some(p) = self.panes.get_mut(&id) {
-                let mode = p.mode();
-                let mut suppress_text = false;
-                for ev in events {
-                    match ev {
-                        // Linux/Windows: Ctrl+Shift+C copia y Ctrl+Shift+V pega (Ctrl+C queda para interrumpir).
-                        egui::Event::Key { key: Key::C, pressed: true, modifiers, .. }
-                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                        {
-                            if let Some(s) = copy_text.clone() {
-                                copy_later = Some(s);
-                            }
-                        }
-                        egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
-                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                        {
-                            if let Some(t) = platform::clipboard_text() {
-                                let shell = !p.mode().contains(TermMode::BRACKETED_PASTE);
-                                match held(&t, shell) {
-                                    Some(lines) => paste_later = Some((t, lines)),
-                                    None => p.paste(&t),
-                                }
-                            }
-                        }
-                        egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                            // Solo se descarta el texto de esta misma tecla, no el que venga después en el cuadro.
-                            suppress_text = false;
-                            if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
-                                p.write(bytes);
-                                // ⌃V: el agente lee la imagen del portapapeles; nictalope guarda su copia.
-                                if key == Key::V && modifiers.ctrl && !modifiers.shift && !modifiers.alt {
-                                    image_later = Some(image_preview_view::ImageSource::Clipboard);
-                                }
-                                // Con el protocolo kitty en «todas las teclas», la letra ya fue como escape.
-                                let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
-                                suppress_text = (modifiers.alt && opt_alt) || modifiers.ctrl || all_keys;
-                            }
-                        }
-                        egui::Event::Text(t) => {
-                            if !std::mem::take(&mut suppress_text) && !had_ime {
-                                p.write(t.into_bytes());
-                            }
-                        }
-                        egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
-                        // Solo una imagen en el portapapeles (⌘V; Ctrl+V fuera de macOS): al agente se le manda ⌃V.
-                        egui::Event::PasteImage(img) => {
-                            if agent_here || p.hook.is_some() {
-                                p.write(ctrl_letter(mode, b'v'));
-                            }
-                            image_later = Some(image_preview_view::ImageSource::Pasted(img));
-                        }
-                        egui::Event::Paste(t) => {
-                            let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
-                            match held(&t, shell) {
-                                Some(lines) => paste_later = Some((t, lines)),
-                                None => p.paste(&t),
-                            }
-                        }
-                        // En macOS ⌘C/⌘X copian. En Linux/Windows egui convierte Ctrl+C y Ctrl+X en «copiar»:
-                        // como Windows Terminal, Ctrl+C copia si hay selección y si no interrumpe (^C); Ctrl+X va al programa.
-                        egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
-                            (true, Some(s)) => copy_later = Some(s),
-                            (true, None) => {}
-                            (false, Some(s)) => {
-                                copy_later = Some(s);
-                                p.clear_selection();
-                            }
-                            (false, None) => p.write(ctrl_letter(mode, b'c')),
-                        },
-                        egui::Event::Cut => {
-                            if IS_MAC {
-                                if let Some(s) = copy_text.clone() {
-                                    copy_later = Some(s);
-                                }
-                            } else {
-                                p.write(ctrl_letter(mode, b'x'));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                p.bell = false;
-            }
-            if let Some((t, lines)) = paste_later {
-                self.paste_guarded(id, t, lines);
-            }
-            if let Some(src) = image_later {
-                self.image_pasted(id, src);
-            }
-            if let Some(s) = copy_later {
-                let _ = self.copy_guarded(s);
-            }
+            self.term_input(id, &events, term_input::TermInput { hide_on_esc: false, track_images: true });
         }
         for a in actions {
             self.run_action(a);
@@ -4108,15 +4004,6 @@ impl eframe::App for App {
 }
 
 // -------------------------------------------------------------------- utilidades
-
-/// Ctrl + letra para el programa: `^C` de siempre o `CSI 99;5u` si pidió el protocolo kitty.
-fn ctrl_letter(mode: alacritty_terminal::term::TermMode, letter: u8) -> Vec<u8> {
-    if mode.intersects(alacritty_terminal::term::TermMode::KITTY_KEYBOARD_PROTOCOL) {
-        format!("\x1b[{};5u", letter).into_bytes()
-    } else {
-        vec![letter & 0x1f]
-    }
-}
 
 /// Link OSC 8 (los que imprimen `ls --hyperlink`, gh, los agentes...) bajo un punto, con su tramo en la línea.
 fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal::index::Point) -> Option<Found> {
