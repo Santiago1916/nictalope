@@ -321,20 +321,26 @@ pub fn sanitize(data: &[u8]) -> Vec<u8> {
     let mut parser = Parser::new();
     let mut r = Replay { out: Vec::with_capacity(data.len()), ..Default::default() };
     let mut complete = 0;
+    // Dónde terminó la cadena que quedó pendiente (el ESC que espera su `\`).
+    let mut pending_at = 0;
     for (i, b) in data.iter().enumerate() {
-        let before = r.done;
+        let (before, was_pending) = (r.done, r.pending.is_some());
         parser.advance(&mut r, std::slice::from_ref(b));
         if r.done != before {
             complete = i + 1;
         }
+        if r.pending.is_some() && !was_pending {
+            pending_at = i;
+        }
     }
-    // Una cadena terminada en un ESC que todavía no tiene su `\`: se deja abierta con el ESC, así
-    // el `\` que llegue en vivo la cierra (y no se pinta una barra suelta).
+    // Una cadena terminada en un ESC que todavía no tiene su `\`: se escribe sin terminar y siguen
+    // los bytes crudos desde ese ESC, así lo que llegue en vivo la cierra (y no se pinta una barra
+    // suelta ni se pierde lo que vino después).
     if let Some(p) = r.pending.take() {
         if p.keep {
             r.out.extend_from_slice(&p.bytes);
         }
-        r.out.push(0x1b);
+        r.out.extend_from_slice(&data[pending_at..]);
         return r.out;
     }
     r.out.extend_from_slice(&data[complete..]);
@@ -522,6 +528,8 @@ mod tests {
         // OSC terminado en un ESC sin su `\` todavía.
         assert_eq!(sanitize(b"ok\x1b]0;t\x1b"), b"ok\x1b]0;t\x1b");
         assert_eq!(sanitize(b"ok\x1b]52;c;x\x1b"), b"ok\x1b");
+        // Lo que vino después del ESC (ignorado por vte mientras espera) también queda.
+        assert_eq!(sanitize(b"ok\x1b]0;t\x1b\x7f"), b"ok\x1b]0;t\x1b\x7f");
         // ESC dentro de un CSI lo corta y empieza otra.
         assert_eq!(sanitize(b"\x1b[1\x1b[6nZ"), b"Z");
     }

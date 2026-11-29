@@ -1,18 +1,24 @@
 //! El daemon (`nictalope daemon run`): dueño de los PTY, un hilo por panel y dos por conexión.
 //!
 //! - Cada panel tiene su lector bloqueante sobre el maestro del PTY: lo que llega se guarda en su
-//!   [`Ring`] y, si hay una app conectada, se encola para ella. Encolar no bloquea: cada app tiene
-//!   su hilo escritor, así una app lenta nunca frena al proceso ni a los demás paneles. Si la cola
-//!   pasa de `queue_limit`, a esa app se la desconecta (el proceso sigue; la app se reconecta y
-//!   recibe la pantalla de nuevo).
+//!   [`Ring`] y, si hay una app conectada, se encola para ella. Cada app tiene su hilo escritor, y
+//!   nada se escribe con el candado del panel tomado: una app lenta no frena a los demás paneles.
+//!   Si la cola de una app pasa de `queue_limit`, el lector de **ese** panel deja de leer (el
+//!   proceso se frena, como con una terminal lenta) hasta que la app se ponga al día; solo si no
+//!   lee nada por `stall_cut` se la desconecta (el proceso sigue; la app se reconecta y recibe la
+//!   pantalla de nuevo).
 //! - Los procesos se lanzan acá mismo (`openpty` + `setsid` + `TIOCSCTTY`), no con el `Pty` de
 //!   alacritty: así el daemon es el único que cosecha a cada hijo y nunca manda una señal a un pid
 //!   ya cosechado (que podría ser de otro proceso).
 //! - Un hilo de mantenimiento, cada [`TICK`]: ve qué procesos terminaron, avisa el grupo en primer
 //!   plano cuando cambia, olvida los paneles terminados que nadie reclamó y apaga el daemon cuando
 //!   no queda nada.
-//! - Solo atiende al mismo usuario corriendo este mismo ejecutable, con la clave del daemon (ver
-//!   `peer.rs`).
+//! - Al saludo (`Hello`, congelado entre versiones) contesta a cualquier proceso del mismo
+//!   usuario, para que otro nictalope lo reconozca y lo pueda retirar; para todo lo demás pide
+//!   este mismo ejecutable y la clave del daemon (ver `peer.rs` y «Seguridad» en daemon.rs, que
+//!   explica por qué eso no es una barrera contra procesos del mismo usuario).
+//! - Los hijos no heredan nada: antes del `exec` se marcan con CLOEXEC todos los descriptores
+//!   desde el 3 (en macOS `accept` y `UnixStream::pair` no son atómicos con CLOEXEC).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -45,8 +51,10 @@ pub struct Options {
     pub buffer: usize,
     /// Sin paneles ni conexiones por este tiempo, el daemon termina.
     pub linger: Duration,
-    /// Bytes encolados para una app que no lee; pasado esto se la desconecta.
+    /// Bytes encolados para una app; pasado esto el lector del panel espera a que lea.
     pub queue_limit: usize,
+    /// Una app que no lee nada en este tiempo (con la cola llena) se desconecta.
+    pub stall_cut: Duration,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -74,23 +82,26 @@ impl Client {
                     break;
                 }
             }
-            let _ = out.shutdown(std::net::Shutdown::Both);
+            let _ = out.shutdown(std::net::Shutdown::Write);
         })?;
         Ok(Self { conn, tx, queued, stream: stream.try_clone()? })
     }
 
-    /// Encola sin bloquear. `false` si la app no da abasto (o se fue).
-    fn push(&self, bytes: Vec<u8>, limit: Option<usize>) -> bool {
-        let n = bytes.len();
-        if limit.is_some_and(|l| self.queued.load(Ordering::SeqCst) + n > l) {
-            return false;
-        }
-        self.queued.fetch_add(n, Ordering::SeqCst);
-        self.tx.send(bytes).is_ok()
+    /// Encola sin bloquear.
+    fn push(&self, bytes: Vec<u8>) {
+        self.queued.fetch_add(bytes.len(), Ordering::SeqCst);
+        let _ = self.tx.send(bytes);
     }
 
+    /// ¿Entra `n` sin pasar el tope?
+    fn fits(&self, n: usize, limit: usize) -> bool {
+        self.queued.load(Ordering::SeqCst) + n <= limit
+    }
+
+    /// Corta solo la escritura: la app ve el fin y se reconecta, y lo que ya tecleó (en camino
+    /// hacia acá) se sigue leyendo.
     fn cut(&self) {
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        let _ = self.stream.shutdown(std::net::Shutdown::Write);
     }
 }
 
@@ -106,13 +117,22 @@ struct SessState {
 }
 
 impl SessState {
-    /// Manda un marco a la app conectada (salida en vivo: con tope de cola).
-    fn send(&mut self, f: &Frame, limit: usize) {
-        if let Some(c) = &self.client
-            && !c.push(f.encode(), Some(limit))
-        {
+    /// Manda un marco chico (primer plano, fin) a la app conectada.
+    fn send(&mut self, f: &Frame) {
+        if let Some(c) = &self.client {
+            c.push(f.encode());
+        }
+    }
+
+    fn send_raw(&mut self, bytes: Vec<u8>) {
+        if let Some(c) = &self.client {
+            c.push(bytes);
+        }
+    }
+
+    fn drop_client(&mut self) {
+        if let Some(c) = self.client.take() {
             c.cut();
-            self.client = None;
             self.detached_at = Instant::now();
         }
     }
@@ -136,6 +156,8 @@ struct Session {
     child: Mutex<ChildState>,
     state: Mutex<SessState>,
     reader_done: AtomicBool,
+    /// El lector espera a que la app lea (el fin del proceso no se avisa antes que esa salida).
+    stalled: AtomicBool,
 }
 
 impl Session {
@@ -185,46 +207,42 @@ impl Session {
         c.status
     }
 
-    /// Como la app sin daemon: SIGHUP al shell y a lo que esté en primer plano; SIGKILL si a los
-    /// 2 s sigue. Solo mientras no se cosechó (después el pid puede ser de otro).
-    fn kill(self: &Arc<Self>) {
-        if let Some(c) = self.state().client.take() {
-            c.cut();
-        }
+    /// Manda `sig` al shell y a lo que esté en primer plano **ahora** (se relee cada vez), solo
+    /// mientras no se cosechó: después el pid puede ser de otro proceso.
+    fn signal(&self, sig: i32) {
         let fg = self.foreground() as i32;
-        let signal = |sig: i32| {
-            let c = lock(&self.child);
-            if c.status.is_none() {
-                unsafe { libc::kill(self.pid as i32, sig) };
-                if fg > 0 && fg != self.pid as i32 {
-                    unsafe { libc::kill(-fg, sig) };
-                }
+        let c = lock(&self.child);
+        if c.status.is_none() {
+            unsafe { libc::kill(self.pid as i32, sig) };
+            // Al grupo entero (si es el del shell, también le llega a lo que este lanzó).
+            if fg > 0 {
+                unsafe { libc::kill(-fg, sig) };
             }
-        };
-        if self.reap().is_some() {
-            return;
         }
-        signal(libc::SIGHUP);
+    }
+
+    /// Como la app sin daemon: SIGHUP; SIGKILL si a los 2 s sigue. Devuelve el hilo que espera
+    /// la escalada (`Stop` lo espera antes de terminar el daemon).
+    fn kill(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
+        self.state().drop_client();
+        if self.reap().is_some() {
+            return None;
+        }
+        self.signal(libc::SIGHUP);
         let s = self.clone();
-        std::thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(2);
-            while s.reap().is_none() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+        Some(std::thread::spawn(move || {
+            let wait = |secs: u64| {
+                let until = Instant::now() + Duration::from_secs(secs);
+                while s.reap().is_none() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            };
+            wait(2);
             if s.reap().is_none() {
-                let c = lock(&s.child);
-                if c.status.is_none() {
-                    unsafe { libc::kill(s.pid as i32, libc::SIGKILL) };
-                    if fg > 0 && fg != s.pid as i32 {
-                        unsafe { libc::kill(-fg, libc::SIGKILL) };
-                    }
-                }
-                drop(c);
-                while s.reap().is_none() {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
+                s.signal(libc::SIGKILL);
+                wait(5);
             }
-        });
+        }))
     }
 }
 
@@ -330,7 +348,7 @@ fn maintenance(shared: &Arc<Shared>, sock: &std::path::Path) {
         std::thread::sleep(TICK);
         let list: Vec<Arc<Session>> = shared.sessions().values().cloned().collect();
         for s in &list {
-            check(s, shared.opts.queue_limit);
+            check(s);
         }
         // Terminados que nadie volvió a abrir.
         for s in &list {
@@ -356,7 +374,7 @@ fn maintenance(shared: &Arc<Shared>, sock: &std::path::Path) {
 }
 
 /// Fin del proceso y primer plano de un panel.
-fn check(s: &Session, limit: usize) {
+fn check(s: &Session) {
     let status = s.reap();
     let fg = s.foreground();
     let mut st = s.state();
@@ -367,14 +385,15 @@ fn check(s: &Session, limit: usize) {
     }
     if st.exit.is_none()
         && let Some((at, status)) = st.exited_at
+        && !s.stalled.load(Ordering::SeqCst)
         && (s.reader_done.load(Ordering::SeqCst) || at.elapsed() > EXIT_GRACE)
     {
         st.exit = Some(status);
-        st.send(&Frame::Exit { status }, usize::MAX);
+        st.send(&Frame::Exit { status });
     }
     if st.exit.is_none() && fg != st.fg {
         st.fg = fg;
-        st.send(&Frame::Foreground { pgid: fg }, limit);
+        st.send(&Frame::Foreground { pgid: fg });
     }
 }
 
@@ -415,6 +434,7 @@ fn spawn_child(spec: &SpawnSpec) -> io::Result<(Child, File)> {
         .stdin(slave.try_clone()?)
         .stdout(slave.try_clone()?)
         .stderr(slave);
+    let max_fd = super::max_fd();
     let cwd = spec.cwd.as_ref().and_then(|p| {
         use std::os::unix::ffi::OsStrExt;
         std::ffi::CString::new(p.as_os_str().as_bytes()).ok()
@@ -432,6 +452,9 @@ fn spawn_child(spec: &SpawnSpec) -> io::Result<(Child, File)> {
             if let Some(cwd) = &cwd {
                 libc::chdir(cwd.as_ptr());
             }
+            // Nada de lo que tenga abierto el daemon (sockets de otras apps, maestros de otros
+            // paneles) llega al proceso.
+            super::cloexec_from(3, max_fd);
             // El daemon ignora SIGHUP: el hijo vuelve a lo normal.
             for sig in [libc::SIGCHLD, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGALRM, libc::SIGPIPE] {
                 libc::signal(sig, libc::SIG_DFL);
@@ -465,19 +488,16 @@ fn spawn_session(shared: &Arc<Shared>, spec: SpawnSpec) -> io::Result<Arc<Sessio
             detached_at: Instant::now(),
         }),
         reader_done: AtomicBool::new(false),
+        stalled: AtomicBool::new(false),
     });
     let s = session.clone();
-    let limit = shared.opts.queue_limit;
+    let (limit, stall_cut) = (shared.opts.queue_limit, shared.opts.stall_cut);
     std::thread::Builder::new().name("nictalope-daemon-pty".into()).spawn(move || {
         let mut buf = vec![0u8; proto::CHUNK];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => {
-                    let mut st = s.state();
-                    st.ring.push(&buf[..n]);
-                    st.send(&Frame::Data(buf[..n].to_vec()), limit);
-                }
+                Ok(n) => forward(&s, &buf[..n], limit, stall_cut),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 // EIO: se cerró el lado del proceso.
                 Err(_) => break,
@@ -489,10 +509,54 @@ fn spawn_session(shared: &Arc<Shared>, spec: SpawnSpec) -> io::Result<Arc<Sessio
     Ok(session)
 }
 
+/// Guarda la salida y se la pasa a la app conectada. Con su cola llena espera (sin el candado y
+/// sin leer más del PTY) a que la app lea; si en `stall_cut` no lee nada, se la desconecta.
+fn forward(s: &Session, bytes: &[u8], limit: usize, stall_cut: Duration) {
+    let frame = Frame::Data(bytes.to_vec()).encode();
+    let (conn, queued) = {
+        let mut st = s.state();
+        st.ring.push(bytes);
+        let Some(c) = &st.client else { return };
+        if c.fits(frame.len(), limit) {
+            c.push(frame);
+            return;
+        }
+        (c.conn, c.queued.clone())
+    };
+    s.stalled.store(true, Ordering::SeqCst);
+    let mut last = queued.load(Ordering::SeqCst);
+    let mut progress = Instant::now();
+    let ok = loop {
+        std::thread::sleep(Duration::from_millis(5));
+        let q = queued.load(Ordering::SeqCst);
+        if q < last {
+            last = q;
+            progress = Instant::now();
+        }
+        if q + frame.len() <= limit {
+            break true;
+        }
+        if progress.elapsed() > stall_cut {
+            break false;
+        }
+    };
+    let mut st = s.state();
+    // Si mientras tanto se conectó otra app, ya recibió esto en la repetición.
+    if st.client.as_ref().is_some_and(|c| c.conn == conn) {
+        if ok {
+            st.send_raw(frame);
+        } else {
+            st.drop_client();
+        }
+    }
+    s.stalled.store(false, Ordering::SeqCst);
+}
+
 /// Atiende una conexión: quién es, saludo, clave, un pedido y, si es un panel, su tráfico.
 fn serve(shared: &Arc<Shared>, mut stream: UnixStream) -> io::Result<()> {
-    // Es un canal que da un shell: solo el mismo usuario con este mismo ejecutable.
-    peer::check(&stream, &shared.exe)?;
+    // El saludo se contesta a cualquier proceso del mismo usuario (así otro nictalope reconoce a
+    // este daemon y lo puede retirar); lo demás, solo a este mismo ejecutable.
+    peer::same_user(&stream)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     match proto::read_frame(&mut stream)? {
         Some(Frame::Hello { version }) if version == proto::VERSION => {}
@@ -504,6 +568,7 @@ fn serve(shared: &Arc<Shared>, mut stream: UnixStream) -> io::Result<()> {
         _ => return Ok(()),
     }
     proto::write_frame(&mut stream, &Frame::Welcome { version: proto::VERSION, pid: std::process::id() })?;
+    peer::check(&stream, &shared.exe)?;
     match proto::read_frame(&mut stream)? {
         Some(Frame::Auth { key }) if peer::same_key(&key, &shared.key) => {}
         _ => {
@@ -526,8 +591,10 @@ fn serve(shared: &Arc<Shared>, mut stream: UnixStream) -> io::Result<()> {
         }
         Frame::Stop => {
             let all: Vec<_> = shared.sessions().drain().map(|(_, s)| s).collect();
-            for s in all {
-                s.kill();
+            // Se espera la escalada a SIGKILL: el daemon no se va dejando procesos atrás.
+            let waits: Vec<_> = all.iter().filter_map(|s| s.kill()).collect();
+            for w in waits {
+                let _ = w.join();
             }
             shared.stop.store(true, Ordering::SeqCst);
             proto::write_frame(&mut stream, &Frame::Ok)
@@ -560,18 +627,18 @@ fn stream_session(shared: &Arc<Shared>, s: &Arc<Session>, mut stream: UnixStream
         }
         let client = Client::new(conn, &stream)?;
         // Todo esto entra a la cola antes que cualquier salida nueva (el candado está tomado).
-        client.push(Frame::Ready { id: s.id, pid: s.pid, key: s.key.clone() }.encode(), None);
+        client.push(Frame::Ready { id: s.id, pid: s.pid, key: s.key.clone() }.encode());
         if replay {
             for chunk in st.ring.snapshot().chunks(proto::CHUNK) {
-                client.push(Frame::Replay(chunk.to_vec()).encode(), None);
+                client.push(Frame::Replay(chunk.to_vec()).encode());
             }
         }
-        client.push(Frame::ReplayEnd.encode(), None);
+        client.push(Frame::ReplayEnd.encode());
         if st.fg != 0 {
-            client.push(Frame::Foreground { pgid: st.fg }.encode(), None);
+            client.push(Frame::Foreground { pgid: st.fg }.encode());
         }
         if let Some(status) = st.exit {
-            client.push(Frame::Exit { status }.encode(), None);
+            client.push(Frame::Exit { status }.encode());
         }
         st.client = Some(client);
     }

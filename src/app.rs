@@ -459,18 +459,22 @@ impl App {
         app.rebuild_pets();
         app.quick_apply_config();
         app.unattended_apply_config();
+        // El daemon arranca en segundo plano (y retira uno ajeno): la interfaz no lo espera.
+        app.daemon_start(saved.as_ref());
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
         // El daemon arranca en segundo plano: el primer panel no lo espera.
-        app.daemon_prewarm();
+
         install_fonts(&ctx, &app.cfg);
         app.apply_visuals();
         app
     }
 
     fn first_frame(&mut self) {
+        // La restauración espera a que se retire un daemon ajeno (sin frenar el cuadro).
+        if self.pending_restore.is_some() && !self.daemon_startup_done() {
+            return;
+        }
         let Some(saved) = self.pending_restore.take() else { return };
-        // Un daemon de otra versión no se puede reconectar: se cierra antes de restaurar.
-        self.daemon_retire_old();
         if self.cfg.terminal.restore_sessions
             && let Some(s) = saved
         {
@@ -565,6 +569,7 @@ impl App {
             tabs: self.tabs.iter().map(|t| self.save_node(&t.root, t.focused)).collect(),
             welcomed: self.welcomed,
             language: self.lang_override.clone(),
+            daemon_notice: self.daemon_notice_seen(),
         }
     }
 
@@ -4083,6 +4088,7 @@ impl eframe::App for App {
         self.composer_ui(&ctx);
         self.settings_ui(&ctx);
         self.welcome(ui);
+        self.daemon_notice(ui);
         self.paste_confirm(ui);
         self.confirm_modal(ui);
         self.plugins_frame(ui);

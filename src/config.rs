@@ -759,6 +759,9 @@ image_previews = true           # miniatura de las imágenes pegadas junto a su 
 # Daemon: los procesos de los paneles siguen vivos al cerrar la ventana (macOS y Linux; en Windows
 # no hace nada). Al reabrir, cada panel vuelve a su lugar con lo último de su pantalla. Cerrar un
 # panel sigue matando su proceso. `nictalope daemon list` muestra lo que corre y `daemon stop` lo cierra.
+# Costo: mientras la ventana está cerrada, cualquier programa con tu usuario (también uno dentro de
+# un panel) puede conectarse y leer o escribir esos paneles; read_other_panes y send_other_panes no
+# los aíslan. Las verificaciones del daemon frenan errores, no a un proceso tuyo que lo intente.
 [daemon]
 enabled = false
 buffer_kib = 2048               # salida reciente que se guarda por panel para mostrarla al volver

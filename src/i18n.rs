@@ -183,10 +183,30 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "toast.daemon_retired",
-        "Se cerró el daemon de otra versión de nictalope: sus paneles se restauran de nuevo",
-        "Closed the daemon from another nictalope version: its panes are restored from scratch",
-        "O daemon de outra versão do nictalope foi fechado: seus painéis são restaurados do zero",
+        "Se cerró un daemon que no era de este nictalope ({why}): sus paneles se restauran de nuevo",
+        "Closed a daemon that wasn't this nictalope's ({why}): its panes are restored from scratch",
+        "Um daemon que não era deste nictalope foi fechado ({why}): seus painéis são restaurados do zero",
     ),
+    (
+        "toast.daemon_retire_failed",
+        "Hay un daemon que no es de este nictalope ({why}, pid {pid}) y no se cerró: corre `nictalope daemon stop`",
+        "There's a daemon that isn't this nictalope's ({why}, pid {pid}) and it didn't close: run `nictalope daemon stop`",
+        "Há um daemon que não é deste nictalope ({why}, pid {pid}) e ele não fechou: rode `nictalope daemon stop`",
+    ),
+    ("daemon.notice.title", "Lo que cuesta el daemon", "What the daemon costs", "O custo do daemon"),
+    (
+        "daemon.notice.body",
+        "Con [daemon] enabled, los procesos de los paneles siguen vivos al cerrar la ventana. Mientras la ventana está cerrada, cualquier programa que corra con tu usuario (también uno dentro de un panel: un script, un paquete de npm, un agente) puede conectarse al daemon y leer o escribir esos paneles: read_other_panes y send_other_panes dejan de aislarlos. Las verificaciones del daemon (tu usuario, el ejecutable, las claves) frenan errores y programas torpes, no a uno que lo intente en serio.",
+        "With [daemon] enabled, pane processes keep running when you close the window. While the window is closed, any program running as your user (including one inside a pane: a script, an npm package, an agent) can connect to the daemon and read or type into those panes: read_other_panes and send_other_panes stop isolating them. The daemon's checks (your user, the executable, the keys) stop mistakes and clumsy programs, not one that really tries.",
+        "Com [daemon] enabled, os processos dos painéis continuam vivos ao fechar a janela. Enquanto a janela está fechada, qualquer programa rodando com o seu usuário (inclusive um dentro de um painel: um script, um pacote npm, um agente) pode se conectar ao daemon e ler ou escrever nesses painéis: read_other_panes e send_other_panes deixam de isolá-los. As verificações do daemon (seu usuário, o executável, as chaves) seguram erros e programas desajeitados, não um que tente de verdade.",
+    ),
+    (
+        "daemon.notice.off",
+        "Si no lo necesitas, [daemon] enabled = false lo apaga. Más en SECURITY.md.",
+        "If you don't need it, [daemon] enabled = false turns it off. More in SECURITY.md.",
+        "Se não precisar, [daemon] enabled = false o desliga. Mais em SECURITY.md.",
+    ),
+    ("daemon.notice.ok", "Entendido", "Got it", "Entendi"),
     (
         "toast.reattached",
         "Reconectados {n} paneles que siguieron corriendo",

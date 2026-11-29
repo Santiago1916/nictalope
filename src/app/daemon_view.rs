@@ -1,6 +1,7 @@
 //! Enganches del daemon dueño de los PTY (ver daemon.rs): reconectar los paneles que siguieron
 //! vivos al reabrir, desconectar al cerrar la ventana solo los que van al estado guardado (y matar
-//! el resto), cerrar un daemon de otra versión y lo que quedó sin que ningún panel lo reclame.
+//! el resto), cerrar un daemon ajeno (otra versión u otro binario) y lo que quedó sin que ningún
+//! panel lo reclame, y avisar una vez lo que cuesta prender el daemon.
 
 use super::*;
 
@@ -10,7 +11,16 @@ pub(super) struct DaemonSide {
     reattached: usize,
     /// Ya se avisó que un panel quedó dentro de la app (el daemon no respondió).
     warned_local: bool,
+    /// Ya se mostró el aviso de lo que cuesta el daemon (va en state.json).
+    notice_seen: bool,
+    /// El arranque en segundo plano (retirar un daemon ajeno, lanzar el propio) y desde cuándo.
+    #[cfg(unix)]
+    startup: Option<(std::sync::mpsc::Receiver<crate::daemon::Startup>, Instant)>,
 }
+
+/// Lo más que la restauración espera al arranque en segundo plano.
+#[cfg(unix)]
+const STARTUP_WAIT: Duration = Duration::from_secs(8);
 
 /// Lo que guarda el estado de un panel del daemon.
 pub(super) fn saved_ref(p: &Pane) -> Option<state::DaemonRef> {
@@ -30,21 +40,85 @@ pub(super) fn to_kill_on_exit(restore: bool, saved: &[u64], all: &[u64]) -> Vec<
     all.iter().copied().filter(|id| !restore || !saved.contains(id)).collect()
 }
 
+/// Paneles del daemon para cerrar al abrir: los que nadie tiene conectados ni reclamó. Si hay otra
+/// ventana de nictalope conectada (algún panel conectado que no es nuestro), no se cierra nada: sus
+/// paneles desconectados pueden estar reconectándose.
+#[cfg(unix)]
+fn orphans(ours: &[u64], list: &[crate::daemon::SessionInfo]) -> Vec<u64> {
+    if list.iter().any(|s| s.attached && !ours.contains(&s.id)) {
+        return Vec::new();
+    }
+    list.iter().filter(|s| !s.attached && !ours.contains(&s.id)).map(|s| s.id).collect()
+}
+
 impl App {
-    /// Lanza el daemon en segundo plano al abrir la app (si está prendido).
-    pub(super) fn daemon_prewarm(&self) {
+    /// Al abrir la app: lo que recuerda el estado y el arranque en segundo plano (retira un daemon
+    /// ajeno, cuyos agentes seguirían vivos junto a los que retoma la restauración, y lanza el
+    /// propio si está prendido). Nada de eso corre en el hilo de la interfaz.
+    pub(super) fn daemon_start(&mut self, saved: Option<&State>) {
+        self.daemon.notice_seen = saved.is_some_and(|s| s.daemon_notice);
         #[cfg(unix)]
-        if self.cfg.daemon.active() {
-            crate::daemon::prewarm(&self.cfg.daemon);
+        {
+            self.daemon.startup = Some((crate::daemon::start_background(&self.cfg.daemon), Instant::now()));
         }
     }
 
-    /// Un daemon de otra versión no se puede reconectar y sus agentes seguirían vivos junto a los
-    /// que retoma la restauración: se cierra (corre aunque el daemon esté apagado en la config).
-    pub(super) fn daemon_retire_old(&mut self) {
+    /// ¿Terminó el arranque en segundo plano? La restauración lo espera (hasta [`STARTUP_WAIT`]),
+    /// así no retoma conversaciones que siguen vivas en un daemon que se está cerrando.
+    pub(super) fn daemon_startup_done(&mut self) -> bool {
         #[cfg(unix)]
-        if crate::daemon::retire_incompatible() {
-            self.toast(t("toast.daemon_retired").to_string());
+        {
+            let Some((rx, since)) = &self.daemon.startup else { return true };
+            let report = match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) if since.elapsed() < STARTUP_WAIT => {
+                    self.ctx.request_repaint_after(Duration::from_millis(30));
+                    return false;
+                }
+                Err(_) => None,
+            };
+            self.daemon.startup = None;
+            if let Some(r) = report.and_then(|r| r.retired) {
+                let key = if r.died { "toast.daemon_retired" } else { "toast.daemon_retire_failed" };
+                self.toast(tf(key, &[("why", &r.reason), ("pid", &r.pid.to_string())]));
+            }
+        }
+        true
+    }
+
+    /// Para state.json.
+    pub(super) fn daemon_notice_seen(&self) -> bool {
+        self.daemon.notice_seen
+    }
+
+    /// Una vez, al prender `[daemon] enabled`: lo que cuesta (ver «Seguridad» en daemon.rs).
+    pub(super) fn daemon_notice(&mut self, ui: &mut egui::Ui) {
+        let screenshot =
+            std::env::var_os("NICTALOPE_SCREENSHOT").is_some() && std::env::var_os("NICTALOPE_DAEMON_NOTICE").is_none();
+        if self.daemon.notice_seen || !self.cfg.daemon.active() || !self.welcomed || screenshot {
+            return;
+        }
+        let frame = egui::Frame::new()
+            .fill(self.ui.bg)
+            .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(0.5)))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(22));
+        let mut done = false;
+        let resp = egui::Modal::new(Id::unique("daemon-notice")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(460.0);
+            ui.label(ui_kit::bold(t("daemon.notice.title"), 17.0).color(self.ui.accent));
+            ui.add_space(8.0);
+            ui.label(RichText::new(t("daemon.notice.body")).size(12.5).color(self.ui.text));
+            ui.add_space(6.0);
+            ui.label(RichText::new(t("daemon.notice.off")).size(11.5).color(self.ui.muted));
+            ui.add_space(12.0);
+            if ui.button(RichText::new(t("daemon.notice.ok")).size(12.5)).clicked() {
+                done = true;
+            }
+        });
+        if done || resp.should_close() {
+            self.daemon.notice_seen = true;
+            self.save_state(true);
         }
     }
 
@@ -129,10 +203,8 @@ impl App {
         #[cfg(unix)]
         {
             let ours: Vec<u64> = self.panes.values().filter_map(|p| p.daemon_id).collect();
-            for s in crate::daemon::list() {
-                if !s.attached && !ours.contains(&s.id) {
-                    crate::daemon::kill_in_background(s.id);
-                }
+            for id in orphans(&ours, &crate::daemon::list()) {
+                crate::daemon::kill_in_background(id);
             }
         }
     }
@@ -141,6 +213,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::to_kill_on_exit;
+
+    #[cfg(unix)]
+    #[test]
+    fn orphans_spare_another_live_window() {
+        use crate::daemon::SessionInfo;
+        let s = |id, attached| SessionInfo { id, attached, ..Default::default() };
+        // Sola: se cierra lo desconectado que no es nuestro.
+        assert_eq!(super::orphans(&[1], &[s(1, true), s(2, false)]), vec![2]);
+        // Con otra ventana conectada (el 3), no se toca nada.
+        assert!(super::orphans(&[1], &[s(1, true), s(2, false), s(3, true)]).is_empty());
+    }
 
     #[test]
     fn exit_kills_what_nobody_will_reclaim() {

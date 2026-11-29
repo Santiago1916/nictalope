@@ -23,6 +23,9 @@ pub struct State {
     /// Idioma elegido en la app (gana sobre `[ui] language`).
     #[serde(default)]
     pub language: Option<String>,
+    /// Ya se avisó lo que cuesta prender el daemon (`[daemon] enabled`).
+    #[serde(default)]
+    pub daemon_notice: bool,
 }
 
 /// Tema y mascotas que versiones anteriores guardaban en `state.json`.
@@ -280,6 +283,6 @@ mod tests {
         let old = r#"{"version":1,"active":0,"tabs":[{"kind":"leaf","cwd":null,"command":null,"agent":null,"session_id":null,"focused":true}]}"#;
         let s: State = serde_json::from_str(old).unwrap();
         assert!(matches!(&s.tabs[0], SavedNode::Leaf { daemon: None, .. }));
-        assert!(!serde_json::to_string(&s).unwrap().contains("daemon"));
+        assert!(!serde_json::to_string(&s).unwrap().contains("\"daemon\""));
     }
 }

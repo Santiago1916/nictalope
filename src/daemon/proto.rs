@@ -5,7 +5,7 @@
 //! Cada conexión empieza con `Hello` (la versión del cliente) y el daemon contesta `Welcome` con la
 //! suya; si no coinciden, contesta `Error` y cierra. **`Hello`, `Welcome` y `Error` no cambian
 //! nunca** (tipo y forma): así una app nueva siempre reconoce a un daemon viejo y lo puede cerrar
-//! (ver `retire_incompatible` en daemon.rs). Después va `Auth` con la clave del daemon y **un**
+//! (ver `retire_in` en daemon.rs). Después va `Auth` con la clave del daemon y **un**
 //! pedido: `List`, `Kill` y `Stop` se contestan y la conexión termina; `Spawn` y `Attach` (este
 //! con la clave del panel que dio `Ready`) la vuelven el canal de ese panel (`Ready`, la
 //! repetición de la pantalla, `ReplayEnd` y después `Data`/`Input`/`Resize` hasta que una de las

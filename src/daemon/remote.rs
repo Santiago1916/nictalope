@@ -92,47 +92,77 @@ pub struct RemotePty {
 pub enum Probe {
     /// No hay daemon escuchando.
     Missing,
-    /// Habla nuestro protocolo: el socket queda listo para `Auth` y un pedido.
+    /// Este mismo nictalope, con el mismo protocolo: el socket queda listo para `Auth` y un pedido.
     Ready(UnixStream),
     /// Un nictalope de otra versión (su pid, para cerrarlo con SIGTERM).
     Incompatible { pid: i32, reason: String },
+    /// Un daemon con nuestro protocolo lanzado por **otro** binario (otra ruta: la app instalada
+    /// contra un worktree, un zip en otra carpeta), o uno cuyo ejecutable no se pudo ver. No se
+    /// le habla, pero se lo puede retirar.
+    Foreign { pid: i32, exe: Option<PathBuf> },
 }
 
-/// Saluda al daemon: comprueba que del otro lado esté el mismo usuario con este mismo ejecutable
-/// y compara versiones. El saludo no cambia entre versiones (ver proto.rs).
+impl Probe {
+    /// Pid de un daemon que no es para nosotros (otra versión u otro binario).
+    pub fn stranger(&self) -> Option<(i32, String)> {
+        match self {
+            Probe::Incompatible { pid, reason } => Some((*pid, reason.clone())),
+            Probe::Foreign { pid, exe } => Some((
+                *pid,
+                match exe {
+                    Some(e) => format!("otro binario: {}", e.display()),
+                    None => "un binario que no se pudo ver".into(),
+                },
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// Saluda al daemon. Reconocerlo pide poco (mismo usuario, saludo congelado, socket en la carpeta
+/// 0700); confiar en él para el tráfico pide además que corra este mismo ejecutable.
 pub fn probe(dir: &Path) -> io::Result<Probe> {
     let sock = match UnixStream::connect(dir.join(super::SOCKET)) {
         Ok(s) => s,
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Ok(Probe::Missing),
         Err(e) => return Err(e),
     };
-    let pid = peer::check(&sock, &peer::own_exe()?)?;
+    let pid = peer::same_user(&sock)?;
     sock.set_read_timeout(Some(Duration::from_secs(5)))?;
     sock.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut s = &sock;
     proto::write_frame(&mut s, &Frame::Hello { version: proto::VERSION })?;
     match proto::read_frame(&mut s) {
-        Ok(Some(Frame::Welcome { version, .. })) if version == proto::VERSION => Ok(Probe::Ready(sock)),
-        Ok(Some(Frame::Welcome { version, .. })) => Ok(Probe::Incompatible { pid, reason: format!("protocolo {version}") }),
-        Ok(Some(Frame::Error(e))) => Ok(Probe::Incompatible { pid, reason: e }),
-        Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "respuesta inesperada del daemon")),
-        Err(e) => Err(e),
+        Ok(Some(Frame::Welcome { version, .. })) if version == proto::VERSION => {}
+        Ok(Some(Frame::Welcome { version, .. })) => {
+            return Ok(Probe::Incompatible { pid, reason: format!("protocolo {version}") });
+        }
+        Ok(Some(Frame::Error(e))) => return Ok(Probe::Incompatible { pid, reason: e }),
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "respuesta inesperada del daemon")),
+        Err(e) => return Err(e),
     }
+    // Un ejecutable que no se puede ver (proc_pidpath falla) no es «no hay daemon»: es uno ajeno.
+    Ok(match peer::runs(pid, &peer::own_exe()?) {
+        Ok((true, _)) => Probe::Ready(sock),
+        Ok((false, exe)) => Probe::Foreign { pid, exe: Some(exe) },
+        Err(_) => Probe::Foreign { pid, exe: None },
+    })
 }
 
 /// Conecta, saluda y se identifica con la clave del daemon.
 pub fn connect(dir: &Path) -> io::Result<UnixStream> {
-    match probe(dir)? {
+    let probe = probe(dir)?;
+    if let Some((_, reason)) = probe.stranger() {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, format!("hay un daemon que no es de este nictalope ({reason})")));
+    }
+    match probe {
         Probe::Ready(sock) => {
             let key = peer::read_key(&dir.join(super::KEY))?;
             let mut s = &sock;
             proto::write_frame(&mut s, &Frame::Auth { key })?;
             Ok(sock)
         }
-        Probe::Missing => Err(io::Error::new(io::ErrorKind::NotFound, "el daemon no está corriendo")),
-        Probe::Incompatible { reason, .. } => {
-            Err(io::Error::new(io::ErrorKind::Unsupported, format!("hay un daemon de otra versión ({reason})")))
-        }
+        _ => Err(io::Error::new(io::ErrorKind::NotFound, "el daemon no está corriendo")),
     }
 }
 

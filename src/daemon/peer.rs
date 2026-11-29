@@ -1,11 +1,14 @@
 //! Quién está del otro lado del socket, y las claves del daemon (ver «Seguridad» en daemon.rs).
 //!
-//! - [`check`]: el par es del mismo usuario **y** corre este mismo ejecutable (macOS:
-//!   `LOCAL_PEERPID` + `proc_pidpath`; Linux: `SO_PEERCRED` + `/proc/<pid>/exe`). Así un script o
-//!   un paquete de npm que corre en un panel no puede hablar el protocolo por su cuenta: tendría que
-//!   pasar por el binario de nictalope, que solo deja listar, matar y parar.
+//! - [`same_user`]: el par es del mismo usuario (alcanza para el saludo y para reconocer y retirar
+//!   un daemon de otra versión o de otro binario).
+//! - [`check`]: además corre este mismo ejecutable (macOS: `LOCAL_PEERPID` + `proc_pidpath`;
+//!   Linux: `SO_PEERCRED` + `/proc/<pid>/exe`), para el tráfico de verdad.
 //! - La clave del daemon vive en `<carpeta>/key` (0600, sin seguir enlaces) y nunca va al entorno
 //!   de los paneles; la de cada panel sale en `Ready` y la guarda state.json.
+//!
+//! Nada de esto es una barrera contra un proceso del mismo usuario (ver «Seguridad» en
+//! daemon.rs): solo sube la vara contra errores y procesos torpes.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -88,30 +91,31 @@ pub fn own_exe() -> io::Result<PathBuf> {
     std::env::current_exe().map(normal)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Solo en tests: el lado cliente acepta un par que no es nictalope (un daemon falso en perl).
-    pub static TRUST_ANY_EXE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// El par es del mismo usuario y corre este mismo ejecutable. Devuelve su pid.
-pub fn check(s: &UnixStream, exe: &Path) -> io::Result<i32> {
+/// El par es del mismo usuario. Devuelve su pid.
+pub fn same_user(s: &UnixStream) -> io::Result<i32> {
     let (uid, pid) = cred(s)?;
     if uid != unsafe { libc::getuid() } {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "el par es de otro usuario"));
     }
-    #[cfg(test)]
-    if TRUST_ANY_EXE.with(|t| t.get()) {
-        return Ok(pid);
-    }
-    let theirs = normal(exe_of(pid)?);
-    if theirs != exe {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("el par no es este nictalope ({})", theirs.display()),
-        ));
-    }
     Ok(pid)
+}
+
+/// ¿El proceso `pid` corre `exe`? `Err` si no se pudo saber (que no es lo mismo que «no»).
+pub fn runs(pid: i32, exe: &Path) -> io::Result<(bool, PathBuf)> {
+    let theirs = normal(exe_of(pid)?);
+    Ok((theirs == exe, theirs))
+}
+
+/// El par es del mismo usuario y corre este mismo ejecutable. Devuelve su pid.
+pub fn check(s: &UnixStream, exe: &Path) -> io::Result<i32> {
+    let pid = same_user(s)?;
+    match runs(pid, exe) {
+        Ok((true, _)) => Ok(pid),
+        Ok((false, theirs)) => {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("el par no es este nictalope ({})", theirs.display())))
+        }
+        Err(e) => Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("no se sabe qué corre el par: {e}"))),
+    }
 }
 
 /// Clave nueva (256 bits del generador del sistema, en hexadecimal).
