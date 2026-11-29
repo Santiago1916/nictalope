@@ -20,31 +20,50 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-apple-silicon, os: macos-latest }
-          - { name: macos-intel, os: macos-15-intel }
-          - { name: linux, os: ubuntu-latest }
-          - { name: windows, os: windows-latest }
+          - { name: macos-apple-silicon, os: macos-latest, target: "", cargo_args: "", bin_dir: target/release, upload_bin: true }
+          # `macos-15-intel` tardaba 13–19 min por PR; en Apple Silicon se compila para x86_64 y los
+          # tests e `--export-icon` corren el binario Intel real bajo Rosetta 2.
+          - { name: macos-intel, os: macos-latest, target: x86_64-apple-darwin, cargo_args: "--target x86_64-apple-darwin", bin_dir: target/x86_64-apple-darwin/release, upload_bin: false }
+          - { name: linux, os: ubuntu-latest, target: "", cargo_args: "", bin_dir: target/release, upload_bin: true }
+          - { name: windows, os: windows-latest, target: "", cargo_args: "", bin_dir: target/release, upload_bin: true }
     runs-on: ${{ matrix.os }}
+    env:
+      # Sin debuginfo pesada en dev/test: enlaza más rápido y achica el caché de `target/`.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      # `Cargo.toml` deja `lto = "fat"` y `codegen-units = 1` para los binarios finales del release
+      # (`build-release.yml`). En cada PR eso re-optimizaba todo el grafo en un solo hilo (3–9 min);
+      # sin LTO el binario `--release` sigue optimizado para `ui` y enlaza en segundos con caché.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - name: Target x86_64 y Rosetta 2
+        if: matrix.target != ''
+        run: |
+          rustup target add "${{ matrix.target }}"
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: build-${{ matrix.name }}
       - name: Dependencias de Linux (X11, Wayland)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - name: Formato
         if: runner.os == 'Linux'
         run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - run: cargo build --release
+      - run: cargo clippy --all-targets ${{ matrix.cargo_args }} -- -D warnings
+      - run: cargo test ${{ matrix.cargo_args }}
+      - run: cargo build --release ${{ matrix.cargo_args }}
       - name: El binario arranca y exporta su ícono
         shell: bash
         run: |
-          bin=target/release/nictalope
-          [[ "$RUNNER_OS" == "Windows" ]] && bin=target/release/nictalope.exe
+          bin="${{ matrix.bin_dir }}/nictalope"
+          [[ "$RUNNER_OS" == "Windows" ]] && bin="$bin.exe"
           "$bin" --export-icon icon-check.png 64
           test -s icon-check.png
       - name: Validador de commits
@@ -54,6 +73,7 @@ jobs:
           ! scripts/check-commit.sh "cambios varios"
       # El job `ui` prueba este mismo binario (no vuelve a compilar).
       - name: Binario para la prueba de la interfaz
+        if: matrix.upload_bin
         uses: actions/upload-artifact@v6
         with:
           name: bin-${{ matrix.name }}

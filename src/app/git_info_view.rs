@@ -11,6 +11,8 @@ use crate::git_info::{Checks, GitConfig, PaneGit, Req, Watcher};
 pub(super) struct GitSide {
     watcher: Option<Watcher>,
     indexer: Option<Arc<crate::metrics::Indexer>>,
+    last_roots_at: Option<Instant>,
+    last_reqs: Vec<Req>,
 }
 
 impl App {
@@ -18,8 +20,8 @@ impl App {
         &self.cfg.sidebar.git
     }
 
-    /// Le pasa al hilo los paneles abiertos (carpeta y procesos). Se llama al dibujar el sidebar:
-    /// es barato (copiar una lista corta); lo lento pasa en el hilo.
+    /// Le pasa al hilo los paneles abiertos (carpeta y procesos descendientes del shell). Evita
+    /// canonicalizar rutas de métricas y tomar el candado si no cambió nada desde el último cuadro.
     pub(super) fn git_sync(&mut self) {
         let cfg = self.cfg.sidebar.git.clone();
         if !cfg.any() {
@@ -27,27 +29,39 @@ impl App {
             return;
         }
         if cfg.cost {
-            let roots = crate::metrics::roots(&self.cfg);
-            if self.git.indexer.as_ref().is_none_or(|i| i.roots != roots) {
-                self.git.indexer = Some(crate::metrics::shared_indexer(&self.cfg, &self.ctx));
+            let due = self.git.indexer.is_none() || self.git.last_roots_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+            if due {
+                self.git.last_roots_at = Some(Instant::now());
+                let roots = crate::metrics::roots(&self.cfg);
+                if self.git.indexer.as_ref().is_none_or(|i| i.roots != roots) {
+                    self.git.indexer = Some(crate::metrics::shared_indexer(&self.cfg, &self.ctx));
+                    self.git.last_reqs.clear();
+                }
             }
-        } else {
-            self.git.indexer = None;
+        } else if self.git.indexer.take().is_some() {
+            self.git.last_reqs.clear();
         }
-        let watcher = self.git.watcher.get_or_insert_with(|| Watcher::spawn(self.ctx.clone()));
         let mut reqs = Vec::new();
         for tab in &self.tabs {
             for id in leaves(&tab.root) {
                 let proc = self.procs.get(&id);
+                // `pids[0]` es el propio shell del panel (nunca abre puertos TCP); solo importan sus hijos.
                 reqs.push(Req {
                     pane: id,
                     cwd: proc.and_then(|p| p.cwd.clone()),
-                    pids: proc.map(|p| p.pids.clone()).unwrap_or_default(),
+                    pids: proc.map(|p| p.pids.iter().skip(1).copied().collect()).unwrap_or_default(),
                 });
             }
         }
-        let shared = self.git.indexer.as_ref().map(|i| i.shared.clone());
-        watcher.request(reqs, &cfg, &self.cfg.metrics.prices, shared);
+        let watcher = self.git.watcher.get_or_insert_with(|| {
+            self.git.last_reqs.clear();
+            Watcher::spawn(self.ctx.clone())
+        });
+        if reqs != self.git.last_reqs {
+            self.git.last_reqs = reqs.clone();
+            let shared = self.git.indexer.as_ref().map(|i| i.shared.clone());
+            watcher.request(reqs, &cfg, &self.cfg.metrics.prices, shared);
+        }
     }
 
     /// Lo que hay que mostrar de un panel, filtrado por lo que está prendido en la config.

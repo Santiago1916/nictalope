@@ -11,7 +11,7 @@
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -165,7 +165,7 @@ enum Msg {
 
 /// Una grabación en curso: el hilo escritor y por dónde se le manda.
 pub struct Recorder {
-    tx: Option<Sender<Msg>>,
+    tx: Option<SyncSender<Msg>>,
     handle: Option<JoinHandle<io::Result<()>>>,
     pub path: PathBuf,
     pub input: bool,
@@ -186,7 +186,7 @@ impl Recorder {
         writeln!(out, "{}", header.to_json())?;
         out.flush()?;
         let started = Instant::now();
-        let (tx, rx) = mpsc::channel::<Msg>();
+        let (tx, rx) = mpsc::sync_channel::<Msg>(512);
         let handle = std::thread::Builder::new().name("nictalope-rec".into()).spawn(move || {
             let mut text = Utf8Stream::default();
             let mut keys = Utf8Stream::default();
@@ -227,7 +227,7 @@ impl Recorder {
 
     fn send(&self, msg: Msg) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(msg);
+            let _ = tx.try_send(msg);
         }
     }
 

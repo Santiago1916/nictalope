@@ -90,6 +90,8 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 const START: &[u8] = b"\x1b]7501;";
 /// Una secuencia más larga que esto no es nuestra (o se cortó): se descarta.
 const MAX_LEN: usize = 8192;
+/// Tope de avisos pendientes en la cola global (si la ventana está minimizada o un proceso inunda).
+const MAX_QUEUE: usize = 64;
 
 /// Encuentra las secuencias OSC 7501 en la salida, aunque lleguen partidas entre lecturas.
 #[derive(Default)]
@@ -101,8 +103,16 @@ impl Scanner {
     /// Los cuerpos de las secuencias completas que trae `bytes` (lo que va entre `7501;` y el BEL).
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
         let mut found = Vec::new();
-        if self.pending.is_empty() && !bytes.contains(&0x1b) {
-            return found;
+        if self.pending.is_empty() {
+            if !bytes.contains(&0x1b) {
+                return found;
+            }
+            if find(bytes, START).is_none() {
+                if let Some(k) = (1..START.len()).rev().find(|&k| bytes.ends_with(&START[..k])) {
+                    self.pending.extend_from_slice(&START[..k]);
+                }
+                return found;
+            }
         }
         let mut data = std::mem::take(&mut self.pending);
         data.extend_from_slice(bytes);
@@ -172,8 +182,15 @@ impl Watch {
             }
         }
         let reports: Vec<Report> = found.iter().filter_map(|p| parse(p)).collect();
+        if reports.is_empty() {
+            return;
+        }
         if let Ok(mut q) = QUEUE.lock() {
             q.extend(reports.into_iter().map(|r| (self.pane, r)));
+            if q.len() > MAX_QUEUE {
+                let drop_n = q.len() - MAX_QUEUE;
+                q.drain(..drop_n);
+            }
         }
         self.ctx.request_repaint();
     }
@@ -348,6 +365,14 @@ mod tests {
         assert!(s.feed(&vec![b'a'; MAX_LEN * 2]).is_empty());
         assert!(s.pending.is_empty());
         assert_eq!(s.feed(WORKING), vec!["state=working:app=antigravity".to_string()]);
+    }
+
+    #[test]
+    fn ansi_colors_without_agy_osc_do_not_allocate_pending() {
+        let mut s = Scanner::default();
+        let colored = b"\x1b[32mhello\x1b[0m \x1b[1;34mworld\x1b[0m\n".repeat(512);
+        assert!(s.feed(&colored).is_empty());
+        assert_eq!(s.pending.capacity(), 0);
     }
 
     /// La pantalla del prompt de agy 1.5.20 para un comando.

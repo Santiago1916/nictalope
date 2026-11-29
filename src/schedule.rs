@@ -561,7 +561,27 @@ pub fn read_log(limit: usize) -> Vec<Record> {
 }
 
 fn read_log_from(path: &std::path::Path, limit: usize) -> Vec<Record> {
-    let Ok(f) = std::fs::File::open(path) else { return Vec::new() };
+    use std::io::{Seek, SeekFrom};
+    if limit == 0 {
+        return Vec::new();
+    }
+    let Ok(mut f) = std::fs::File::open(path) else { return Vec::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    // Para la vista (`limit` chico, p. ej. 12) basta con leer el tramo final en vez de todo el archivo.
+    let tail_window = if limit < 1024 { (limit as u64).saturating_mul(1024).max(16 * 1024) } else { len };
+    if len > tail_window && f.seek(SeekFrom::Start(len - tail_window)).is_ok() {
+        let mut buf = Vec::with_capacity(tail_window as usize);
+        if f.read_to_end(&mut buf).is_ok() {
+            let start = buf.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+            let tail: Vec<Record> =
+                String::from_utf8_lossy(&buf[start..]).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            if tail.len() >= limit {
+                let skip = tail.len() - limit;
+                return tail.into_iter().skip(skip).collect();
+            }
+        }
+        let _ = f.seek(SeekFrom::Start(0));
+    }
     let all: Vec<Record> =
         std::io::BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok()).collect();
     let skip = all.len().saturating_sub(limit);
@@ -951,21 +971,49 @@ struct State {
 }
 
 impl State {
-    /// Lo atendido y lo último de cada entrada, según el registro.
-    fn load_log(&mut self) {
-        self.handled.clear();
-        self.last.clear();
-        for r in read_log(usize::MAX) {
-            if r.id.is_empty() {
-                continue;
-            }
-            if let Some(s) = r.slot {
-                let h = self.handled.entry(r.id.clone()).or_insert(s);
-                *h = (*h).max(s);
-            }
-            self.last.insert(r.id.clone(), r);
+    fn apply_record(&mut self, r: Record) {
+        if r.id.is_empty() {
+            return;
         }
-        self.log_len = log_len();
+        if let Some(s) = r.slot {
+            let h = self.handled.entry(r.id.clone()).or_insert(s);
+            *h = (*h).max(s);
+        }
+        self.last.insert(r.id.clone(), r);
+    }
+
+    /// Lee desde `self.log_len` si el registro solo creció; si se compactó (`len < log_len`), relee entero.
+    fn load_log(&mut self) {
+        use std::io::{Seek, SeekFrom};
+        let path = log_path();
+        let Ok(mut f) = std::fs::File::open(&path) else {
+            self.handled.clear();
+            self.last.clear();
+            self.log_len = 0;
+            return;
+        };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < self.log_len || self.log_len == 0 {
+            self.handled.clear();
+            self.last.clear();
+            self.log_len = 0;
+        }
+        if len == self.log_len || f.seek(SeekFrom::Start(self.log_len)).is_err() {
+            return;
+        }
+        let mut reader = std::io::BufReader::new(f.take(len - self.log_len));
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_line(&mut line) else { break };
+            if n == 0 || !line.ends_with('\n') {
+                break;
+            }
+            self.log_len += n as u64;
+            if let Ok(r) = serde_json::from_str::<Record>(&line) {
+                self.apply_record(r);
+            }
+        }
     }
 }
 
@@ -1717,5 +1765,32 @@ cwd = "~/proyecto"
         assert_eq!(out.lines().count(), OUT_LINES);
         assert!(!out.contains("uno"));
         assert!(!out.contains(&"a".repeat(36)));
+    }
+
+    #[test]
+    fn read_log_tail_returns_exact_last_records_from_large_file() {
+        let path = std::env::temp_dir().join(format!("nictalope-schedlog-{}", uuid::Uuid::new_v4().simple()));
+        let mut raw = String::new();
+        for i in 0..400 {
+            let rec = Record {
+                ts: 1_700_000_000 + i,
+                id: format!("job-{i}"),
+                name: "daily".into(),
+                slot: Some(i),
+                kind: "fired".into(),
+                ok: true,
+                code: Some(0),
+                out: "ok ".repeat(40),
+                ms: 10,
+            };
+            raw.push_str(&serde_json::to_string(&rec).unwrap());
+            raw.push('\n');
+        }
+        std::fs::write(&path, raw).unwrap();
+        let last = read_log_from(&path, 12);
+        assert_eq!(last.len(), 12);
+        assert_eq!(last.first().unwrap().id, "job-388");
+        assert_eq!(last.last().unwrap().id, "job-399");
+        let _ = std::fs::remove_file(&path);
     }
 }

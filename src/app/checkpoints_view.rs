@@ -47,6 +47,15 @@ pub(super) struct Checkpoints {
     dev_confirm: bool,
 }
 
+impl Checkpoints {
+    pub(super) fn forget(&mut self, id: PaneId) {
+        self.seen.remove(&id);
+        if self.view.as_ref().is_some_and(|v| v.pane == id) {
+            self.view = None;
+        }
+    }
+}
+
 /// La ventana abierta.
 struct CpView {
     pane: PaneId,

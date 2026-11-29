@@ -114,9 +114,141 @@ pub struct Detector {
     turn: Option<i64>,
 }
 
+#[derive(Deserialize)]
+struct StuckLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    timestamp: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    is_sidechain: bool,
+    #[serde(rename = "isMeta", default)]
+    is_meta: bool,
+    #[serde(rename = "isCompactSummary", default)]
+    is_compact: bool,
+    message: Option<StuckMessage>,
+}
+
+#[derive(Deserialize)]
+struct StuckMessage {
+    id: Option<String>,
+    usage: Option<StuckUsage>,
+    content: Option<crate::reader::ContentBlocks<StuckBlock>>,
+}
+
+#[derive(Deserialize)]
+struct StuckUsage {
+    output_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct StuckBlock {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+    id: Option<String>,
+    name: Option<String>,
+    input: Option<Value>,
+    tool_use_id: Option<String>,
+}
+
+const MAX_SEEN_TOOLS: usize = 512;
+
+fn might_have_error(line: &str) -> bool {
+    line.contains("\"is_error\"") && line.contains("true")
+}
+
 impl Detector {
     /// Procesa una línea JSONL del transcript.
     pub fn feed(&mut self, line: &str) {
+        if !line.contains("\"user\"") && !line.contains("\"assistant\"") {
+            return;
+        }
+        // Si no hay `is_error: true`, se descarta el `content` de `tool_result` sin asignarlo en el heap.
+        if might_have_error(line) {
+            self.feed_error_line(line);
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<StuckLine>(line) else { return };
+        if v.is_sidechain || v.is_meta || v.is_compact {
+            return;
+        }
+        let ts = v.timestamp.as_deref().and_then(parse_ts);
+        let Some(msg) = v.message else { return };
+        match v.kind.as_deref() {
+            Some("user") => {
+                let prompt = match &msg.content {
+                    Some(crate::reader::ContentBlocks::Text(s)) => s.clone(),
+                    Some(crate::reader::ContentBlocks::Blocks(items)) => items
+                        .iter()
+                        .filter(|b| b.kind.as_deref() == Some("text"))
+                        .filter_map(|b| b.text.as_deref())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                };
+                if !crate::reader::is_noise(&prompt) {
+                    self.new_turn(ts);
+                }
+                self.touch(ts);
+                if let Some(crate::reader::ContentBlocks::Blocks(items)) = msg.content {
+                    for b in items.into_iter().filter(|b| b.kind.as_deref() == Some("tool_result")) {
+                        let tool = b.tool_use_id.as_deref().and_then(|id| self.pending.remove(id)).unwrap_or_default();
+                        let edit = EDIT_TOOLS.contains(&tool.as_str());
+                        self.push_result(Outcome { err: None, tool, text: String::new() });
+                        if edit {
+                            self.on_edit();
+                        }
+                    }
+                }
+            }
+            Some("assistant") => {
+                self.touch(ts);
+                if let Some(out) = msg.usage.and_then(|u| u.output_tokens) {
+                    let id = msg.id.unwrap_or_default();
+                    match &mut self.msg {
+                        Some((cur, counted)) if *cur == id && !id.is_empty() => {
+                            self.out_tokens += out.saturating_sub(*counted);
+                            *counted = (*counted).max(out);
+                        }
+                        _ => {
+                            self.out_tokens += out;
+                            self.msg = Some((id, out));
+                        }
+                    }
+                }
+                if let Some(crate::reader::ContentBlocks::Blocks(items)) = msg.content {
+                    for b in items.into_iter().filter(|b| b.kind.as_deref() == Some("tool_use")) {
+                        let id = b.id.unwrap_or_default();
+                        if !id.is_empty() && !self.seen.insert(id.clone()) {
+                            continue;
+                        }
+                        if self.seen.len() > MAX_SEEN_TOOLS {
+                            self.seen.clear();
+                            if !id.is_empty() {
+                                self.seen.insert(id.clone());
+                            }
+                        }
+                        let tool = b.name.unwrap_or_else(|| "?".into());
+                        let input = b.input.unwrap_or(Value::Null);
+                        let sig = fnv(&format!("{tool}\u{1}{input}"));
+                        self.calls.push_back(Call { sig, tool: tool.clone(), summary: summarize(&input) });
+                        if self.calls.len() > 64 {
+                            self.calls.pop_front();
+                        }
+                        if !id.is_empty() {
+                            if self.pending.len() >= MAX_SEEN_TOOLS {
+                                self.pending.clear();
+                            }
+                            self.pending.insert(id, tool);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn feed_error_line(&mut self, line: &str) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         // Los subagentes y los mensajes internos no son parte del turno que ves.
         if v["isSidechain"] == true || v["isMeta"] == true || v["isCompactSummary"] == true {
@@ -281,11 +413,21 @@ fn summarize(input: &Value) -> String {
 
 /// Corta en `max` caracteres, sin partir un secreto: un pedazo ya no se reconoce y quedaría a la
 /// vista aunque se tape (ver `Stuck::shown`). Si el corte cae dentro de uno, se corta antes.
+/// Solo escanea una ventana corta alrededor de `cut` en vez de megabytes enteros.
 fn clip(s: &str, max: usize) -> String {
     let s = s.trim();
     let Some((mut cut, _)) = s.char_indices().nth(max) else { return s.to_string() };
-    if let Some(f) = crate::secrets_guard::find(s).into_iter().find(|f| f.range.start < cut && cut < f.range.end) {
-        cut = f.range.start;
+    if let Some(pem) = s[..cut].rfind("-----BEGIN ")
+        && s[pem..cut].contains("PRIVATE KEY-----")
+        && !s[pem..cut].contains("-----END ")
+    {
+        cut = pem;
+    } else {
+        let extra = s[cut..].find(char::is_whitespace).unwrap_or_else(|| (s.len() - cut).min(512));
+        let end = s.floor_char_boundary((cut + extra.min(512)).min(s.len()));
+        if let Some(f) = crate::secrets_guard::find(&s[..end]).into_iter().find(|f| f.range.start < cut && cut < f.range.end) {
+            cut = f.range.start;
+        }
     }
     format!("{}…", s[..cut].trim_end())
 }
@@ -785,5 +927,28 @@ mod tests {
         assert_eq!(cfg.stuck, StuckConfig::default());
         let off: crate::config::Config = toml::from_str("[stuck]\nenabled = false\nrepeats = 6").unwrap();
         assert!(!off.stuck.enabled && off.stuck.repeats == 6 && off.stuck.errors == 4);
+    }
+
+    #[test]
+    fn detector_bounds_seen_tools_and_clips_large_text_fast() {
+        let mut d = Detector::default();
+        for i in 0..700 {
+            let line = json!({
+                "type": "assistant",
+                "timestamp": "2026-11-29T10:00:00Z",
+                "message": {
+                    "id": format!("m{i}"),
+                    "content": [{"type": "tool_use", "id": format!("tu_{i}"), "name": "Read", "input": {"file_path": "a.rs"}}]
+                }
+            })
+            .to_string();
+            d.feed(&line);
+        }
+        assert!(d.seen.len() <= MAX_SEEN_TOOLS);
+        assert!(d.pending.len() <= MAX_SEEN_TOOLS);
+
+        let huge = format!("{} fin", "palabra ".repeat(50_000));
+        let clipped = clip(&huge, 400);
+        assert!(clipped.ends_with('…') && clipped.chars().count() <= 401);
     }
 }

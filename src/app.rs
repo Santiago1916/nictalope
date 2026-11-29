@@ -704,7 +704,10 @@ impl App {
     }
 
     fn tip_card(&mut self, ui: &mut egui::Ui) {
-        if self.tip_since.elapsed() > Duration::from_secs(45) {
+        if self.window_focus
+            && self.last_user_input.elapsed() < Duration::from_secs(15)
+            && self.tip_since.elapsed() > Duration::from_secs(45)
+        {
             self.tip_idx = (self.tip_idx + 1) % TIPS.len();
             self.tip_since = Instant::now();
         }
@@ -1366,6 +1369,24 @@ impl App {
             b.tokens.revoke(id);
         }
         self.procs.remove(&id);
+        self.scroll_acc.remove(&id);
+        self.drafts.remove(&id);
+        if self.composer.as_ref().is_some_and(|c| c.pane == id) {
+            self.composer = None;
+        }
+        secrets_view::forget_pane(&mut self.guard.held, id);
+        self.guard.screen.forget_pane(id);
+        self.checkpoints.forget(id);
+        self.a11y.remove(id);
+        if self.review_kept.as_ref().is_some_and(|(p, _)| *p == id) {
+            self.review_kept = None;
+        }
+        if self.hints.as_ref().is_some_and(|(p, _)| *p == id) {
+            self.hints = None;
+        }
+        if self.search_pane == Some(id) {
+            self.search_pane = None;
+        }
         self.images_forget(id);
         self.orch_forget(id);
         self.attempts_forget(id);
@@ -1775,6 +1796,8 @@ impl App {
                 q.five_hour = window("five_hour");
                 q.seven_day = window("seven_day");
                 // Aviso una vez por ventana al pasar el 80 %.
+                let now_s = crate::flight::now_ms() / 1000;
+                self.quota_warned.retain(|&(_, r)| r == 0 || r >= now_s);
                 for (key, label, value) in [("5h", "quota.window5", q.five_hour), ("7d", "quota.window7", q.seven_day)] {
                     if let Some((pct, reset)) = value
                         && pct >= 80.0
@@ -2037,14 +2060,31 @@ impl App {
             }
             any_working |= p.status == Status::Working;
         }
-        if !self.pets.is_empty() {
-            let fps = self.cfg.pet.fps.clamp(1.0, 60.0);
-            let ms = if window_focused { (1000.0 / fps) as u64 } else { 1000 };
-            self.ctx.request_repaint_after(Duration::from_millis(ms));
+        let terminals_shown = !self.ide_diff_visible()
+            && self.review.is_none()
+            && !self.comparing()
+            && self.reader.is_none()
+            && self.metrics.is_none()
+            && self.flight.is_none()
+            && !self.schedule_open();
+        let pets_visible =
+            !self.pets.is_empty() && if self.cfg.pet.place == "terminal" { terminals_shown } else { self.sidebar_visible };
+        if pets_visible && self.cfg.ui.animations && window_focused {
+            let now = self.ctx.input(|i| i.time);
+            let mood = self.pet_mood(window_focused);
+            let fx = self.pets.iter().any(|p| p.is_active_fx(now));
+            let idle_for = self.last_user_input.elapsed();
+            let sleep_after = Duration::from_secs(self.cfg.pet.sleep_after_secs);
+            if matches!(mood, Mood::Working | Mood::Done) || fx || idle_for < Duration::from_secs(3) {
+                let fps = self.cfg.pet.fps.clamp(1.0, 60.0);
+                self.ctx.request_repaint_after(Duration::from_millis((1000.0 / fps) as u64));
+            } else if mood != Mood::Sleeping && idle_for < sleep_after {
+                self.ctx.request_repaint_after(sleep_after - idle_for);
+            }
         }
         if any_working {
-            // Con animaciones, el punto de estado late (~20 fps); sin ellas basta con revisar cada 0,5 s.
-            let ms = if self.cfg.ui.animations && window_focused { 50 } else { 500 };
+            // Con animaciones y sidebar visible, el punto de estado late (~20 fps); si no, cada 0,5 s.
+            let ms = if self.cfg.ui.animations && window_focused && self.sidebar_visible { 50 } else { 500 };
             self.ctx.request_repaint_after(Duration::from_millis(ms));
         }
     }
@@ -3039,7 +3079,7 @@ impl App {
             let pointer = ui.input(|i| i.pointer.interact_pos());
             let mut marks: Vec<Mark> = Vec::new();
             // Secretos a la vista: se dibujan tapados; ⌘ + clic sobre uno los muestra unos segundos.
-            let hidden = self.guard.screen.hidden_cells(&p.term.lock(), self.cfg.secrets.mask);
+            let hidden = self.guard.screen.hidden_cells_cached(*id, p.changes, &p.term.lock(), self.cfg.secrets.mask);
             let on_secret = resp.hovered()
                 && link_mod
                 && ui.ctx().pointer_hover_pos().is_some_and(|pos| {
@@ -3360,6 +3400,9 @@ impl App {
     /// NICTALOPE_DEMO_INPUT="shift+enter,ctrl+c,escape,a,click:3:1" a los NICTALOPE_DEMO_INPUT_MS:
     /// eventos de teclado y ratón como si vinieran del sistema (prueban todo el camino, no solo los bytes).
     fn dev_inject(&mut self, ui: &egui::Ui) {
+        if !has_demo_env() {
+            return;
+        }
         let Some(started) = self.dev.started else { return };
         let ms = std::env::var("NICTALOPE_DEMO_INPUT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(4000);
         if self.dev.injected || started.elapsed() < Duration::from_millis(ms) {
@@ -3430,6 +3473,9 @@ impl App {
     }
 
     fn dev_hooks(&mut self) {
+        if !has_demo_env() {
+            return;
+        }
         let started = *self.dev.started.get_or_insert_with(Instant::now);
         let t = started.elapsed();
         self.dev_orchestrate(t);
@@ -3697,7 +3743,13 @@ impl App {
             egui::StrokeKind::Inside,
         );
         painter.galley(pos + vec2(14.0, 7.0), galley, self.ui.text);
-        ui.ctx().request_repaint();
+        if !self.cfg.ui.animations {
+            ui.ctx().request_repaint_after(Duration::from_secs_f32((total - t).max(0.02)));
+        } else if (0.25..1.8).contains(&t) {
+            ui.ctx().request_repaint_after(Duration::from_secs_f32(1.8 - t));
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Abre un link en el navegador o un `archivo:línea` en el editor.
@@ -3995,10 +4047,17 @@ impl eframe::App for App {
     /// Corre antes de cada `ui` y también con la ventana minimizada, tapada o escondida (sin `ui`).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quick_logic(ctx);
-        // Con la ventana escondida, minimizada o tapada eframe no corre `ui()`, y ahí se atienden el puente,
-        // el estado de los agentes y sus avisos («terminó», permisos): sin esto esperarían a que vuelvas.
-        // Mientras no se ve, se pide un cuadro por segundo.
-        if ctx.input(|i| i.viewport().visible() == Some(false)) && self.hidden_tick.elapsed() >= Duration::from_secs(1) {
+        // Con la ventana escondida, minimizada o tapada eframe no corre `ui()`; los canales en segundo
+        // plano ya piden `request_repaint()` al recibir salida o hooks, así que solo se fuerza un cuadro
+        // por segundo cuando queda algún panel trabajando, envíos en cola o ganchos de prueba activos.
+        let needs_periodic = self.panes.values().any(|p| p.status == Status::Working)
+            || self.orch.outbox.next_wake().is_some()
+            || self.unattended_has_pending()
+            || has_demo_env();
+        if needs_periodic
+            && ctx.input(|i| i.viewport().visible() == Some(false))
+            && self.hidden_tick.elapsed() >= Duration::from_secs(1)
+        {
             self.hidden_tick = Instant::now();
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -4304,7 +4363,23 @@ pub fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Res
     std::fs::write(path, out)
 }
 
-/// Lista las sesiones en segundo plano de Claude cada 15 s (si `claude` está instalado).
+/// ¿Se pasó alguna variable de automatización o captura al arrancar? Evita consultar `getenv` 20 veces por cuadro.
+fn has_demo_env() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        std::env::vars_os().any(|(k, _)| {
+            let s = k.to_string_lossy();
+            s.starts_with("NICTALOPE_DEMO_")
+                || s.starts_with("NICTALOPE_SHOT")
+                || s == "NICTALOPE_SCREENSHOT"
+                || s.starts_with("NICTALOPE_TYPE")
+                || s.starts_with("NICTALOPE_KEYS")
+                || s.starts_with("NICTALOPE_QUICK_DEMO")
+        })
+    })
+}
+
+/// Lista las sesiones en segundo plano de Claude (cada 15 s si hay alguna, o cada 60 s en reposo).
 fn spawn_bg_watcher(out: Arc<std::sync::Mutex<Vec<BgSession>>>, ctx: egui::Context) {
     let _ = std::thread::Builder::new().name("nictalope-bg".into()).spawn(move || {
         let Some(claude) = platform::which("claude") else { return };
@@ -4332,6 +4407,7 @@ fn spawn_bg_watcher(out: Arc<std::sync::Mutex<Vec<BgSession>>>, ctx: egui::Conte
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            let empty = list.is_empty();
             if let Ok(mut l) = out.lock() {
                 if *l.iter().map(|s| (&s.id, &s.state)).collect::<Vec<_>>()
                     != list.iter().map(|s| (&s.id, &s.state)).collect::<Vec<_>>()
@@ -4340,7 +4416,7 @@ fn spawn_bg_watcher(out: Arc<std::sync::Mutex<Vec<BgSession>>>, ctx: egui::Conte
                 }
                 *l = list;
             }
-            std::thread::sleep(Duration::from_secs(15));
+            std::thread::sleep(Duration::from_secs(if empty { 60 } else { 15 }));
         }
     });
 }

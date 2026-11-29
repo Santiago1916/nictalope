@@ -78,6 +78,9 @@ impl App {
         // Los avisos ignorados se olvidan cuando el episodio termina.
         let live: HashSet<u64> = found.values().map(|s| s.key).collect();
         self.stuck.dismissed.retain(|k| live.contains(k));
+        if self.stuck.notified.len() > 512 {
+            self.stuck.notified.retain(|k| live.contains(k));
+        }
         let fresh: Vec<(PaneId, Stuck)> =
             found.iter().filter(|(_, s)| !self.stuck.notified.contains(&s.key)).map(|(id, s)| (*id, s.clone())).collect();
         for (id, s) in fresh {
@@ -90,8 +93,6 @@ impl App {
             self.stuck.detail = None;
         }
         self.stuck.found = found;
-        // Se vuelve a mirar aunque no haya eventos (el hilo despierta la interfaz cuando cambia algo).
-        self.ctx.request_repaint_after(Duration::from_secs(2));
     }
 
     /// Lo detectado en el panel `id`, si no lo ignoraste.
