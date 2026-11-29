@@ -16,6 +16,9 @@ pub struct Config {
     pub theme: Option<String>,
     pub font: FontConfig,
     pub ui: UiConfig,
+    pub pet: PetConfig,
+    pub updates: UpdatesConfig,
+    pub security: SecurityConfig,
     pub colors: ColorConfig,
     pub window: WindowConfig,
     pub sidebar: SidebarConfig,
@@ -43,12 +46,83 @@ pub struct UiConfig {
     /// Duración base de las transiciones, en segundos.
     pub animation_time: f32,
     pub corner_radius: u8,
+    /// Tarjetas de sugerencias en el sidebar ("prueba esto").
+    pub tips: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { animations: true, animation_time: 0.18, corner_radius: 6 }
+        Self { animations: true, animation_time: 0.18, corner_radius: 6, tips: true }
     }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    /// Revisar una vez al día si hay versión nueva en GitHub (única llamada de red).
+    pub check: bool,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self { check: true }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct SecurityConfig {
+    /// Pedir confirmación antes de pegar varias líneas en un shell (se ejecutarían de inmediato).
+    pub confirm_multiline_paste: bool,
+    /// Dejar que los programas escriban en tu portapapeles (OSC 52). Leerlo nunca está permitido.
+    pub allow_clipboard_write: bool,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self { confirm_multiline_paste: true, allow_clipboard_write: true }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct PetConfig {
+    pub enabled: bool,
+    /// buho, gato, zorro, fantasma, robot, o el nombre de una de `[[pet.custom]]`.
+    pub kinds: Vec<String>,
+    /// "sidebar" (no tapa el texto) o "terminal" (pasea por abajo del terminal).
+    pub place: String,
+    /// Tamaño de cada pixel del dibujo.
+    pub scale: f32,
+    /// Cuadros por segundo de la animación (más = más fluido, algo más de CPU).
+    pub fps: f32,
+    /// Segundos sin actividad para que se duerma.
+    pub sleep_after_secs: u64,
+    pub custom: Vec<CustomPet>,
+}
+
+impl Default for PetConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kinds: vec!["buho".into()],
+            place: "sidebar".into(),
+            scale: 3.0,
+            fps: 12.0,
+            sleep_after_secs: 120,
+            custom: Vec::new(),
+        }
+    }
+}
+
+/// Mascota dibujada por el usuario: cada letra de `frame` es un pixel con el color de `colors`; '.' es transparente.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct CustomPet {
+    pub name: String,
+    pub frame: Vec<String>,
+    /// Mismo dibujo con los ojos cerrados (opcional).
+    pub blink: Option<Vec<String>>,
+    pub colors: HashMap<String, String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -113,6 +187,9 @@ impl Default for Config {
             theme: None,
             font: FontConfig::default(),
             ui: UiConfig::default(),
+            pet: PetConfig::default(),
+            updates: UpdatesConfig::default(),
+            security: SecurityConfig::default(),
             colors: ColorConfig::default(),
             window: WindowConfig::default(),
             sidebar: SidebarConfig::default(),
@@ -136,41 +213,41 @@ impl Default for FontConfig {
 }
 
 impl Default for ColorConfig {
-    /// Tema `nictalope`: verde fósforo sobre negro.
+    /// Tema `nictalope`: negro minimalista; el verde solo como acento.
     fn default() -> Self {
         let s = |v: &str| v.to_string();
         Self {
-            background: s("#050806"),
-            foreground: s("#8dffb0"),
-            cursor: s("#39ff7a"),
-            selection: s("#12401f"),
-            ui_background: s("#030503"),
-            ui_surface: s("#0b160e"),
-            ui_text: s("#a8f5c0"),
-            ui_muted: s("#3f7a52"),
-            accent: s("#39ff7a"),
-            working: s("#d7ff3a"),
-            waiting: s("#3f7a52"),
-            done: s("#00e5ff"),
+            background: s("#0a0a0a"),
+            foreground: s("#c8ccc8"),
+            cursor: s("#4ade80"),
+            selection: s("#1e2a22"),
+            ui_background: s("#060606"),
+            ui_surface: s("#131313"),
+            ui_text: s("#b8bcb8"),
+            ui_muted: s("#5c605c"),
+            accent: s("#4ade80"),
+            working: s("#d9c27a"),
+            waiting: s("#5c605c"),
+            done: s("#4ade80"),
             normal: [
-                s("#0b120d"),
-                s("#ff3b5c"),
-                s("#39ff7a"),
-                s("#d7ff3a"),
-                s("#2bd4ff"),
-                s("#c77dff"),
-                s("#00f0c8"),
-                s("#b8f5cc"),
+                s("#1a1a1a"),
+                s("#e5707a"),
+                s("#4ade80"),
+                s("#d9c27a"),
+                s("#7aa2d9"),
+                s("#b48ad9"),
+                s("#5fc9c0"),
+                s("#c8ccc8"),
             ],
             bright: [
-                s("#2e4a36"),
-                s("#ff6b85"),
-                s("#7dffa6"),
-                s("#eaff7a"),
-                s("#6be2ff"),
-                s("#dba6ff"),
-                s("#5cffe0"),
-                s("#e8fff0"),
+                s("#4a4a4a"),
+                s("#f08a92"),
+                s("#86efac"),
+                s("#e8d79a"),
+                s("#9bbbe6"),
+                s("#c9a6e6"),
+                s("#86ddd5"),
+                s("#f0f2f0"),
             ],
         }
     }
@@ -255,6 +332,14 @@ pub fn load(theme_override: Option<&str>) -> Result<Config, String> {
     Ok(cfg)
 }
 
+/// Si otro usuario puede modificar tu config, podría meter comandos en `[[launchers]]`.
+pub fn insecure_permissions() -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(config_path()).ok()?.permissions().mode();
+    (mode & 0o022 != 0)
+        .then(|| format!("config.toml lo pueden editar otros usuarios: corre chmod 600 {}", config_path().display()))
+}
+
 /// Observa la carpeta de la config y avisa cuando el archivo cambia.
 pub fn watch(ctx: egui::Context) -> (Option<notify::RecommendedWatcher>, Receiver<()>) {
     let (tx, rx) = mpsc::channel();
@@ -289,7 +374,7 @@ pub fn hex(s: &str) -> Color32 {
 const TEMPLATE: &str = r##"# nictalope — configuración
 # Se recarga sola al guardar. Borra este archivo para volver a los valores por defecto.
 
-# Tema: nictalope (verde hacker), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
+# Tema: nictalope (negro hacker minimalista), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
 # También se cambia en vivo desde el sidebar o con ⌘⌥T.
 theme = "nictalope"
 
@@ -302,6 +387,36 @@ line_height = 1.25
 animations = true               # pulso de estado, transiciones, sidebar deslizable
 animation_time = 0.18
 corner_radius = 6
+tips = true                     # tarjetas de sugerencias en el sidebar
+
+[pet]
+enabled = true
+kinds = ["buho"]                # buho, gato, zorro, fantasma, robot (puedes poner varias)
+place = "sidebar"               # sidebar | terminal
+scale = 3.0
+fps = 12
+sleep_after_secs = 120
+
+# Dibuja tu propia mascota: cada letra es un pixel, '.' es transparente.
+# [[pet.custom]]
+# name = "slime"
+# frame = [
+#   "...DDDD...",
+#   "..DGGGGD..",
+#   ".DGEGGEGD.",
+#   ".DGGGGGGD.",
+#   "DGGGMMGGGD",
+#   "DDDDDDDDDD",
+# ]
+# colors = { D = "#0b3d1b", G = "#4ade80", E = "#0a0a0a", M = "#0b3d1b" }
+# kinds = ["slime"]  (en [pet])
+
+[updates]
+check = true                    # avisa si hay versión nueva (GET a la API pública de GitHub, 1 vez al día)
+
+[security]
+confirm_multiline_paste = true  # confirma antes de pegar varias líneas en el shell
+allow_clipboard_write = true    # programas pueden copiar al portapapeles (OSC 52); leerlo nunca
 
 [window]
 padding = 8.0
@@ -322,20 +437,20 @@ restore_sessions = true         # al reabrir, recrea pestañas y retoma las conv
 
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
-# background = "#050806"
-# foreground = "#8dffb0"
-# cursor = "#39ff7a"
-# selection = "#12401f"
-# ui_background = "#030503"
-# ui_surface = "#0b160e"
-# ui_text = "#a8f5c0"
-# ui_muted = "#3f7a52"
-# accent = "#39ff7a"
-# working = "#d7ff3a"
-# waiting = "#3f7a52"
-# done = "#00e5ff"
-# normal = ["#0b120d", "#ff3b5c", "#39ff7a", "#d7ff3a", "#2bd4ff", "#c77dff", "#00f0c8", "#b8f5cc"]
-# bright = ["#2e4a36", "#ff6b85", "#7dffa6", "#eaff7a", "#6be2ff", "#dba6ff", "#5cffe0", "#e8fff0"]
+# background = "#0a0a0a"
+# foreground = "#c8ccc8"
+# cursor = "#4ade80"
+# selection = "#1e2a22"
+# ui_background = "#060606"
+# ui_surface = "#131313"
+# ui_text = "#b8bcb8"
+# ui_muted = "#5c605c"
+# accent = "#4ade80"
+# working = "#d9c27a"
+# waiting = "#5c605c"
+# done = "#4ade80"
+# normal = ["#1a1a1a", "#e5707a", "#4ade80", "#d9c27a", "#7aa2d9", "#b48ad9", "#5fc9c0", "#c8ccc8"]
+# bright = ["#4a4a4a", "#f08a92", "#86efac", "#e8d79a", "#9bbbe6", "#c9a6e6", "#86ddd5", "#f0f2f0"]
 
 # Atajos: acción = "combinación" (varias separadas por coma).
 # Modificadores: cmd, ctrl, alt (opt), shift. Teclas: a-z, 0-9, [, ], =, -, ",", Enter, Tab, F1...
