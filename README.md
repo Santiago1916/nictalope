@@ -166,7 +166,7 @@ Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una 
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
 ### Ajustes en vivo, diseños y distribuciones
-**⚙ Ajustes** (`⌘⌥,`) reúne nueve secciones: **Diseño** (8 diseños —Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico y Pastel— que se previsualizan en toda la ventana al pasar el ratón), **Distribución** (Clásico, Enfoque, Compacto, Sidebar a la derecha, Destacado, Columnas, Mosaico 2×2 y Pila, para la pestaña actual o para pestañas nuevas con `[layout] default`), **Colores**, **Mascota**, **Ventana**, **Privacidad**, **Claves**, **Horario** y **Plugins**. «Guardar» modifica en `config.toml` únicamente las claves tocadas, conservando tus comentarios; `Esc` revierte.
+**⚙ Ajustes** (`⌘,`) reúne nueve secciones: **Diseño** (8 diseños —Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico y Pastel— que se previsualizan en toda la ventana al pasar el ratón), **Distribución** (Clásico, Enfoque, Compacto, Sidebar a la derecha, Destacado, Columnas, Mosaico 2×2 y Pila, para la pestaña actual o para pestañas nuevas con `[layout] default`), **Colores**, **Mascota**, **Ventana**, **Privacidad**, **Claves**, **Horario** y **Plugins**. «Guardar» modifica en `config.toml` únicamente las claves tocadas, conservando tus comentarios; `Esc` revierte.
 
 ![Panel de ajustes con la galería de diseños](docs/img/settings.png)
 
@@ -205,7 +205,7 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 - **Revisar, escribir, medir y compartir:** diff con comentarios por línea (`⌘⇧R`), compositor con `@archivos`, biblioteca e historial (`⌘⇧E`), lector markdown (`⌘⇧M`), línea de tiempo (`⌘⇧L`), grabación asciicast (`⌘⇧O`), tarjeta PNG y métricas locales (`⌘⇧U`).
 - **Automatización y extensión:** difusión, cola, relevo, mismo prompt a 2–4 agentes en worktrees persistentes (`⌘⇧N`), API CLI (`split | send | read-screen | notify | list`), horario programado (`[[schedule]]`) con modo despierto (`[awake]`), flujos TOML, MCP compartido (`mcp.toml`) y plugins declarativos aprobados por hash (Playwright y Archify incluidos).
 - **Cuentas y seguridad local:** perfiles por panel o carpeta (Claude + `gh` + git), bóveda en el llavero del sistema (`secret:nombre`), guardia de secretos en pantalla y al copiar/pegar/enviar, confirmación de pegado multilínea, control de OSC 52 y archivos de estado `0600` ([SECURITY.md](SECURITY.md)).
-- **Personalización y accesibilidad:** panel de Ajustes en vivo (`⌘⌥,`) que preserva comentarios en `config.toml` (con recarga en caliente), 8 diseños, 8 temas, 13 mascotas + `[[pet.custom]]`, español/inglés/portugués, lectores de pantalla (AccessKit) y aviso opcional de versiones.
+- **Personalización y accesibilidad:** panel de Ajustes en vivo (`⌘,`) que preserva comentarios en `config.toml` (con recarga en caliente), 8 diseños, 8 temas, 13 mascotas + `[[pet.custom]]`, español/inglés/portugués, lectores de pantalla (AccessKit) y aviso opcional de versiones.
 
 ## Instalar
 
@@ -257,7 +257,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 ### Primer uso, actualizar y desinstalar
 
 1. Abre **nictalope** (Spotlight/Launchpad, menú de aplicaciones o Menú Inicio), elige idioma, tema y mascota en la bienvenida y fíjala en el Dock o la barra de tareas.
-2. Ajusta todo desde **⚙ Ajustes** (`⌘⌥,` / `Ctrl+Shift+Alt+,`) o editando `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` en Windows) con `⌘,` / `Ctrl+Shift+,`.
+2. Ajusta todo desde **⚙ Ajustes** (`⌘,` / `Ctrl+Shift+,`) o editando `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` en Windows) con `⌘⌥,` / `Ctrl+Shift+Alt+,`.
 3. **Actualizar:** la app avisa cuando sale un release nuevo. Si compilaste: `cd nictalope && git pull && ./scripts/install.sh` (Windows: `git pull; .\scripts\install.ps1`).
 4. **Desinstalar** (las conversaciones viven en `~/.claude` y similares, no se tocan):
    - **macOS:** `rm -rf ~/Applications/nictalope.app ~/.config/nictalope ~/Library/Application\ Support/nictalope`
@@ -281,7 +281,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 |---|---|---|
 | Nueva pestaña | `⌘T` | `Ctrl+Shift+T` |
 | Nueva pestaña con Claude Code | `⌘⇧T` | `Ctrl+Shift+Alt+T` |
-| Ajustes | `⌘⌥,` | `Ctrl+Shift+Alt+,` |
+| Ajustes | `⌘,` | `Ctrl+Shift+,` |
 | Dividir a la derecha / abajo | `⌘D` / `⌘⇧D` | `Ctrl+Shift+D` / `Ctrl+Shift+Alt+D` |
 | Ver otra pestaña al lado | arrastrar pestaña al terminal, o clic derecho › *Ver junto a la pestaña actual* | igual |
 | Cerrar panel | `⌘W` | `Ctrl+Shift+W` |
@@ -307,7 +307,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 | Siguiente tema | `⌘⌥T` | `Ctrl+Shift+Alt+Y` |
 | Tamaño de fuente (+ / − / normal) | `⌘=` (o `⌘+`) / `⌘-` / `⌘0` | `Ctrl+Shift+=` (o `Ctrl+Shift+Alt+=`) / `Ctrl+Shift+-` / `Ctrl+Shift+0` |
 | Limpiar pantalla e historial | `⌘K` | `Ctrl+Shift+K` |
-| Abrir `config.toml` | `⌘,` | `Ctrl+Shift+,` |
+| Abrir `config.toml` | `⌘⌥,` | `Ctrl+Shift+Alt+,` |
 
 En Linux y Windows `cmd` se traduce a `Ctrl+Shift` (para que `Ctrl+letra` llegue al shell), `cmd+shift` y `cmd+alt` suman `Alt`, `Ctrl+C` copia si hay selección y si no interrumpe, y `Ctrl+Shift+C` / `Ctrl+Shift+V` copian y pegan. En macOS `⌘←`/`⌘→` van al inicio/fin de línea y `⌘⌫` borra la línea.
 

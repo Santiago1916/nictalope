@@ -48,7 +48,7 @@ impl App {
         });
         let saved = p.session_id.as_deref().and_then(|s| self.flight_rec.path(s));
         let live = self.flight_rec.get(id);
-        let f = Flight::new(id, transcript, saved, flight::current_run(live));
+        let f = Flight::new(id, transcript, saved, flight::current_run(live), self.cfg.secrets.mask);
         let nothing = f.parsed.marks.is_empty() && f.past.runs.is_empty() && live.is_none_or(|l| l.marks.is_empty());
         if nothing {
             self.toast(t("flight.empty"));
@@ -91,7 +91,7 @@ impl App {
         let Some(p) = self.panes.get(&ev.pane) else { return };
         let pay = &ev.payload;
         let name = pay["tool_name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Edit");
-        let summary = flight::summarize(&pay["tool_input"], pay["cwd"].as_str());
+        let summary = flight::tool_text(&pay["tool_input"], pay["cwd"].as_str());
         let res = &pay["tool_response"];
         let failed = res["success"] == false || res["is_error"] == true;
         let session = p.session_id.clone();
@@ -157,14 +157,15 @@ impl App {
         if !self.panes.contains_key(&f.pane) {
             return;
         }
+        let mask = self.cfg.secrets.mask;
         let live = self.flight_rec.get(f.pane);
-        if f.refresh(flight::current_run(live)) {
+        if f.refresh(flight::current_run(live), mask) {
             self.ctx.request_repaint();
         }
         // La sesión sigue: la barra crece hasta «ahora».
         self.ctx.request_repaint_after(Duration::from_millis(1000));
         let now = flight::now_ms();
-        let tl = flight::build(&f.parsed, &f.past, live, now);
+        let tl = flight::build(&f.parsed, &f.past, live, now, mask);
         let sum = flight::summary(&tl);
         let name = self.display_name(f.pane);
         let muted = self.ui.muted;
@@ -536,6 +537,7 @@ impl App {
         });
 
         // Detalle de lo que está bajo el ratón.
+        let mask = self.cfg.secrets.mask;
         let secs = w.span() < 3_600_000.0;
         let detail = |ui: &mut egui::Ui, h: &Hover| {
             ui.set_max_width(420.0);
@@ -551,13 +553,7 @@ impl App {
                     ui.label(
                         RichText::new(tf("flight.prompt_at", &[("t", &Self::clock(pr.at, secs))])).size(11.0).color(c.accent),
                     );
-                    let body: String = pr.text.lines().take(6).collect::<Vec<_>>().join("\n");
-                    let body = if body.chars().count() > 400 {
-                        format!("{}…", body.chars().take(400).collect::<String>())
-                    } else {
-                        body
-                    };
-                    ui.label(RichText::new(body).size(12.0).color(c.text));
+                    ui.label(RichText::new(pr.preview(mask)).size(12.0).color(c.text));
                     ui.label(RichText::new(t("flight.click_turn")).size(10.5).color(c.muted));
                 }
                 Hover::Tool(i) => {

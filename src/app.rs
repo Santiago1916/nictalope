@@ -11,14 +11,14 @@ use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::term::TermMode;
 use egui::accesskit::Role;
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent,
-    Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, Key,
+    Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
 };
 
 use crate::config::{self, Config, hex};
 use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
-use crate::keys::{Action, Combo, key_to_bytes, parse_list};
+use crate::keys::{Action, Combo, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
 use crate::palette::{Choice, Item, Palette};
 use crate::pane::{Mark, Pane, Status, Theme, View};
@@ -58,6 +58,7 @@ mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
 mod stuck_view;
+mod term_input;
 mod translucency_view;
 mod ui_kit_view;
 mod unattended_view;
@@ -195,8 +196,6 @@ pub struct App {
     patterns: Patterns,
     /// Foco de la ventana en el cuadro anterior (para avisar a los programas que lo piden).
     window_focus: bool,
-    /// Tema elegido en el selector (se guarda en state.json).
-    theme_override: Option<String>,
     /// Área de terminales del último frame (para abrir paneles con el tamaño correcto).
     last_area: Rect,
     last_saved: Option<State>,
@@ -211,10 +210,8 @@ pub struct App {
     dev: DevHooks,
 
     pets: Vec<Pet>,
-    /// Mascotas elegidas en el sidebar (se guardan en state.json).
-    pet_override: Option<Vec<String>>,
     last_user_input: Instant,
-    /// Tema que se está previsualizando con el mouse.
+    /// Tema que se está previsualizando con el mouse (en memoria; no toca `config.toml`).
     theme_preview: Option<String>,
     tip_idx: usize,
     tip_since: Instant,
@@ -323,8 +320,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
         let saved = state::load();
-        let theme_override = saved.as_ref().and_then(|s| s.theme.clone());
-        let (cfg, error) = match config::load(theme_override.as_deref()) {
+        let (cfg, error) = match config::load(None) {
             Ok(c) => (c, None),
             Err(e) => (Config::default(), Some(e)),
         };
@@ -382,7 +378,6 @@ impl App {
             hints: None,
             patterns: Patterns::new(),
             window_focus: true,
-            theme_override,
             last_area: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0)),
             last_saved: None,
             last_save_at: Instant::now(),
@@ -391,7 +386,6 @@ impl App {
             pending_restore: None,
             dev: DevHooks { shot: std::env::var_os("NICTALOPE_SCREENSHOT").map(PathBuf::from), ..Default::default() },
             pets: Vec::new(),
-            pet_override: saved.as_ref().and_then(|s| s.pets.clone()),
             last_user_input: Instant::now(),
             theme_preview: None,
             tip_idx: (std::process::id() as usize) % TIPS.len(),
@@ -534,12 +528,10 @@ impl App {
     fn snapshot_state(&self) -> State {
         State {
             version: state::VERSION,
-            theme: self.theme_override.clone(),
             sidebar_visible: Some(self.sidebar_visible),
             font_size: Some(self.font_size),
             active: self.active,
             tabs: self.tabs.iter().map(|t| self.save_node(&t.root, t.focused)).collect(),
-            pets: self.pet_override.clone(),
             welcomed: self.welcomed,
             language: self.lang_override.clone(),
         }
@@ -551,10 +543,7 @@ impl App {
         if let Some(pets) = self.settings_pets() {
             return pets;
         }
-        if !self.cfg.pet.enabled {
-            return Vec::new();
-        }
-        self.pet_override.clone().unwrap_or_else(|| self.cfg.pet.kinds.clone())
+        if self.cfg.pet.enabled { self.cfg.pet.kinds.clone() } else { Vec::new() }
     }
 
     /// Recrea las mascotas conservando las que ya estaban (para no cortar su animación).
@@ -569,7 +558,18 @@ impl App {
         }
     }
 
-    fn toggle_pet(&mut self, name: &str) {
+    fn set_pets(&mut self, names: Vec<String>) -> bool {
+        if let Err(e) = crate::settings::save_pets_at(&config::config_path(), &names) {
+            self.toast(tf("settings.error", &[("e", &e)]));
+            self.reload_config();
+            return false;
+        }
+        self.settings_sync_pets(&names);
+        self.reload_config();
+        true
+    }
+
+    fn toggle_pet(&mut self, name: &str) -> bool {
         let mut names = self.pet_names();
         match names.iter().position(|n| n == name) {
             Some(i) => {
@@ -577,9 +577,7 @@ impl App {
             }
             None => names.push(name.to_string()),
         }
-        self.pet_override = Some(names);
-        self.rebuild_pets();
-        self.save_state(true);
+        self.set_pets(names)
     }
 
     fn pet_mood(&self, window_focused: bool) -> Mood {
@@ -646,10 +644,10 @@ impl App {
         match action {
             TipAction::Theme(t) => self.set_theme(t),
             TipAction::Pet(p) => {
-                if !self.pet_names().iter().any(|n| n == p) {
-                    self.toggle_pet(p);
+                let ok = self.pet_names().iter().any(|n| n == p) || self.toggle_pet(p);
+                if ok {
+                    self.toast(tf("toast.pet_arrived", &[("p", p)]));
                 }
-                self.toast(tf("toast.pet_arrived", &[("p", p)]));
             }
             TipAction::Launch(cmd) => self.new_tab(Some(cmd)),
             TipAction::SplitRight => self.split(Dir::Row),
@@ -884,7 +882,7 @@ impl App {
                 cat: "cat.secret",
             });
         }
-        let current_theme = self.theme_override.clone().or_else(|| self.cfg.theme.clone()).unwrap_or_else(|| "nictalope".into());
+        let current_theme = self.cfg.theme.as_deref().unwrap_or("nictalope");
         for th in themes::PRESETS {
             let detail = if *th == current_theme { "✓".to_string() } else { String::new() };
             items.push(Item { choice: Choice::Theme(th.to_string()), title: th.to_string(), detail, cat: "cat.theme" });
@@ -925,11 +923,11 @@ impl App {
             Choice::Launch { command, profile } => self.new_tab_with(Some(&command), profile),
             Choice::Theme(name) => self.set_theme(&name),
             Choice::Distribution(id) => self.apply_distribution(id),
-            Choice::Pet(name) => self.toggle_pet(&name),
+            Choice::Pet(name) => {
+                let _ = self.toggle_pet(&name);
+            }
             Choice::PetOff => {
-                self.pet_override = Some(Vec::new());
-                self.rebuild_pets();
-                self.save_state(true);
+                let _ = self.set_pets(Vec::new());
             }
             Choice::Lang(l) => self.set_language(l),
             // Las claves se guardan en Ajustes › Claves (el valor no queda en memoria ni en el borrador).
@@ -1066,13 +1064,8 @@ impl App {
         if self.theme_preview == name {
             return;
         }
-        self.theme_preview = name.clone();
-        let saved = self.theme_override.clone();
-        if let Some(n) = name {
-            self.theme_override = Some(n);
-        }
+        self.theme_preview = name;
         self.reload_config();
-        self.theme_override = saved;
     }
 
     fn welcome(&mut self, ui: &mut egui::Ui) {
@@ -1115,7 +1108,8 @@ impl App {
             ui.label(RichText::new(t("welcome.theme")).size(12.0).color(self.ui.text));
             ui.horizontal_wrapped(|ui| {
                 for t in themes::PRESETS {
-                    let r = ui.selectable_label(self.cfg.theme.as_deref() == Some(*t), RichText::new(*t).size(11.0));
+                    let r =
+                        ui.selectable_label(self.cfg.theme.as_deref().unwrap_or("nictalope") == *t, RichText::new(*t).size(11.0));
                     if r.hovered() {
                         hovered_theme = Some(t.to_string());
                     }
@@ -1153,7 +1147,7 @@ impl App {
             self.set_language(l);
         }
         if let Some(TipAction::Pet(p)) = action {
-            self.toggle_pet(p);
+            let _ = self.toggle_pet(p);
         } else if let Some(a) = action {
             self.theme_preview = None;
             self.run_tip(a);
@@ -1488,7 +1482,7 @@ impl App {
         if let Some(m) = self.metrics.as_mut() {
             m.invalidate();
         }
-        let cfg = match config::load(self.settings_theme().as_deref()) {
+        let cfg = match config::load(self.settings_theme()) {
             Ok(mut c) => {
                 self.settings_overlay(&mut c);
                 c
@@ -1997,7 +1991,7 @@ impl App {
                 platform::open_text(&config::config_path());
             }
             Action::NextTheme => {
-                let current = self.cfg.theme.clone().unwrap_or_else(|| "nictalope".into());
+                let current = self.cfg.theme.as_deref().unwrap_or("nictalope");
                 let i = themes::PRESETS.iter().position(|t| *t == current).map(|i| (i + 1) % themes::PRESETS.len()).unwrap_or(0);
                 self.set_theme(themes::PRESETS[i]);
             }
@@ -2085,10 +2079,14 @@ impl App {
 
     fn set_theme(&mut self, name: &str) {
         self.theme_preview = None;
-        self.theme_override = Some(name.to_string());
+        if let Err(e) = crate::settings::save_theme_at(&config::config_path(), name) {
+            self.toast(tf("settings.error", &[("e", &e)]));
+            self.reload_config();
+            return;
+        }
+        self.settings_sync_theme(name);
         self.reload_config();
         self.toast(tf("toast.theme", &[("name", name)]));
-        self.save_state(true);
     }
 
     fn match_action(&self, key: Key, m: &egui::Modifiers) -> Option<Action> {
@@ -3858,112 +3856,7 @@ impl App {
             && actions.is_empty()
             && let Some(id) = self.focused_id()
         {
-            let opt_alt = self.cfg.terminal.option_as_alt;
-            let had_ime = events.iter().any(|e| matches!(e, egui::Event::Ime(ImeEvent::Commit(_))));
-            let copy_text = self.panes.get(&id).and_then(|p| p.selection_text());
-            let confirm_paste = self.cfg.security.confirm_multiline_paste;
-            let warn_secrets = self.cfg.secrets.warn;
-            // Varias líneas para un shell o un secreto: se pega después de confirmar (ver secrets_view.rs).
-            let held = |t: &str, shell: bool| {
-                let lines = confirm_paste && shell && t.trim_end().contains('\n');
-                (lines || (warn_secrets && crate::secrets_guard::contains(t))).then_some(lines)
-            };
-            let mut paste_later = None;
-            let mut copy_later = None;
-            let mut image_later = None;
-            let agent_here = self.procs.get(&id).and_then(|x| x.agent).is_some();
-            if let Some(p) = self.panes.get_mut(&id) {
-                let mode = p.mode();
-                let mut suppress_text = false;
-                for ev in events {
-                    match ev {
-                        // Linux/Windows: Ctrl+Shift+C copia y Ctrl+Shift+V pega (Ctrl+C queda para interrumpir).
-                        egui::Event::Key { key: Key::C, pressed: true, modifiers, .. }
-                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                        {
-                            if let Some(s) = copy_text.clone() {
-                                copy_later = Some(s);
-                            }
-                        }
-                        egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
-                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                        {
-                            if let Some(t) = platform::clipboard_text() {
-                                let shell = !p.mode().contains(TermMode::BRACKETED_PASTE);
-                                match held(&t, shell) {
-                                    Some(lines) => paste_later = Some((t, lines)),
-                                    None => p.paste(&t),
-                                }
-                            }
-                        }
-                        egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                            // Solo se descarta el texto de esta misma tecla, no el que venga después en el cuadro.
-                            suppress_text = false;
-                            if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
-                                p.write(bytes);
-                                // ⌃V: el agente lee la imagen del portapapeles; nictalope guarda su copia.
-                                if key == Key::V && modifiers.ctrl && !modifiers.shift && !modifiers.alt {
-                                    image_later = Some(image_preview_view::ImageSource::Clipboard);
-                                }
-                                // Con el protocolo kitty en «todas las teclas», la letra ya fue como escape.
-                                let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
-                                suppress_text = (modifiers.alt && opt_alt) || modifiers.ctrl || all_keys;
-                            }
-                        }
-                        egui::Event::Text(t) => {
-                            if !std::mem::take(&mut suppress_text) && !had_ime {
-                                p.write(t.into_bytes());
-                            }
-                        }
-                        egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
-                        // Solo una imagen en el portapapeles (⌘V; Ctrl+V fuera de macOS): al agente se le manda ⌃V.
-                        egui::Event::PasteImage(img) => {
-                            if agent_here || p.hook.is_some() {
-                                p.write(ctrl_letter(mode, b'v'));
-                            }
-                            image_later = Some(image_preview_view::ImageSource::Pasted(img));
-                        }
-                        egui::Event::Paste(t) => {
-                            let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
-                            match held(&t, shell) {
-                                Some(lines) => paste_later = Some((t, lines)),
-                                None => p.paste(&t),
-                            }
-                        }
-                        // En macOS ⌘C/⌘X copian. En Linux/Windows egui convierte Ctrl+C y Ctrl+X en «copiar»:
-                        // como Windows Terminal, Ctrl+C copia si hay selección y si no interrumpe (^C); Ctrl+X va al programa.
-                        egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
-                            (true, Some(s)) => copy_later = Some(s),
-                            (true, None) => {}
-                            (false, Some(s)) => {
-                                copy_later = Some(s);
-                                p.clear_selection();
-                            }
-                            (false, None) => p.write(ctrl_letter(mode, b'c')),
-                        },
-                        egui::Event::Cut => {
-                            if IS_MAC {
-                                if let Some(s) = copy_text.clone() {
-                                    copy_later = Some(s);
-                                }
-                            } else {
-                                p.write(ctrl_letter(mode, b'x'));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                p.bell = false;
-            }
-            if let Some((t, lines)) = paste_later {
-                self.paste_guarded(id, t, lines);
-            }
-            if let Some(src) = image_later {
-                self.image_pasted(id, src);
-            }
-            if let Some(s) = copy_later {
-                let _ = self.copy_guarded(s);
-            }
+            self.term_input(id, &events, term_input::TermInput { hide_on_esc: false, track_images: true });
         }
         for a in actions {
             self.run_action(a);
@@ -4111,15 +4004,6 @@ impl eframe::App for App {
 }
 
 // -------------------------------------------------------------------- utilidades
-
-/// Ctrl + letra para el programa: `^C` de siempre o `CSI 99;5u` si pidió el protocolo kitty.
-fn ctrl_letter(mode: alacritty_terminal::term::TermMode, letter: u8) -> Vec<u8> {
-    if mode.intersects(alacritty_terminal::term::TermMode::KITTY_KEYBOARD_PROTOCOL) {
-        format!("\x1b[{};5u", letter).into_bytes()
-    } else {
-        vec![letter & 0x1f]
-    }
-}
 
 /// Link OSC 8 (los que imprimen `ls --hyperlink`, gh, los agentes...) bajo un punto, con su tramo en la línea.
 fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal::index::Point) -> Option<Found> {

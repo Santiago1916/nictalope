@@ -845,7 +845,7 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("tip.quick_terminal.button", "Abrir config", "Open config", "Abrir config"),
     // Panel de Ajustes (settings_view.rs) y sus diseños (settings.rs).
     ("footer.settings", "Ajustes", "Settings", "Ajustes"),
-    ("footer.settings_hint", "Diseño, colores, mascota y transparencia (⌘⌥,)", "Design, colors, pet and transparency (⌘⌥,)", "Design, cores, mascote e transparência (⌘⌥,)"),
+    ("footer.settings_hint", "Diseño, colores, mascota y transparencia (⌘,)", "Design, colors, pet and transparency (⌘,)", "Design, cores, mascote e transparência (⌘,)"),
     ("act.settings", "Ajustes: diseño, colores, mascota y ventana", "Settings: design, colors, pet and window", "Ajustes: design, cores, mascote e janela"),
     ("settings.title", "Ajustes", "Settings", "Ajustes"),
     ("settings.subtitle", "Pasa el ratón para verlo en la ventana, haz clic para elegir y guarda.", "Hover to see it in the window, click to choose, then save.", "Passe o mouse para ver na janela, clique para escolher e salve."),

@@ -110,6 +110,8 @@ fn main() -> eframe::Result {
     // TERM / COLORTERM para los procesos hijos.
     alacritty_terminal::tty::setup_env();
 
+    // Migra tema/mascotas de un state.json viejo antes de leer o crear config.toml.
+    let _ = state::load();
     let cfg = config::load(None).unwrap_or_default();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("nictalope")
