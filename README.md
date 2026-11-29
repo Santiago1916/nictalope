@@ -28,6 +28,18 @@ Acciones, sesiones, archivos, temas, mascotas, idiomas, secretos y servidores MC
 |---|---|
 | ![Barra de búsqueda con archivos de src](docs/img/palette.png) | ![Barra de búsqueda filtrando temas](docs/img/palette-themes.png) |
 
+### Busca, abre y copia sin soltar el teclado
+- **⌘F** busca en todo el historial, también lo que ya se fue hacia arriba. Enter sube, ⇧Enter baja.
+- **⌘ + clic** sobre un link lo abre en el navegador, y sobre `archivo:línea` abre tu editor justo en esa línea (VS Code, Cursor, Zed o el que pongas en `[terminal] editor`).
+- **⌘E** pone una etiqueta sobre cada link, ruta, hash o IP en pantalla. Escribes la letra y se copia; en mayúscula, se pega en el prompt.
+- **Arrastra archivos o imágenes** sobre un panel y su ruta queda en el prompt, lista para pasársela a Claude.
+
+En Linux y Windows, ⌘ es Ctrl+Shift (⌘F = Ctrl+Shift+F) y el clic de los links va con Ctrl.
+
+![Búsqueda en el historial con las coincidencias resaltadas](docs/img/search.png)
+
+![Selección rápida: una etiqueta sobre cada ruta, link, hash e IP](docs/img/hints.png)
+
 ### Temas con vista previa en vivo
 Ocho temas incluidos, con el negro minimalista por defecto. Pasas el mouse por uno y lo ves al instante. Aquí, tokyo-night, catppuccin-mocha, dracula y github-light:
 
@@ -58,6 +70,10 @@ Español, inglés o portugués, con tema y mascota a elección desde el primer m
 - **Amigable desde el primer minuto**: bienvenida para elegir tema y mascota, tarjetas de «prueba esto» con un botón para aplicarlo, y vista previa en vivo de los temas al pasar el mouse.
 - **Aviso de nuevas versiones** con los pasos para actualizar (se apaga con `[updates] check = false`).
 - **Seguridad local**: confirmación al pegar varias líneas, control del portapapeles (OSC 52) y archivos de estado privados. Ver [SECURITY.md](SECURITY.md).
+- **Búsqueda en el historial** (⌘F) con las coincidencias resaltadas y el contador `3/17`.
+- **Links y rutas clicables** con ⌘ + clic: URLs, enlaces OSC 8 y `archivo:línea:columna`, que abren el navegador o el editor en esa línea.
+- **Selección rápida** (⌘E): etiquetas sobre links, rutas, hashes e IPs para copiarlos o pegarlos sin el ratón.
+- **Arrastrar archivos e imágenes** sobre un panel pega su ruta escapada en el prompt.
 - **Barra de búsqueda rápida** (Ctrl+Espacio o ⌘P) para buscar acciones, sesiones, archivos, temas, mascotas e idioma.
   - Prefijos: `>` acciones, `@` sesiones, `/` archivos, `#` temas.
   - Al elegir un archivo con Claude en el panel, inserta `@ruta`; en un shell pega la ruta.

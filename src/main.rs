@@ -7,6 +7,7 @@ mod app;
 mod bridge;
 mod cauce;
 mod config;
+mod finder;
 mod i18n;
 mod image;
 mod keys;

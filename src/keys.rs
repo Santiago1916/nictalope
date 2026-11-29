@@ -23,6 +23,8 @@ pub enum Action {
     OpenConfig,
     NextTheme,
     Palette,
+    Search,
+    QuickSelect,
     GotoTab(usize),
 }
 
@@ -46,6 +48,8 @@ impl Action {
             "open_config" => Self::OpenConfig,
             "next_theme" => Self::NextTheme,
             "palette" => Self::Palette,
+            "search" => Self::Search,
+            "quick_select" => Self::QuickSelect,
             _ => return None,
         })
     }

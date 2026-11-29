@@ -16,6 +16,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::search::Match;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{self, Term, TermMode};
 use alacritty_terminal::tty::{self, Shell};
@@ -76,6 +77,14 @@ pub struct Quota {
     /// (porcentaje usado, reinicio en segundos Unix).
     pub five_hour: Option<(f64, i64)>,
     pub seven_day: Option<(f64, i64)>,
+}
+
+/// Resaltado extra sobre la grilla: coincidencias de búsqueda, links bajo el ratón, etiquetas.
+pub struct Mark {
+    pub range: Match,
+    pub bg: Option<Color32>,
+    pub fg: Option<Color32>,
+    pub underline: bool,
 }
 
 pub struct Theme {
@@ -172,6 +181,12 @@ fn colors_len() -> usize {
 
 fn dim(c: Color32) -> Color32 {
     Color32::from_rgb((c.r() as f32 * 0.66) as u8, (c.g() as f32 * 0.66) as u8, (c.b() as f32 * 0.66) as u8)
+}
+
+/// Cómo se pinta un panel en este cuadro.
+pub struct View<'a> {
+    pub focused: bool,
+    pub marks: &'a [Mark],
 }
 
 pub struct Pane {
@@ -405,7 +420,7 @@ impl Pane {
         self.term.lock().selection_to_string().filter(|s| !s.is_empty())
     }
 
-    fn point_at(&self, rect: Rect, cell: Vec2, pos: Pos2) -> (Point, Side) {
+    pub fn point_at(&self, rect: Rect, cell: Vec2, pos: Pos2) -> (Point, Side) {
         let term = self.term.lock();
         let offset = term.grid().display_offset() as i32;
         let x = ((pos.x - rect.left()) / cell.x).max(0.0);
@@ -445,8 +460,18 @@ impl Pane {
         }
     }
 
+    pub fn display_offset(&self) -> i32 {
+        self.term.lock().grid().display_offset() as i32
+    }
+
+    /// Lleva la vista hasta un punto del historial si no se está viendo.
+    pub fn scroll_to(&self, point: Point) {
+        self.term.lock().scroll_to_point(point);
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, focused: bool) {
+    pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, view: View) {
+        let View { focused, marks } = view;
         painter.rect_filled(rect, 0.0, theme.bg);
         let term = self.term.lock();
         let content = term.renderable_content();
@@ -493,6 +518,16 @@ impl Pane {
             if content.selection.is_some_and(|s| s.contains(indexed.point)) {
                 bg = theme.selection;
             }
+            let mut underline = flags.intersects(Flags::ALL_UNDERLINES);
+            for m in marks.iter().filter(|m| m.range.contains(&indexed.point)) {
+                if let Some(c) = m.bg {
+                    bg = c;
+                }
+                if let Some(c) = m.fg {
+                    fg = c;
+                }
+                underline |= m.underline;
+            }
             let width = if flags.contains(Flags::WIDE_CHAR) { 2.0 } else { 1.0 };
             let p = cell_pos(line, col);
             if bg != theme.bg {
@@ -528,7 +563,7 @@ impl Pane {
                 run_next_col = col + 1;
             }
 
-            if flags.intersects(Flags::ALL_UNDERLINES) {
+            if underline {
                 let y = p.y + cell.y - 2.0;
                 painter.hline(p.x..=p.x + cell.x * width, y, Stroke::new(1.0, fg));
             }
