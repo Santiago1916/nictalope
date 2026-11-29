@@ -218,7 +218,8 @@ fn one_line(s: &str, max: usize) -> String {
     if flat.chars().count() > max { format!("{}…", flat.chars().take(max).collect::<String>()) } else { flat }
 }
 
-/// La entrada de una herramienta en pocas palabras (rutas relativas a la carpeta del agente).
+/// La entrada de una herramienta en pocas palabras (rutas relativas a la carpeta del agente), con
+/// los secretos tapados: se muestra en la línea de tiempo y se guarda en `<datos>/flight/`.
 pub fn summarize(input: &Value, cwd: Option<&str>) -> String {
     let field = ["command", "file_path", "notebook_path", "pattern", "url", "query", "description", "prompt", "path"]
         .iter()
@@ -232,7 +233,8 @@ pub fn summarize(input: &Value, cwd: Option<&str>) -> String {
         Some(c) if !c.is_empty() => text.replace(&format!("{c}/"), "").replace(&format!("{c}\\"), ""),
         _ => text,
     };
-    one_line(&text, 90)
+    // Tapar antes de cortar: el pedazo de un secreto cortado ya no se reconoce.
+    one_line(&crate::secrets_guard::redact(&text), 90)
 }
 
 /// El texto de un `tool_result` (cadena o bloques).
@@ -297,7 +299,7 @@ pub fn parse_transcript(jsonl: &str, now: Ms) -> Transcript {
                         tool.end = Some(ts);
                         if b["is_error"] == true {
                             tool.failed = true;
-                            let text = result_text(&b["content"]);
+                            let text = crate::secrets_guard::redact(&result_text(&b["content"]));
                             tool.error = text.lines().find(|l| !l.trim().is_empty()).map(|l| one_line(l, 120));
                         }
                         if asked_you(&v) {
@@ -469,7 +471,9 @@ impl Recorder {
     }
 
     /// Una herramienta avisada por el puente (`PostToolUse`), para agentes sin transcript legible.
+    /// Lo que se guarda va siempre con los secretos tapados.
     pub fn tool(&mut self, pane: PaneId, session: Option<&str>, name: &str, summary: String, failed: bool, now: Ms) {
+        let summary = crate::secrets_guard::redact(&summary);
         let l = self.live(pane, session);
         let run = l.run().unwrap_or(now);
         l.tools.push(Tool { at: now, end: Some(now), name: name.to_string(), summary: summary.clone(), failed, error: None });
@@ -507,7 +511,8 @@ pub fn load_past(text: &str, skip: Option<Ms>) -> Past {
             continue;
         }
         if let Some(name) = v["tool"].as_str() {
-            let summary = v["s"].as_str().unwrap_or("").to_string();
+            // Los archivos de antes de tapar al guardar pueden traer secretos a la vista.
+            let summary = crate::secrets_guard::redact(v["s"].as_str().unwrap_or(""));
             let failed = v["failed"] == true;
             tools.push(Tool { at: t, end: Some(t), name: name.to_string(), summary, failed, error: None });
         } else if let Some(m) = v["m"].as_str().and_then(Mark::from_key) {
@@ -1014,6 +1019,39 @@ mod tests {
         assert!(!asked_you(&line(json!({"decision": "accept", "source": "config", "reasonType": "mode"}))));
         assert!(asked_you(&json!({"toolDenialKind": "user-rejected"})));
         assert!(!asked_you(&json!({"toolDenialKind": "permission-rule"})));
+    }
+
+    #[test]
+    fn secrets_are_masked_in_summaries_and_on_disk() {
+        // Una key inventada, armada en tiempo de ejecución.
+        let key = ["gh", "p_", "Zx8Qm2Lp4Vn6Rt9Ks1Hd3Fg5Jb7Wc0Ye2Ua4"].concat();
+        let cmd = format!("git clone https://x:{key}@github.com/a/b");
+        let s = summarize(&json!({ "command": cmd }), None);
+        assert!(!s.contains(&key) && s.contains("ghp_"), "{s}");
+        // Lo que se guarda va tapado aunque el que llama mande el texto tal cual.
+        let dir = std::env::temp_dir().join(format!("nictalope-flight-secrets-{}", std::process::id()));
+        let mut r = Recorder::new(Some(dir.clone()));
+        r.sample(1, Some("s1"), true, false, 1000);
+        r.tool(1, Some("s1"), "Bash", cmd.clone(), false, 2000);
+        let saved = std::fs::read_to_string(r.path("s1").unwrap()).unwrap();
+        assert!(!saved.contains(&key), "{saved}");
+        assert!(!r.get(1).unwrap().tools[0].summary.contains(&key));
+        // Un archivo viejo, guardado sin tapar, se tapa al leerlo.
+        let old = json!({"run": 1, "t": 2, "tool": "Bash", "s": cmd}).to_string();
+        assert!(!load_past(&old, None).tools[0].summary.contains(&key));
+        // La primera línea del error, también.
+        let jsonl = [
+            json!({"type":"assistant","timestamp":"2026-11-29T10:00:00Z","message":{"id":"m1",
+                "content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"./deploy.sh"}}]}}),
+            json!({"type":"user","timestamp":"2026-11-29T10:00:05Z","message":{"content":[
+                {"type":"tool_result","tool_use_id":"t1","is_error":true,"content":format!("401: token {key} rechazado")}]}}),
+        ]
+        .map(|v| v.to_string())
+        .join("\n");
+        let t = parse_transcript(&jsonl, 0);
+        let err = t.tools[0].error.as_deref().unwrap();
+        assert!(err.starts_with("401: token ghp_") && !err.contains(&key), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

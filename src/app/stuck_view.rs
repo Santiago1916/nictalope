@@ -44,14 +44,14 @@ pub(super) fn stuck_label(s: &Stuck) -> String {
     }
 }
 
-/// El porqué, para el tooltip y el detalle.
-pub(super) fn stuck_detail(s: &Stuck) -> String {
+/// El porqué, para el tooltip y el detalle (con los secretos tapados si `mask`).
+pub(super) fn stuck_detail(s: &Stuck, mask: bool) -> String {
     let n = s.count.to_string();
     match s.kind {
-        Kind::Repeat => format!("{}\n{}", tf("stuck.detail_repeat", &[("tool", &s.tool), ("n", &n)]), s.sample),
+        Kind::Repeat => format!("{}\n{}", tf("stuck.detail_repeat", &[("tool", &s.tool), ("n", &n)]), s.shown(mask)),
         Kind::Error => {
             let tool = if s.tool.is_empty() { "?" } else { s.tool.as_str() };
-            format!("{}\n{}", tf("stuck.detail_error", &[("tool", tool), ("n", &n)]), s.sample)
+            format!("{}\n{}", tf("stuck.detail_error", &[("tool", tool), ("n", &n)]), s.shown(mask))
         }
         Kind::NoEdits => tf("stuck.detail_noedit", &[("tokens", &fmt_tokens(s.tokens)), ("min", &s.minutes.to_string())]),
     }
@@ -102,7 +102,7 @@ impl App {
 
     /// (texto corto, detalle) para la tarjeta del sidebar.
     pub(super) fn stuck_card(&self, id: PaneId) -> Option<(String, String)> {
-        self.stuck_of(id).map(|s| (format!("⚠ {}", stuck_label(s)), stuck_detail(s)))
+        self.stuck_of(id).map(|s| (format!("⚠ {}", stuck_label(s)), stuck_detail(s, self.cfg.secrets.mask)))
     }
 
     /// Opciones del menú contextual de la tarjeta (solo si el panel está marcado).
@@ -166,7 +166,7 @@ impl App {
             );
             ui.label(RichText::new(stuck_label(&s)).size(11.5).color(self.ui.muted));
             ui.add_space(8.0);
-            let detail = stuck_detail(&s);
+            let detail = stuck_detail(&s, self.cfg.secrets.mask);
             let (head, body) = detail.split_once('\n').unwrap_or((detail.as_str(), ""));
             ui.label(RichText::new(head).size(12.0).color(self.ui.text));
             if !body.is_empty() {

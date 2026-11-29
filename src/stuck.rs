@@ -74,6 +74,14 @@ pub struct Stuck {
     pub key: u64,
 }
 
+impl Stuck {
+    /// La muestra para la interfaz: con los secretos tapados si `mask` (`[secrets] mask`). Viene
+    /// del transcript tal cual (`curl -H "Authorization: Bearer …"`): no es la terminal, pero se ve igual.
+    pub fn shown(&self, mask: bool) -> String {
+        if mask { crate::secrets_guard::redact(&self.sample) } else { self.sample.clone() }
+    }
+}
+
 struct Call {
     sig: u64,
     tool: String,
@@ -271,9 +279,15 @@ fn summarize(input: &Value) -> String {
     clip(&s, 240)
 }
 
+/// Corta en `max` caracteres, sin partir un secreto: un pedazo ya no se reconoce y quedaría a la
+/// vista aunque se tape (ver `Stuck::shown`). Si el corte cae dentro de uno, se corta antes.
 fn clip(s: &str, max: usize) -> String {
     let s = s.trim();
-    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max).collect::<String>()) }
+    let Some((mut cut, _)) = s.char_indices().nth(max) else { return s.to_string() };
+    if let Some(f) = crate::secrets_guard::find(s).into_iter().find(|f| f.range.start < cut && cut < f.range.end) {
+        cut = f.range.start;
+    }
+    format!("{}…", s[..cut].trim_end())
 }
 
 fn is_temp_path(word: &str) -> bool {
@@ -661,6 +675,46 @@ mod tests {
         // Un error suelto tampoco.
         t.tool("Bash", bash("cargo clippy"), Some("warning: unused variable `x` at line 3"), 300);
         assert_eq!(t.detect(&cfg), None);
+    }
+
+    /// Una key inventada, armada en tiempo de ejecución (el código no tiene nada con forma de secreto).
+    fn fake_key() -> String {
+        ["sk-", "ant-", "api03-Zx8Qm2Lp4Vn6Rt9Ks1Hd3Fg5Jb7Wc0Ye2Ua4-AA"].concat()
+    }
+
+    #[test]
+    fn secrets_in_the_sample_are_masked_when_shown() {
+        let key = fake_key();
+        let cmd = format!("curl -H \"Authorization: Bearer {key}\" https://api.example.com/v1/models");
+        let mut t = T::new();
+        t.prompt("prueba la api");
+        for _ in 0..4 {
+            t.tool("Bash", bash(&cmd), None, 200);
+        }
+        let s = t.detect(&StuckConfig::default()).expect("4 veces el mismo curl");
+        assert_eq!(s.kind, Kind::Repeat);
+        let shown = s.shown(true);
+        assert!(!shown.contains(&key) && shown.contains("Bearer sk-ant-") && shown.contains(crate::secrets_guard::DOT));
+        // Con `mask = false` se ve como en el transcript.
+        assert!(s.shown(false).contains(&key));
+        // El mismo error con la key adentro, también.
+        let mut t = T::new();
+        t.prompt("prueba la api");
+        for i in 0..4 {
+            t.tool("Bash", bash(&format!("./deploy.sh {i}")), Some(&format!("401: token {key} rechazado")), 100);
+        }
+        let s = t.detect(&StuckConfig::default()).expect("4 veces el mismo error");
+        assert!(s.kind == Kind::Error && !s.shown(true).contains(&key));
+    }
+
+    #[test]
+    fn clip_does_not_cut_a_secret_in_half() {
+        let key = fake_key();
+        // El corte (en 20) cae dentro de la key: se corta antes, para que no quede un pedazo sin tapar.
+        let s = clip(&format!("export A=1; echo {key} listo"), 20);
+        assert_eq!(s, "export A=1; echo…");
+        assert_eq!(clip("cargo build --release", 5), "cargo…");
+        assert_eq!(clip("  corto  ", 50), "corto");
     }
 
     #[test]
