@@ -228,6 +228,8 @@ pub struct Pane {
     pub shell: String,
     /// Grabación asciicast del panel (ver record.rs).
     pub rec: crate::record::Tap,
+    /// Comandos del shell según sus marcas OSC 133 (ver shell_marks.rs).
+    pub marks: crate::shell_marks::Marks,
 }
 
 impl Pane {
@@ -281,7 +283,8 @@ impl Pane {
             }
             None => (None, None),
         };
-        let args = shell_args(&shell, command.as_deref());
+        let mut args = shell_args(&shell, command.as_deref());
+        crate::shell_integration::apply(&cfg.shell, &shell, &mut env, &mut args);
         let shell_name = shell.clone();
         // En Windows Options tiene además `escape_args`.
         #[allow(clippy::needless_update)]
@@ -305,7 +308,10 @@ impl Pane {
         let pgrp_fd: Option<std::fs::File> = None;
         // El PTY va envuelto: así la salida se puede grabar sin tocar el parser de alacritty.
         let rec = crate::record::Tap::default();
-        let pty = crate::record::RecPty::new(pty, rec.clone()).with_watch(crate::agy_osc::Watch::new(id, ctx.clone()));
+        let marks = crate::shell_marks::Marks::default();
+        let pty = crate::record::RecPty::new(pty, rec.clone())
+            .with_watch(crate::agy_osc::Watch::new(id, ctx.clone()))
+            .with_marks(marks.clone());
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
@@ -335,6 +341,7 @@ impl Pane {
             mouse_last: None,
             shell: shell_name,
             rec,
+            marks,
         })
     }
 
@@ -566,7 +573,8 @@ impl Pane {
             if content.selection.is_some_and(|s| s.contains(indexed.point)) {
                 bg = theme.selection;
             }
-            let mut underline = flags.intersects(Flags::ALL_UNDERLINES);
+            let mut underline = crate::underline::Style::of(flags);
+            let mut underline_color = cell_ref.underline_color().map(|c| theme.resolve(c, content.colors, false));
             for m in marks.iter().filter(|m| m.range.contains(&indexed.point)) {
                 if let Some(c) = m.bg {
                     bg = c;
@@ -574,7 +582,11 @@ impl Pane {
                 if let Some(c) = m.fg {
                     fg = c;
                 }
-                underline |= m.underline;
+                if m.underline {
+                    // Los links bajo el ratón y las etiquetas: línea simple del color del texto.
+                    underline = Some(crate::underline::Style::Single);
+                    underline_color = None;
+                }
             }
             let width = if flags.contains(Flags::WIDE_CHAR) { 2.0 } else { 1.0 };
             let p = cell_pos(line, col);
@@ -611,9 +623,9 @@ impl Pane {
                 run_next_col = col + 1;
             }
 
-            if underline {
-                let y = p.y + cell.y - 2.0;
-                painter.hline(p.x..=p.x + cell.x * width, y, Stroke::new(1.0, fg));
+            if let Some(style) = underline {
+                let color = underline_color.unwrap_or(fg);
+                crate::underline::paint(painter, style, p.x, p.x + cell.x * width, p.y + cell.y, cell.x, rect.left(), color);
             }
             if flags.contains(Flags::STRIKEOUT) {
                 let y = p.y + cell.y / 2.0;

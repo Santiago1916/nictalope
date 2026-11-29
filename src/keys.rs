@@ -36,6 +36,9 @@ pub enum Action {
     Metrics,
     Attempts,
     CompareAttempts,
+    PrevPrompt,
+    NextPrompt,
+    CopyLastOutput,
     GotoTab(usize),
 }
 
@@ -72,6 +75,9 @@ impl Action {
             "metrics" => Self::Metrics,
             "attempts" => Self::Attempts,
             "compare_attempts" => Self::CompareAttempts,
+            "prev_prompt" => Self::PrevPrompt,
+            "next_prompt" => Self::NextPrompt,
+            "copy_last_output" => Self::CopyLastOutput,
             _ => return None,
         })
     }

@@ -26,6 +26,8 @@ pub struct Config {
     pub terminal: TerminalConfig,
     /// Grabación de paneles en asciicast (carpeta y si se graba lo tecleado).
     pub recording: crate::record::RecordingConfig,
+    /// Integración de shell (marcas de prompt OSC 133) y aviso de comandos largos.
+    pub shell: crate::shell_integration::ShellConfig,
     /// acción -> combinación(es), separadas por coma. Ej: `split_right = "cmd+d"`.
     pub keys: HashMap<String, String>,
     /// Comandos que aparecen en "Nueva sesión" del sidebar.
@@ -308,6 +310,7 @@ impl Default for Config {
             sidebar: SidebarConfig::default(),
             terminal: TerminalConfig::default(),
             recording: crate::record::RecordingConfig::default(),
+            shell: crate::shell_integration::ShellConfig::default(),
             keys: HashMap::new(),
             profiles: Vec::new(),
             metrics: crate::metrics::MetricsConfig::default(),
@@ -425,6 +428,10 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("send_to_claude", "cmd+alt+k"),
     // Grabar el panel en asciicast (.cast) y detener la grabación.
     ("record", "cmd+shift+o"),
+    // Marcas del shell (OSC 133): saltar entre prompts y copiar la salida del último comando.
+    ("prev_prompt", "cmd+up"),
+    ("next_prompt", "cmd+down"),
+    ("copy_last_output", "cmd+shift+g"),
     // Panel de métricas: tokens y costo de Claude Code por día, proyecto, modelo, agente y perfil.
     ("metrics", "cmd+shift+u"),
     // Mismo prompt a varios agentes, cada uno en su worktree, para comparar y quedarse con uno.
@@ -660,6 +667,12 @@ enabled = true
 read_other_panes = true         # `read-screen --pane ID` de un panel que no es el tuyo
 send_other_panes = true         # `send --pane ID` a un panel que no es el tuyo
 
+# Marcas de prompt (OSC 133) en zsh y bash, sin tocar tu ~/.zshrc: ⌘↑/⌘↓ saltan entre prompts,
+# ⌘⇧G copia la salida del último comando y clic derecho copia la del comando de abajo del ratón.
+[shell]
+integration = true              # false = el shell arranca tal cual (sin marcas, salvo las que mande él)
+notify_after_secs = 15          # avisar al terminar un comando que tardó más que esto (0 = nunca)
+
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
 # background = "#0a0a0a"
@@ -700,6 +713,9 @@ send_other_panes = true         # `send --pane ID` a un panel que no es el tuyo
 # project_layout = "cmd+alt+l"   # sin atajo de fábrica: abrir el layout del proyecto (.nictalope.toml)
 # send_to_claude = "cmd+alt+k"   # mandarle a Claude la selección o la línea de la revisión
 # record = "cmd+shift+o"         # grabar el panel en asciicast / detener la grabación
+# prev_prompt = "cmd+up"         # ir al prompt anterior (marcas OSC 133 del shell)
+# next_prompt = "cmd+down"       # ir al prompt siguiente
+# copy_last_output = "cmd+shift+g"   # copiar la salida del último comando
 # share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
 # metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
 # attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
@@ -766,5 +782,7 @@ mod tests {
         assert_eq!(cfg.launchers.len(), d.launchers.len());
         assert_eq!(cfg.recording.input, d.recording.input);
         assert_eq!(cfg.sidebar.context_warn, d.sidebar.context_warn);
+        assert_eq!(cfg.shell.integration, d.shell.integration);
+        assert_eq!(cfg.shell.notify_after_secs, d.shell.notify_after_secs);
     }
 }

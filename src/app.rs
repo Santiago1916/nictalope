@@ -44,6 +44,7 @@ mod project_view;
 mod reader_view;
 mod review_view;
 mod share_view;
+mod shell_marks_view;
 mod sidebar_context_view;
 mod workflow_view;
 
@@ -175,6 +176,8 @@ pub struct App {
     last_saved: Option<State>,
     last_save_at: Instant,
     toast: Option<(String, Instant)>,
+    /// Marcas del shell: el prompt al que se saltó y la línea del clic derecho.
+    shell_ui: shell_marks_view::ShellUi,
     /// Estado guardado que se restaura en el primer frame (cuando ya hay fuentes y tamaño real).
     pending_restore: Option<Option<State>>,
     /// Pruebas sin permisos de captura: NICTALOPE_TYPE teclea texto al arrancar
@@ -344,6 +347,7 @@ impl App {
             last_saved: None,
             last_save_at: Instant::now(),
             toast: None,
+            shell_ui: Default::default(),
             pending_restore: None,
             dev: DevHooks { shot: std::env::var_os("NICTALOPE_SCREENSHOT").map(PathBuf::from), ..Default::default() },
             pets: Vec::new(),
@@ -797,7 +801,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 21] = [
+        let actions: [(Action, &'static str); 24] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -819,6 +823,9 @@ impl App {
             (Action::FontReset, "act.font_reset"),
             (Action::Clear, "act.clear"),
             (Action::OpenConfig, "act.open_config"),
+            (Action::PrevPrompt, "act.prev_prompt"),
+            (Action::NextPrompt, "act.next_prompt"),
+            (Action::CopyLastOutput, "act.copy_last_output"),
         ];
         for (a, key) in actions {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
@@ -2133,6 +2140,9 @@ impl App {
                     self.share_session(id);
                 }
             }
+            Action::PrevPrompt => self.jump_prompt(true),
+            Action::NextPrompt => self.jump_prompt(false),
+            Action::CopyLastOutput => self.copy_last_output(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -2938,13 +2948,15 @@ impl App {
         let link_mod = ui.input(|i| if IS_MAC { i.modifiers.mac_cmd } else { i.modifiers.ctrl });
         let mut open_link: Option<(PaneId, Found)> = None;
         let mut search_rect = None;
+        let mut menus = Vec::new();
 
         // Paneles.
         for (id, rect) in &rects {
             let inner = rect.shrink(pad);
             let resp = ui.interact(*rect, Id::unique(("pane", *id)), Sense::click_and_drag());
-            let Some(p) = self.panes.get_mut(id) else { continue };
             let cols = (inner.width() / self.cell.x).floor() as usize;
+            let flash = self.shell_flash_mark(*id, cols);
+            let Some(p) = self.panes.get_mut(id) else { continue };
             let rows = (inner.height() / self.cell.y).floor() as usize;
             p.resize(cols, rows, self.cell);
 
@@ -2962,6 +2974,7 @@ impl App {
             if let Some(f) = &link {
                 marks.push(Mark { range: f.range.clone(), bg: None, fg: Some(self.ui.accent), underline: true });
             }
+            marks.extend(flash);
             // El programa pidió el ratón (vim, htop, lazygit...): se le reportan clics, arrastre y
             // rueda. Con ⇧ se selecciona texto como siempre, igual que en las demás terminales.
             let mode = p.mode();
@@ -3044,6 +3057,15 @@ impl App {
             }
             if ui.input(|i| i.pointer.primary_released()) {
                 p.mouse_up();
+            }
+            // Clic derecho (si el programa no pidió el ratón): menú del panel, con la línea de abajo.
+            if !mouse_mode {
+                if resp.secondary_clicked()
+                    && let Some(pos) = pointer
+                {
+                    self.shell_ui.menu_at = Some((*id, p.point_at(inner, self.cell, pos).0.line.0));
+                }
+                menus.push((*id, resp.clone()));
             }
             if resp.hovered() && !mouse_mode {
                 let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -3201,6 +3223,7 @@ impl App {
             }
         }
 
+        self.term_menus(menus, pad);
         if let Some((id, f)) = open_link {
             self.open_found(id, &f);
         }
@@ -3454,6 +3477,8 @@ impl App {
                     }
                 }
                 Some("reader") => self.run_action(Action::Reader),
+                // "menu:col:fila": abre el menú del clic derecho en esa celda del panel enfocado.
+                Some(a) if a.starts_with("menu:") => self.demo_term_menu(&a["menu:".len()..]),
                 // "cauce:claim|release|worktree|done:tarea:runner": abre la confirmación de esa acción de
                 // cauce (done: el formulario de cierre).
                 Some(a) if a.starts_with("cauce:") => {
@@ -3921,6 +3946,7 @@ impl eframe::App for App {
         self.tick_attempts();
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
+        self.shell_marks_tick(window_focused);
 
         self.measure_cell();
         self.sync_targets();
@@ -4013,7 +4039,8 @@ fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Point};
     let grid = term.grid();
-    let uri = grid[point].hyperlink()?.uri().to_string();
+    // Los links con que se marcan los prompts (shell_marks.rs) no son links de verdad.
+    let uri = grid[point].hyperlink().filter(|h| !crate::shell_marks::is_ours(h.uri()))?.uri().to_string();
     let same = |c: usize| grid[Point::new(point.line, Column(c))].hyperlink().is_some_and(|h| h.uri() == uri);
     let mut start = point.column.0;
     while start > 0 && same(start - 1) {

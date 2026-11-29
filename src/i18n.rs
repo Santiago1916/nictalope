@@ -686,6 +686,19 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("git.draft", "borrador", "draft", "rascunho"),
     ("git.port", "Escucha en el puerto {p}\nClic para abrir http://localhost:{p}", "Listening on port {p}\nClick to open http://localhost:{p}", "Escutando na porta {p}\nClique para abrir http://localhost:{p}"),
     ("git.cost", "Costo de las sesiones de Claude en esta rama: {cost} ({tokens} tokens)", "Cost of the Claude sessions on this branch: {cost} ({tokens} tokens)", "Custo das sessões do Claude neste branch: {cost} ({tokens} tokens)"),
+    // Marcas del shell (OSC 133): prompts, salida de comandos y aviso de comandos largos.
+    ("act.prev_prompt", "Ir al prompt anterior", "Go to the previous prompt", "Ir ao prompt anterior"),
+    ("act.next_prompt", "Ir al prompt siguiente", "Go to the next prompt", "Ir ao próximo prompt"),
+    ("act.copy_last_output", "Copiar la salida del último comando", "Copy the last command's output", "Copiar a saída do último comando"),
+    ("marks.copy_this", "Copiar la salida de este comando", "Copy this command's output", "Copiar a saída deste comando"),
+    ("marks.copy_last", "Copiar la salida del último comando", "Copy the last command's output", "Copiar a saída do último comando"),
+    ("marks.copy_selection", "Copiar la selección", "Copy selection", "Copiar a seleção"),
+    ("marks.copied", "Salida copiada ({n} líneas)", "Output copied ({n} lines)", "Saída copiada ({n} linhas)"),
+    ("marks.empty", "Ese comando no imprimió nada", "That command printed nothing", "Esse comando não imprimiu nada"),
+    ("marks.none", "Este panel no tiene marcas de prompt (zsh o bash con la integración de shell)", "This pane has no prompt marks (zsh or bash with shell integration)", "Este painel não tem marcas de prompt (zsh ou bash com a integração de shell)"),
+    ("marks.hint", "Sin marcas del shell en este panel", "No shell marks in this pane", "Sem marcas do shell neste painel"),
+    ("marks.done_ok", "Terminó {cmd} en {t} (código {code})", "{cmd} finished in {t} (code {code})", "{cmd} terminou em {t} (código {code})"),
+    ("marks.done_fail", "Falló {cmd} tras {t} (código {code})", "{cmd} failed after {t} (code {code})", "{cmd} falhou após {t} (código {code})"),
 ];
 
 #[cfg(test)]
