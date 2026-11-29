@@ -280,15 +280,20 @@ const MAX_READ_FONT: u64 = 64 << 20;
 /// ¿Se puede mapear esta ruta (ya resuelta, sin enlaces)? Solo bajo [`SYSTEM_FONT_DIRS`].
 fn is_system_font_path(canonical: &Path) -> bool {
     let Some(s) = canonical.to_str() else { return false };
-    !s.contains("/../") && SYSTEM_FONT_DIRS.iter().any(|dir| s.starts_with(dir))
+    if s.contains("/../") || s.contains("\\..\\") {
+        return false;
+    }
+    // En Windows, `canonicalize` antepone `\\?\` y las mayúsculas no cuentan.
+    let win = s.strip_prefix("\\\\?\\").unwrap_or(s).to_ascii_lowercase();
+    SYSTEM_FONT_DIRS.iter().any(|dir| s.starts_with(dir)) || win.starts_with(WINDOWS_FONT_DIR)
 }
+
+/// La carpeta de fuentes de Windows (la única que se mapea ahí), en minúsculas.
+const WINDOWS_FONT_DIR: &str = "c:\\windows\\fonts\\";
 
 /// Si la fuente se mapea en vez de leerse: carpeta del sistema y, en Unix, dueño root y sin
 /// permiso de escritura para nadie más (aunque esté en `/usr/share/fonts`).
 fn should_map(path: &Path) -> bool {
-    if cfg!(windows) {
-        return true;
-    }
     let Ok(canonical) = path.canonicalize() else { return false };
     #[cfg(unix)]
     {
@@ -451,7 +456,12 @@ pub fn fit_scale(emoji_w: f32, box_w: f32) -> f32 {
 /// La fuente para los emoji de este cuadro, ya del tamaño que cabe en dos celdas, o `None` si el
 /// emoji a color está apagado (o no hay fuente) y se pinta como siempre.
 pub fn emoji_font(ctx: &egui::Context, font: &FontId, cell: Vec2) -> Option<FontId> {
-    if !COLOR_EMOJI.load(Ordering::Relaxed) {
+    emoji_font_if(COLOR_EMOJI.load(Ordering::Relaxed), ctx, font, cell)
+}
+
+/// [`emoji_font`] con el interruptor explícito (los tests no dependen del estático global).
+fn emoji_font_if(on: bool, ctx: &egui::Context, font: &FontId, cell: Vec2) -> Option<FontId> {
+    if !on {
         return None;
     }
     let base = FontId::new(font.size, FontFamily::Name(EMOJI_FAMILY.into()));
@@ -633,6 +643,10 @@ mod tests {
         ] {
             assert!(!is_system_font_path(Path::new(p)), "{p} se lee entera");
         }
+        assert!(is_system_font_path(Path::new(r"\\?\C:\Windows\Fonts\seguiemj.ttf")));
+        assert!(is_system_font_path(Path::new(r"C:\WINDOWS\Fonts\seguiemj.ttf")));
+        assert!(!is_system_font_path(Path::new(r"C:\Users\ana\AppData\Local\Microsoft\Windows\Fonts\x.ttf")));
+        assert!(!is_system_font_path(Path::new(r"C:\Windows\Fonts\..\Temp\x.ttf")));
     }
 
     #[test]
@@ -643,7 +657,7 @@ mod tests {
         // Una fuente del usuario (aquí, en el temporal) se lee: después se puede pisar sin riesgo.
         let font = tmp.join("NotoColorEmoji.ttf");
         std::fs::write(&font, epaint_default_fonts::HACK_REGULAR).unwrap();
-        assert_eq!(should_map(&font), cfg!(windows));
+        assert!(!should_map(&font), "una fuente del usuario no se mapea");
         let data = load_emoji_font(&font).expect("se lee");
         std::fs::write(&font, b"pisada").unwrap();
         assert_eq!(data.bytes(), epaint_default_fonts::HACK_REGULAR);
@@ -737,9 +751,8 @@ mod tests {
 
     #[test]
     fn color_emoji_off_paints_as_always() {
-        set_color_emoji(false);
         let ctx = egui::Context::default();
-        assert_eq!(emoji_font(&ctx, &FontId::monospace(13.0), egui::vec2(8.0, 16.0)), None);
+        assert_eq!(emoji_font_if(false, &ctx, &FontId::monospace(13.0), egui::vec2(8.0, 16.0)), None);
     }
 
     #[test]

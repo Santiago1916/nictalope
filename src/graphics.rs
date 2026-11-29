@@ -349,7 +349,9 @@ impl StoreInner {
     fn fill(&mut self, key: u64, result: Result<crate::sixel::Rgba, String>) {
         let Some(img) = self.images.get_mut(&key) else { return };
         match result {
-            Ok(px) if px.w == img.w && px.h == img.h && px.rgba.len() == img.w as usize * img.h as usize * 4 => {
+            Ok(mut px) if px.w == img.w && px.h == img.h && px.rgba.len() == img.w as usize * img.h as usize * 4 => {
+                // Lo que se cuenta contra el tope es `w × h × 4`: que eso sea también lo que ocupa.
+                px.rgba.shrink_to_fit();
                 img.rgba = Some(Arc::new(px.rgba));
                 self.version += 1;
             }
@@ -1220,7 +1222,15 @@ impl Filter {
                 Data::Base64(t) => b64(&t).ok_or_else(|| "EINVAL:bad base64".to_string())?,
                 Data::File(f) => f.read_all().ok_or_else(|| FILE_ERROR.to_string())?,
             };
-            let bytes = if o == b'z' { inflate(&bytes, max)? } else { bytes };
+            // Lo descomprimido nunca pasa de lo que la imagen puede necesitar: los píxeles crudos
+            // miden justo `s × v × bpp`, y un PNG no ocupa más que sus píxeles más el encabezado y
+            // un byte de filtro por fila. Así una bomba zlib chica no infla 64 MiB por imagen.
+            let need = match f {
+                24 => w as usize * h as usize * 3,
+                32 => w as usize * h as usize * 4,
+                _ => w as usize * h as usize * 8 + h as usize + PNG_SLACK,
+            };
+            let bytes = if o == b'z' { inflate(&bytes, need.min(max))? } else { bytes };
             let img = decode(f, s, v, bytes, max)?;
             if (img.w, img.h) != (w, h) {
                 return Err("EINVAL:size changed".into());
@@ -1333,6 +1343,9 @@ fn b64(s: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Lo que un PNG puede ocupar de más sobre sus píxeles (encabezado, paleta, trozos auxiliares).
+const PNG_SLACK: usize = 1 << 20;
+
 fn inflate(data: &[u8], max: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     flate2::read::ZlibDecoder::new(data)
@@ -1391,6 +1404,8 @@ fn decode(f: u32, s: u32, v: u32, data: Vec<u8>, max: usize) -> Result<crate::si
             let rgba = if f == 32 {
                 let mut d = data;
                 d.truncate(need);
+                // `truncate` no devuelve la capacidad: sin esto la imagen guardaría todo el payload.
+                d.shrink_to_fit();
                 d
             } else {
                 let mut out = Vec::with_capacity(s as usize * v as usize * 4);
@@ -1528,6 +1543,18 @@ fn open_file(raw: &[u8], cmd: &Cmd, max: usize, allow_files: bool) -> Result<Fil
     let meta = file.metadata().map_err(|_| FILE_ERROR.to_string())?;
     if !meta.is_file() {
         return Err(FILE_ERROR.into());
+    }
+    // Un enlace duro en el temporal compartido (otro usuario lo crea con el nombre del protocolo
+    // apuntando a un archivo tuyo) pasa `O_NOFOLLOW`: solo se aceptan archivos propios y sin otros
+    // nombres.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid no falla ni tiene precondiciones.
+        let me = unsafe { libc::getuid() };
+        if meta.nlink() != 1 || meta.uid() != me {
+            return Err(FILE_ERROR.into());
+        }
     }
     let available = meta.len().saturating_sub(cmd.offset as u64);
     let want = if cmd.size > 0 { (cmd.size as u64).min(available) } else { available };
@@ -1906,6 +1933,17 @@ mod tests {
         assert_eq!((img.w, img.h, img.rgba), (1, 2, vec![9, 8, 7, 255, 6, 5, 4, 255]));
         let gray = png_bytes(1, 1, png::ColorType::Grayscale, &[100]);
         assert_eq!(decode(100, 0, 0, gray, max).unwrap().rgba, [100, 100, 100, 255]);
+        // Lo guardado ocupa lo que se cuenta contra el tope, no todo el payload.
+        assert_eq!(decode(32, 1, 1, vec![7; 1 << 20], max).unwrap().rgba.capacity(), 4);
+        // Una bomba zlib no se infla más allá de lo que la imagen necesita.
+        let bomb = {
+            use std::io::Write as _;
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+            z.write_all(&vec![0; 8 << 20]).unwrap();
+            z.finish().unwrap()
+        };
+        assert!(bomb.len() < 64 << 10);
+        assert!(inflate(&bomb, 4).unwrap_err().starts_with("EFBIG"));
         assert_eq!(decode(24, 1, 1, vec![1, 2, 3], max).unwrap().rgba, [1, 2, 3, 255]);
         assert!(decode(32, 2, 2, vec![0; 15], max).unwrap_err().starts_with("ENODATA"));
         assert!(decode(100, 0, 0, b"no es png".to_vec(), max).unwrap_err().starts_with("EINVAL"));
