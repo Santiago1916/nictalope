@@ -36,8 +36,10 @@ pub(super) struct Unattended {
     day: Option<usize>,
     log: Vec<Record>,
     log_version: u64,
-    /// Mensajes para paneles recién abiertos: (panel, texto, abierto, con hooks).
-    pending: Vec<(PaneId, String, Instant, bool)>,
+    /// Mensajes para paneles recién abiertos: (panel, pedido, abierto, con hooks).
+    pending: Vec<(PaneId, PaneRequest, Instant, bool)>,
+    /// Los avisos de la config que ya se mostraron (para no repetir el toast en cada recarga).
+    warned: Vec<String>,
 }
 
 impl App {
@@ -60,6 +62,14 @@ impl App {
         if mode != u.cfg_mode {
             u.cfg_mode = mode;
             u.over = None;
+        }
+        // Entradas repetidas de verdad: se avisa al cargar (y al recargar, si cambian).
+        let warnings = u.sched.as_ref().map(|s| s.warnings()).unwrap_or_default();
+        if warnings != u.warned {
+            u.warned = warnings.clone();
+            if !warnings.is_empty() {
+                self.toast(format!("⚠ {}", warnings.join("\n")));
+            }
         }
         self.awake_push();
     }
@@ -122,7 +132,7 @@ impl App {
         }
         let reqs: Vec<PaneRequest> = self.unattended.pane_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for r in reqs {
-            self.schedule_to_pane(r.entry);
+            self.schedule_to_pane(r);
         }
         self.schedule_pending();
         if self.unattended.open {
@@ -130,51 +140,62 @@ impl App {
         }
     }
 
-    /// Un activador `pane`: al panel de esa carpeta con ese agente que no esté trabajando, o a uno nuevo.
-    fn schedule_to_pane(&mut self, e: schedule::Entry) {
+    /// Un activador `pane`: siempre en un panel nuevo de esa carpeta, con ese agente y perfil.
+    ///
+    /// No se reusa un panel abierto: uno «libre» puede estar esperando un permiso (sin salida, así
+    /// que no cuenta como trabajando) o tener un borrador escrito, y el Enter de las 04:00 aprobaría la
+    /// opción resaltada o mandaría ese borrador. Un panel nuevo cuesta una pestaña y no toca nada tuyo.
+    /// La pestaña nueva no se adueña del teclado: sigues en la que estabas.
+    fn schedule_to_pane(&mut self, req: PaneRequest) {
+        let e = &req.entry;
         let cwd = profiles::expand(if e.cwd.trim().is_empty() { "~" } else { e.cwd.trim() });
-        let msg = if e.message.trim().is_empty() { "hola".to_string() } else { e.message.trim().to_string() };
         let command = if e.command.trim().is_empty() { e.agent.trim().to_string() } else { e.command.trim().to_string() };
-        let agent = e.agent.trim().to_lowercase();
-        let existing = self
-            .panes
-            .iter()
-            .find(|(id, p)| {
-                let proc = self.procs.get(id);
-                p.status != Status::Working
-                    && proc.and_then(|x| x.cwd.as_ref()) == Some(&cwd)
-                    && proc.and_then(|x| x.agent).is_some_and(|a| a == agent)
-            })
-            .map(|(id, _)| *id);
-        if let Some(id) = existing {
-            self.orch.outbox.paste_at(id, msg, Instant::now());
-            return;
-        }
         let profile = Some(e.profile.trim().to_string()).filter(|p| !p.is_empty());
-        let before = self.tabs.len();
+        let (before, active) = (self.tabs.len(), self.active);
         self.new_tab_in(Some(cwd), Some(&command), profile);
         if self.tabs.len() > before
             && let Some(id) = self.tabs.last().map(|t| t.focused)
         {
+            self.active = active.min(self.tabs.len() - 1);
             let hooks = self.cfg.integrations.claude.hooks && crate::mcp::agent_of(&command) == Some("claude");
-            self.unattended.pending.push((id, msg, Instant::now(), hooks));
+            self.unattended.pending.push((id, req, Instant::now(), hooks));
+        } else if let Some(s) = &self.unattended.sched {
+            s.note(&req, false, tf("sched.spawn_failed", &[("cmd", &command), ("e", "-")]));
         }
     }
 
-    /// Escribe el mensaje en los paneles nuevos cuando su agente ya arrancó.
+    /// Escribe el mensaje en los paneles nuevos cuando su agente ya arrancó. Con hooks, si el agente
+    /// no avisa que arrancó (p. ej. pide confianza en la carpeta) o pide un permiso, no se escribe:
+    /// el Enter respondería ese diálogo.
     fn schedule_pending(&mut self) {
         if self.unattended.pending.is_empty() {
             return;
         }
         let now = Instant::now();
         let mut keep = Vec::new();
-        for (id, msg, opened, hooks) in std::mem::take(&mut self.unattended.pending) {
-            let Some(p) = self.panes.get(&id) else { continue };
+        let mut notes = Vec::new();
+        for (id, req, opened, hooks) in std::mem::take(&mut self.unattended.pending) {
+            let Some(p) = self.panes.get(&id) else {
+                notes.push((req, false, t("sched.pane_closed").to_string()));
+                continue;
+            };
+            let asking = p.hook.as_ref().is_some_and(|h| h.needs_permission);
             let ready = if hooks { p.hook.is_some() } else { opened.elapsed() >= PANE_READY_WAIT };
-            if ready || opened.elapsed() >= PANE_GIVE_UP {
+            if ready && !asking {
+                let msg =
+                    if req.entry.message.trim().is_empty() { "hola".to_string() } else { req.entry.message.trim().to_string() };
                 self.orch.outbox.paste_at(id, msg, if hooks { now + PANE_AFTER_START } else { now });
+                notes.push((req, true, t("sched.sent_to_pane").to_string()));
+            } else if opened.elapsed() >= PANE_GIVE_UP {
+                let why = if asking { t("sched.pane_busy") } else { t("sched.pane_not_ready") };
+                notes.push((req, false, why.to_string()));
             } else {
-                keep.push((id, msg, opened, hooks));
+                keep.push((id, req, opened, hooks));
+            }
+        }
+        if let Some(s) = &self.unattended.sched {
+            for (req, ok, out) in notes {
+                s.note(&req, ok, out);
             }
         }
         if !keep.is_empty() {
@@ -291,11 +312,12 @@ impl App {
         if let Some(m) = set_mode {
             self.awake_set(m);
         }
-        if let Some(key) = run_now
+        if let Some(id) = run_now
             && let Some(s) = &self.unattended.sched
         {
-            s.run_now(&key);
-            self.toast(tf("sched.running", &[("name", &key)]));
+            s.run_now(&id);
+            let name = entries.iter().find(|v| v.id == id).map(|v| v.entry.key()).unwrap_or(id);
+            self.toast(tf("sched.running", &[("name", &name)]));
         }
         if open_config {
             self.run_action(Action::OpenConfig);
@@ -362,6 +384,12 @@ impl App {
         self.section_title(ui, t("sched.triggers"));
         let hours = format!("{}", self.cfg.schedule_view.window_hours);
         ui.label(RichText::new(tf("sched.explain", &[("h", &hours)])).size(11.0).color(text));
+        for w in &self.unattended.warned {
+            ui.label(RichText::new(format!("⚠ {w}")).size(11.0).color(red));
+        }
+        if !self.unattended.sched.as_ref().is_none_or(|s| s.is_leader()) {
+            ui.label(RichText::new(t("sched.follower")).size(11.0).color(muted));
+        }
         ui.add_space(8.0);
         if entries.is_empty() {
             self.card().show(ui, |ui| {
@@ -395,7 +423,7 @@ impl App {
                             .add_enabled(v.plan.is_ok(), egui::Button::new(RichText::new(t("sched.run_now")).size(11.5)))
                             .clicked()
                         {
-                            *run_now = Some(e.key());
+                            *run_now = Some(v.id.clone());
                         }
                     });
                 });
@@ -420,7 +448,8 @@ impl App {
                         (_, false) => red,
                     };
                     ui.label(RichText::new(tf("sched.last", &[("r", &schedule::record_line(r))])).size(11.0).color(color));
-                    if let Some(first) = r.out.lines().rev().find(|l| !l.trim().is_empty()) {
+                    // En las saltadas el porqué ya va en la línea de arriba.
+                    if let Some(first) = r.out.lines().rev().find(|l| !l.trim().is_empty()).filter(|_| r.kind != "skipped") {
                         ui.label(RichText::new(first).size(10.5).monospace().color(muted));
                     }
                 }
