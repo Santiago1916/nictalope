@@ -50,7 +50,8 @@ pub(super) struct Guard {
 pub(super) fn forget_pane(held: &mut VecDeque<Held>, dead: PaneId) {
     held.retain_mut(|h| match &mut h.sink {
         Sink::Copy => true,
-        Sink::Paste(id) => *id != dead,
+        // Una selección que iba a Claude como de ese panel ya no tiene de dónde salir.
+        Sink::Paste(id) | Sink::Ide(id) => *id != dead,
         Sink::Send(ids) => {
             ids.retain(|id| *id != dead);
             !ids.is_empty()
@@ -370,6 +371,8 @@ mod tests {
             held(Sink::Paste(4)),
             held(Sink::Send(vec![3, 5])),
             held(Sink::Send(vec![3])),
+            held(Sink::Ide(3)),
+            held(Sink::Ide(4)),
         ]
         .into();
         forget_pane(&mut q, 3);
@@ -379,8 +382,9 @@ mod tests {
                 Sink::Copy => "copy".to_string(),
                 Sink::Paste(id) => format!("paste {id}"),
                 Sink::Send(ids) => format!("send {ids:?}"),
+                Sink::Ide(id) => format!("ide {id}"),
             })
             .collect();
-        assert_eq!(left, ["copy", "paste 4", "send [5]"]);
+        assert_eq!(left, ["copy", "paste 4", "send [5]", "ide 4"]);
     }
 }

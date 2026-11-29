@@ -238,6 +238,8 @@ pub struct App {
     share: Option<crate::share::Job>,
     /// Formulario para cerrar una tarea de cauce con su evidencia.
     cauce_done: Option<cauce_view::DoneForm>,
+    /// Último cuadro pedido con la ventana escondida (ver `logic`).
+    hidden_tick: Instant,
     /// Rama, PR, puertos y costo de la rama de cada panel (hilos de `git_info`).
     git: git_info_view::GitSide,
     /// Agente atascado: el hilo que lee los transcripts y lo que se detectó por panel.
@@ -412,6 +414,7 @@ impl App {
             }),
             share: None,
             cauce_done: None,
+            hidden_tick: Instant::now(),
             git: Default::default(),
             stuck: Default::default(),
             a11y: Default::default(),
@@ -4018,6 +4021,14 @@ impl eframe::App for App {
     /// Corre antes de cada `ui` y también con la ventana minimizada, tapada o escondida (sin `ui`).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quick_logic(ctx);
+        // Con la ventana escondida, minimizada o tapada eframe no corre `ui()`, y ahí se atienden el puente,
+        // el estado de los agentes y sus avisos («terminó», permisos): sin esto esperarían a que vuelvas.
+        // Mientras no se ve, se pide un cuadro por segundo.
+        if ctx.input(|i| i.viewport().visible() == Some(false)) && self.hidden_tick.elapsed() >= Duration::from_secs(1) {
+            self.hidden_tick = Instant::now();
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
