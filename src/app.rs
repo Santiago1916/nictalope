@@ -4015,6 +4015,11 @@ impl eframe::App for App {
         self.flight_raw_input(raw);
     }
 
+    /// Corre antes de cada `ui` y también con la ventana minimizada, tapada o escondida (sin `ui`).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.quick_logic(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.cfg_rx.try_recv().is_ok() {
             while self.cfg_rx.try_recv().is_ok() {}

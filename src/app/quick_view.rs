@@ -10,6 +10,8 @@ pub(super) struct Quick {
     /// El panel de la terminal rápida (se crea la primera vez que aparece).
     pub pane: Option<PaneId>,
     pub visible: bool,
+    /// Su ventana ya existe (se dibujó en el cuadro anterior).
+    open: bool,
     /// Cuándo apareció (para pedir el foco unas veces mientras macOS crea la ventana).
     shown_at: Option<Instant>,
     focus_asked: u8,
@@ -36,6 +38,7 @@ impl Quick {
             hotkey: quick::Hotkey::new(ctx),
             pane: None,
             visible: false,
+            open: false,
             shown_at: None,
             focus_asked: 0,
             moved: 0,
@@ -88,7 +91,8 @@ impl App {
     }
 
     fn quick_show(&mut self) {
-        if !self.quick.pane.is_some_and(|id| self.panes.contains_key(&id)) {
+        self.quick_forget_dead_pane();
+        if self.quick.pane.is_none() {
             let cwd = dirs::home_dir();
             let size = self.grid_size(Rect::from_min_size(egui::Pos2::ZERO, self.quick.frame.1));
             self.quick.pane = self.spawn_pane(cwd, None, size, None);
@@ -123,18 +127,62 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    /// Cada cuadro de la ventana principal: el atajo, la demo y, si está a la vista, su ventana.
-    pub(super) fn quick_frame(&mut self, ui: &egui::Ui) {
+    /// Si su shell terminó (exit), la próxima vez aparece con uno nuevo: lo que esperaba confirmación
+    /// para ese panel ya no tiene adónde ir y se descarta. Devuelve si había muerto.
+    fn quick_forget_dead_pane(&mut self) -> bool {
+        let Some(id) = self.quick.pane else { return false };
+        if self.panes.contains_key(&id) {
+            return false;
+        }
+        self.quick.pane = None;
+        secrets_view::forget_pane(&mut self.quick.held, id);
+        true
+    }
+
+    /// El atajo, en `App::logic`: eframe la llama antes de cada `ui` y también con la ventana principal
+    /// minimizada, tapada o escondida (⌘H), cuando `ui` no corre. Si así la terminal tiene que estar a
+    /// la vista, se pide el cuadro completo igual (vale por un cuadro), para que se cree su ventana.
+    /// `quick_show`/`quick_hide` ya piden el cuadro siguiente; esto no pide más, así no queda en bucle.
+    pub(super) fn quick_logic(&mut self, ctx: &egui::Context) {
+        let was_visible = self.quick.visible;
         for _ in 0..self.quick.hotkey.presses() {
             self.quick_toggle();
         }
+        if !self.quick.visible {
+            return;
+        }
+        // Escondida o minimizada, su ventana no se puede crear (ver `quick::can_open_window`): vuelve la principal.
+        if !was_visible && !self.quick.open {
+            if quick::app_hidden() {
+                quick::unhide_app();
+            }
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Minimized(false));
+            }
+        }
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+        }
+    }
+
+    /// Cada cuadro de la ventana principal: la demo y, si está a la vista, su ventana.
+    pub(super) fn quick_frame(&mut self, ui: &egui::Ui) {
         self.quick_demo();
-        // Si su shell terminó (exit), la próxima vez aparece con uno nuevo.
-        if self.quick.visible && !self.quick.pane.is_some_and(|id| self.panes.contains_key(&id)) {
-            self.quick.pane = None;
+        if self.quick_forget_dead_pane() && self.quick.visible {
             self.quick_hide(true);
         }
         if !self.quick.visible {
+            self.quick.open = false;
+            return;
+        }
+        let minimized = ui.input(|i| i.viewport().minimized == Some(true));
+        if !quick::can_open_window(self.quick.open, minimized, quick::app_hidden()) {
+            // Si la principal no vuelve enseguida, se desiste (no aparece de golpe más tarde).
+            if self.quick.shown_at.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
+                self.quick_hide(false);
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+            }
             return;
         }
         let (pos, size) = self.quick.frame;
@@ -149,6 +197,7 @@ impl App {
             .with_active(true);
         let ctx = ui.ctx().clone();
         ctx.show_viewport_immediate(viewport_id(), builder, |ui, _class| self.quick_ui(ui));
+        self.quick.open = true;
     }
 
     /// Dentro de la ventana de la terminal rápida.
@@ -320,10 +369,13 @@ impl App {
         let mut suppress_text = false;
         let mut copy = None;
         let mut pastes = Vec::new();
+        let mut hide = false;
         for ev in events {
             match ev {
+                // Lo que venía antes en el cuadro (un pegado, una copia) se atiende igual, abajo.
                 egui::Event::Key { key: Key::Escape, pressed: true, modifiers, .. } if hide_on_esc && modifiers.is_none() => {
-                    return true;
+                    hide = true;
+                    break;
                 }
                 egui::Event::Key { key: Key::C, pressed: true, modifiers, .. }
                     if !IS_MAC && modifiers.ctrl && modifiers.shift =>
@@ -357,9 +409,14 @@ impl App {
                     let lines = confirm_paste && shell && t.trim_end().contains('\n');
                     pastes.push((t, lines));
                 }
+                // Como en la ventana principal: en Linux/Windows Ctrl+C copia y suelta la selección.
                 egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
-                    (_, Some(s)) => copy = Some(s),
+                    (true, Some(s)) => copy = Some(s),
                     (true, None) => {}
+                    (false, Some(s)) => {
+                        copy = Some(s);
+                        p.clear_selection();
+                    }
                     (false, None) => p.write(ctrl_letter(mode, b'c')),
                 },
                 egui::Event::Cut => {
@@ -380,7 +437,8 @@ impl App {
         if let Some(s) = copy {
             self.copy_guarded(s);
         }
-        false
+        // Si lo pegado antes del Esc pide confirmación, la ventana se queda para mostrar el cuadro.
+        hide && self.guard.held.is_empty()
     }
 
     /// Gancho de demo: NICTALOPE_QUICK_DEMO_MS=<ms> la muestra a esos ms del arranque, sin el atajo.

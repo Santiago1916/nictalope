@@ -137,16 +137,18 @@ impl Hotkey {
     }
 
     /// Registra (o cambia, o suelta) el atajo según la config. `Ok(true)` si quedó activo.
-    /// Si el atajo nuevo está mal escrito, el anterior sigue andando (como el resto de la config).
+    /// Si el atajo nuevo está mal escrito o el sistema no lo acepta, el anterior sigue andando (como el resto de la config).
     pub fn apply(&mut self, cfg: &QuickConfig) -> Result<bool, HotkeyError> {
         let wanted = if cfg.enabled { Some(parse(&cfg.hotkey)?) } else { None };
         if wanted == self.registered {
             return Ok(wanted.is_some());
         }
-        if let (Some(old), Some(m)) = (self.registered.take(), self.manager.as_ref()) {
-            let _ = m.unregister(old);
-        }
-        let Some(hk) = wanted else { return Ok(false) };
+        let Some(hk) = wanted else {
+            if let (Some(old), Some(m)) = (self.registered.take(), self.manager.as_ref()) {
+                let _ = m.unregister(old);
+            }
+            return Ok(false);
+        };
         if let Some(why) = unsupported() {
             return Err(why);
         }
@@ -164,11 +166,19 @@ impl Hotkey {
             self.manager = Some(GlobalHotKeyManager::new().map_err(|e| HotkeyError::Os(e.to_string()))?);
         }
         let m = self.manager.as_ref().expect("recién creado");
-        m.register(hk).map_err(|e| match e {
-            global_hotkey::Error::AlreadyRegistered(_) => HotkeyError::Taken(cfg.hotkey.clone()),
-            e => HotkeyError::Os(e.to_string()),
-        })?;
-        self.registered = Some(hk);
+        replace(
+            &mut self.registered,
+            hk,
+            |k| {
+                m.register(k).map_err(|e| match e {
+                    global_hotkey::Error::AlreadyRegistered(_) => HotkeyError::Taken(cfg.hotkey.clone()),
+                    e => HotkeyError::Os(e.to_string()),
+                })
+            },
+            |k| {
+                let _ = m.unregister(k);
+            },
+        )?;
         Ok(true)
     }
 
@@ -176,6 +186,24 @@ impl Hotkey {
     pub fn presses(&self) -> usize {
         self.rx.try_iter().count()
     }
+}
+
+/// Cambia el atajo registrado por `new`: primero registra el nuevo y recién después suelta el viejo,
+/// así, si el sistema no acepta el nuevo (otra app lo tiene), sigue andando el que había.
+fn replace<K: PartialEq + Copy, E>(
+    current: &mut Option<K>,
+    new: K,
+    register: impl FnOnce(K) -> Result<(), E>,
+    unregister: impl FnOnce(K),
+) -> Result<(), E> {
+    if *current == Some(new) {
+        return Ok(());
+    }
+    register(new)?;
+    if let Some(old) = current.replace(new) {
+        unregister(old);
+    }
+    Ok(())
 }
 
 /// Área útil de la pantalla donde está el ratón (sin la barra de menú ni el Dock), en las
@@ -240,6 +268,33 @@ pub fn activate_app(pid: i32) {
 #[cfg(not(target_os = "macos"))]
 pub fn activate_app(_pid: i32) {}
 
+/// nictalope está escondida (⌘H): ninguna de sus ventanas se ve, ni una nueva, hasta que vuelva.
+#[cfg(target_os = "macos")]
+pub fn app_hidden() -> bool {
+    objc2_app_kit::NSRunningApplication::currentApplication().isHidden()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn app_hidden() -> bool {
+    false
+}
+
+/// Deja de esconder nictalope (sin activarla: el foco lo pide la ventana de la terminal).
+#[cfg(target_os = "macos")]
+pub fn unhide_app() {
+    objc2_app_kit::NSRunningApplication::currentApplication().unhide();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn unhide_app() {}
+
+/// La ventana de la terminal rápida se crea dentro del cuadro de la principal. Con la principal
+/// minimizada o la app escondida, eframe corre ese cuadro sin el bucle de eventos a mano y no puede
+/// crear ventanas (egui entra en pánico): hasta que la principal vuelva, se espera.
+pub fn can_open_window(already_open: bool, root_minimized: bool, app_hidden: bool) -> bool {
+    already_open || !(root_minimized || app_hidden)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +348,40 @@ mod tests {
         assert_eq!(toggle(false, false), Toggle::Show);
         assert_eq!(toggle(true, true), Toggle::Hide);
         assert_eq!(toggle(true, false), Toggle::Focus);
+    }
+
+    #[test]
+    fn the_window_waits_for_the_main_one() {
+        // La principal a la vista o tapada por otra app (ni minimizada ni escondida): se crea.
+        assert!(can_open_window(false, false, false));
+        assert!(!can_open_window(false, true, false));
+        assert!(!can_open_window(false, false, true));
+        // Ya creada, sigue dibujándose aunque la principal se minimice.
+        assert!(can_open_window(true, true, true));
+    }
+
+    #[test]
+    fn a_rejected_hotkey_keeps_the_old_one() {
+        let mut log = Vec::new();
+        let mut current = Some(1);
+        // El nuevo lo tiene otra app: el viejo sigue registrado.
+        let r: Result<(), &str> = replace(&mut current, 2, |_| Err("tomado"), |k| log.push(("suelta", k)));
+        assert_eq!(r, Err("tomado"));
+        assert_eq!(current, Some(1));
+        assert!(log.is_empty());
+        // Ahora sí: se registra el nuevo y recién después se suelta el viejo.
+        let mut log = Vec::new();
+        let r: Result<(), &str> = replace(&mut current, 3, |_| Ok(()), |k| log.push(k));
+        assert_eq!(r, Ok(()));
+        assert_eq!(current, Some(3));
+        assert_eq!(log, vec![1]);
+        // El mismo atajo: no se toca nada.
+        let r: Result<(), &str> = replace(&mut current, 3, |_| panic!("no se registra dos veces"), |_| panic!("ni se suelta"));
+        assert_eq!(r, Ok(()));
+        // Sin atajo previo, solo se registra.
+        let mut none = None;
+        let r: Result<(), &str> = replace(&mut none, 4, |_| Ok(()), |_| panic!("no había nada que soltar"));
+        assert_eq!((r, none), (Ok(()), Some(4)));
     }
 
     #[test]

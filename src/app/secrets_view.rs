@@ -46,6 +46,18 @@ pub(super) struct Guard {
     dev_choice: Option<(Instant, String)>,
 }
 
+/// Saca de la fila lo que iba a un panel que ya no existe (una copia al portapapeles sigue valiendo).
+pub(super) fn forget_pane(held: &mut VecDeque<Held>, dead: PaneId) {
+    held.retain_mut(|h| match &mut h.sink {
+        Sink::Copy => true,
+        Sink::Paste(id) => *id != dead,
+        Sink::Send(ids) => {
+            ids.retain(|id| *id != dead);
+            !ids.is_empty()
+        }
+    });
+}
+
 fn fingerprint(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -339,5 +351,36 @@ impl App {
             }
         }
         self.ctx.input_mut(|i| i.events.extend(events));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held(sink: Sink) -> Held {
+        Held { sink, text: "x".into(), multiline: false, found: Vec::new(), draft: None }
+    }
+
+    #[test]
+    fn a_dead_pane_loses_what_was_held_for_it() {
+        let mut q: VecDeque<Held> = [
+            held(Sink::Paste(3)),
+            held(Sink::Copy),
+            held(Sink::Paste(4)),
+            held(Sink::Send(vec![3, 5])),
+            held(Sink::Send(vec![3])),
+        ]
+        .into();
+        forget_pane(&mut q, 3);
+        let left: Vec<String> = q
+            .iter()
+            .map(|h| match &h.sink {
+                Sink::Copy => "copy".to_string(),
+                Sink::Paste(id) => format!("paste {id}"),
+                Sink::Send(ids) => format!("send {ids:?}"),
+            })
+            .collect();
+        assert_eq!(left, ["copy", "paste 4", "send [5]"]);
     }
 }
