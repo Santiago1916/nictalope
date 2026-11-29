@@ -1520,7 +1520,9 @@ cwd = "~/proyecto"
         assert_eq!(&inv.args[inv.args.len() - 2..], ["--", "hola"]);
         let custom = Entry { command: "echo {message}".into(), message: "it's".into(), ..Default::default() };
         let inv = invocation(&custom).unwrap();
-        assert!(inv.args.last().unwrap().starts_with("echo "));
+        // En Windows el comando va entero en `raw` (para `raw_arg`); en Unix, como último argumento de `sh -c`.
+        let line = inv.raw.clone().or_else(|| inv.args.last().cloned()).unwrap();
+        assert!(line.contains("echo "), "{line}");
         assert!(invocation(&Entry { agent: "agy".into(), ..Default::default() }).is_err());
     }
 
