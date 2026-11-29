@@ -22,6 +22,7 @@ pub enum Action {
     Clear,
     OpenConfig,
     NextTheme,
+    Palette,
     GotoTab(usize),
 }
 
@@ -44,6 +45,7 @@ impl Action {
             "clear" => Self::Clear,
             "open_config" => Self::OpenConfig,
             "next_theme" => Self::NextTheme,
+            "palette" => Self::Palette,
             _ => return None,
         })
     }

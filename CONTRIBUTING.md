@@ -53,6 +53,15 @@ fix(keys): keep ⌥ typing @ on Spanish keyboards
 docs: explain account profiles
 ```
 
+## Traducciones
+
+Los textos de la interfaz están en [src/i18n.rs](src/i18n.rs): una fila por texto, con su clave y las columnas `es`, `en` y `pt`.
+- **Para corregir una traducción:** edita la fila.
+- **Para sumar un idioma:** agrega una columna y una variante en `Lang`.
+- **El test:** exige que ningún texto quede vacío y que las variables `{n}` sean las mismas en todos los idiomas.
+
+En el código, usa `t("clave")` o `tf("clave", &[("n", "3")])` en vez de escribir el texto directo.
+
 ## Antes de abrir el PR
 
 ```bash

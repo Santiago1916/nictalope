@@ -71,11 +71,13 @@ pub struct UiConfig {
     pub corner_radius: u8,
     /// Tarjetas de sugerencias en el sidebar ("prueba esto").
     pub tips: bool,
+    /// Idioma de la interfaz: "auto" (el del sistema), "es", "en" o "pt".
+    pub language: String,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { animations: true, animation_time: 0.18, corner_radius: 6, tips: true }
+        Self { animations: true, animation_time: 0.18, corner_radius: 6, tips: true, language: "auto".into() }
     }
 }
 
@@ -338,6 +340,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("next_tab", "cmd+shift+],ctrl+tab"),
     ("prev_tab", "cmd+shift+[,ctrl+shift+tab"),
     ("next_theme", "cmd+alt+t"),
+    // Barra de búsqueda: Ctrl+Espacio (en macOS ⌃Espacio suele cambiar el teclado, por eso también ⌘P).
+    ("palette", "ctrl+space,cmd+p"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -457,6 +461,7 @@ animations = true               # pulso de estado, transiciones, sidebar desliza
 animation_time = 0.18
 corner_radius = 6
 tips = true                     # tarjetas de sugerencias en el sidebar
+language = "auto"               # idioma: auto (el del sistema), es, en o pt
 
 [pet]
 enabled = true
@@ -540,6 +545,7 @@ restore_sessions = true         # al reabrir, recrea pestañas y retoma las conv
 # next_tab = "cmd+shift+],ctrl+tab"
 # prev_tab = "cmd+shift+[,ctrl+shift+tab"
 # next_theme = "cmd+alt+t"
+# palette = "ctrl+space,cmd+p"
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
