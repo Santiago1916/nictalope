@@ -181,18 +181,26 @@ pub fn parse_lsof(out: &str) -> Vec<(u32, u16)> {
     list
 }
 
-/// Salida de `netstat -ano` en Windows: `TCP  0.0.0.0:8000  0.0.0.0:0  LISTENING  1234`.
+/// Salida de `netstat -ano -p TCP` (y `-p TCPv6`) en Windows: `TCP  0.0.0.0:8000  0.0.0.0:0  LISTENING  1234`.
+/// El estado viene traducido (`ESCUCHANDO`, `ABHÖREN`…), así que no se mira: escucha la fila cuya
+/// dirección remota es la vacía (`0.0.0.0:0` o `[::]:0`). El pid es la última columna.
 pub fn parse_netstat(out: &str) -> Vec<(u32, u16)> {
-    out.lines()
-        .filter_map(|l| {
-            let cols: Vec<&str> = l.split_whitespace().collect();
-            if cols.len() < 5 || !cols[0].eq_ignore_ascii_case("tcp") || cols[3] != "LISTENING" {
-                return None;
-            }
-            let port = cols[1].rsplit(':').next()?.parse::<u16>().ok()?;
-            Some((cols[4].parse::<u32>().ok()?, port))
-        })
-        .collect()
+    let mut found = Vec::new();
+    for l in out.lines() {
+        let cols: Vec<&str> = l.split_whitespace().collect();
+        if cols.len() < 5 || !cols[0].to_ascii_lowercase().starts_with("tcp") || !matches!(cols[2], "0.0.0.0:0" | "[::]:0") {
+            continue;
+        }
+        let (Some(port), Some(pid)) =
+            (cols[1].rsplit(':').next().and_then(|p| p.parse::<u16>().ok()), cols.last().and_then(|p| p.parse::<u32>().ok()))
+        else {
+            continue;
+        };
+        if !found.contains(&(pid, port)) {
+            found.push((pid, port));
+        }
+    }
+    found
 }
 
 /// (pid, puerto) de los que escuchan entre `pids`. Vacío si no hay con qué mirarlo.
@@ -202,9 +210,16 @@ fn listening(pids: &[u32]) -> Vec<(u32, u16)> {
     }
     let wanted: HashSet<u32> = pids.iter().copied().collect();
     let found = if cfg!(windows) {
-        let mut cmd = Command::new("netstat");
-        cmd.args(["-ano", "-p", "TCP"]);
-        run(cmd, Duration::from_secs(5)).map(|(_, out)| parse_netstat(&out)).unwrap_or_default()
+        // IPv4 e IPv6 por separado: `-p TCP` solo trae IPv4.
+        let mut out = String::new();
+        for proto in ["TCP", "TCPv6"] {
+            let mut cmd = Command::new("netstat");
+            cmd.args(["-ano", "-p", proto]);
+            if let Some((_, o)) = run(cmd, Duration::from_secs(5)) {
+                out.push_str(&o);
+            }
+        }
+        parse_netstat(&out)
     } else {
         let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let lsof = ["/usr/sbin/lsof", "/usr/bin/lsof", "/bin/lsof"].into_iter().find(|p| Path::new(p).exists()).unwrap_or("lsof");
@@ -511,6 +526,12 @@ mod tests {
         assert!(parse_lsof("").is_empty());
         let netstat = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n  TCP    0.0.0.0:8000           0.0.0.0:0              LISTENING       4321\r\n  TCP    127.0.0.1:50000        127.0.0.1:50001        ESTABLISHED     4321\r\n  TCP    [::]:3000              [::]:0                 LISTENING       99\r\n  UDP    0.0.0.0:5353           *:*                                    77\r\n";
         assert_eq!(parse_netstat(netstat), vec![(4321, 8000), (99, 3000)]);
+        // Windows en español (`-p TCP` y luego `-p TCPv6`): el estado no se lee, cuenta la dirección remota.
+        let es = "\r\nConexiones activas\r\n\r\n  Proto  Dirección local          Dirección remota        Estado           PID\r\n  TCP    0.0.0.0:8000           0.0.0.0:0              ESCUCHANDO       4321\r\n  TCP    127.0.0.1:50000        127.0.0.1:50001        ESTABLECIDO      4321\r\n  TCP    127.0.0.1:50001        127.0.0.1:50000        TIME_WAIT        0\r\n";
+        let es6 = "\r\nConexiones activas\r\n\r\n  Proto  Dirección local          Dirección remota        Estado           PID\r\n  TCP    [::]:3000              [::]:0                 ESCUCHANDO       99\r\n  TCP    [::1]:5173             [::]:0                 ESCUCHANDO       77\r\n  TCP    [::1]:5173             [::1]:60000            ESTABLECIDO      77\r\n";
+        assert_eq!(parse_netstat(&format!("{es}{es6}")), vec![(4321, 8000), (99, 3000), (77, 5173)]);
+        // Alemán, por si acaso: lo mismo.
+        assert_eq!(parse_netstat("  TCP    0.0.0.0:445    0.0.0.0:0    ABHÖREN    4\r\n"), vec![(4, 445)]);
     }
 
     fn git(dir: &Path, args: &[&str]) -> bool {

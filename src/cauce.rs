@@ -244,8 +244,23 @@ pub fn act(root: &Path, op: Op, task: &str, runner: &str) -> Result<String, Stri
     Ok(stdout.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string())
 }
 
+/// Un id de tarea sirve si es solo `[A-Za-z0-9._-]` (y no `.` ni `..`): va en nombres de archivo
+/// (`done/<tarea>.md`) y de ramas, y no puede salirse de su carpeta.
+pub fn valid_task(task: &str) -> bool {
+    !task.is_empty()
+        && task != "."
+        && task != ".."
+        && !task.starts_with('-')
+        && task.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn check_task(task: &str) -> Result<(), String> {
+    if valid_task(task) { Ok(()) } else { Err(format!("id de tarea inválido: {task:?}")) }
+}
+
 /// `node tools/ops.js <verbo> <planning> <tarea>` en la raíz de la instancia, como el runner dado.
 fn ops_command(root: &Path, verb: &str, task: &str, runner: &str) -> Result<Command, String> {
+    check_task(task)?;
     let node = crate::platform::node().ok_or("cauce necesita Node.js y no lo encontré")?;
     let mut cmd = Command::new(&node);
     cmd.arg(root.join("tools/ops.js")).arg(verb).arg(root.join("planning")).arg(task).current_dir(root);
@@ -590,8 +605,8 @@ pub fn last_commit(repo: &Path, task: &str) -> Option<String> {
 /// Corre `ops done` con los campos. Devuelve lo que cauce dice que tocó o, si rechaza la entrada, su
 /// mensaje completo, legible (ver [`readable_error`]).
 pub fn done(root: &Path, task: &str, runner: &str, fields: &DoneFields) -> Result<String, String> {
-    let file = std::env::temp_dir().join(format!("nictalope-done-{}-{task}.txt", std::process::id()));
-    std::fs::write(&file, fields_text(fields)).map_err(|e| e.to_string())?;
+    check_task(task)?;
+    let file = write_fields(&crate::config::data_dir().join("cauce"), task, &fields_text(fields))?;
     let entry = root.join("planning").join("done").join(format!("{task}.md"));
     let existed = entry.exists();
     let out = ops_command(root, "done", task, runner)
@@ -606,6 +621,29 @@ pub fn done(root: &Path, task: &str, runner: &str, fields: &DoneFields) -> Resul
         return Ok(touched.join("\n"));
     }
     Err(readable_error(&stderr, &stdout, task))
+}
+
+/// El archivo de `--fields`: en la carpeta de datos de nictalope (no en `/tmp`, que comparten
+/// todos), con un nombre que no se repite, creado nuevo (sin seguir un enlace que ya estuviera) y
+/// solo legible por tu usuario (0600).
+fn write_fields(dir: &Path, task: &str, text: &str) -> Result<PathBuf, String> {
+    use std::io::Write;
+    check_task(task)?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("done-{}-{task}-{}.txt", std::process::id(), uuid::Uuid::new_v4().simple()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&file).map_err(|e| e.to_string())?;
+    if let Err(e) = f.write_all(text.as_bytes()) {
+        let _ = std::fs::remove_file(&file);
+        return Err(e.to_string());
+    }
+    Ok(file)
 }
 
 /// El rechazo de `ops`, sin el prefijo `done/<tarea>.md <tarea>:` que repite en cada renglón ni renglones vacíos.
@@ -827,6 +865,35 @@ mod tests {
         assert_eq!(readable_error(err, "", "t"), "No se escribió nada:\n  ✗ la historia cita C1 y tests: no lo rastrea");
         assert_eq!(readable_error("", "", "t"), "cauce falló");
         assert!(act(Path::new("."), Op::Done, "t", "r").is_err());
+    }
+
+    #[test]
+    fn task_ids_cannot_leave_their_folder() {
+        for ok in ["007-login", "T1.2_b", "a"] {
+            assert!(valid_task(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "../x", "a/b", "a\\b", "-rf", "a b", "tarea\n", "ñ"] {
+            assert!(!valid_task(bad), "{bad:?}");
+            assert!(act(Path::new("."), Op::Claim, bad, "r").unwrap_err().contains("inválido"), "{bad:?}");
+            assert!(done(Path::new("."), bad, "r", &DoneFields::default()).unwrap_err().contains("inválido"));
+        }
+    }
+
+    #[test]
+    fn the_fields_file_is_private_and_new() {
+        let dir = std::env::temp_dir().join(format!("nictalope-fields-{}", uuid::Uuid::new_v4().simple()));
+        let a = write_fields(&dir, "007-login", "hecho").unwrap();
+        let b = write_fields(&dir, "007-login", "hecho").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.parent(), Some(dir.as_path()));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "hecho");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(write_fields(&dir, "../fuera", "x").is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Contra una copia de una instancia real, con una tarea tomada por `prueba`:

@@ -100,8 +100,9 @@ precmd_functions+=(_nictalope_install)
 "#;
 
 /// `PROMPT_COMMAND` para bash: el código del comando anterior, el comienzo del prompt y, al
-/// final del prompt, la marca B (si el `.bashrc` rehízo `PS1`, se repone).
-const BASH_PROMPT_COMMAND: &str = r#"__nictalope_s=$?; builtin printf '\033]133;D;%s\007\033]133;A\007' "$__nictalope_s"; [[ $PS1 == *133\;B* ]] || PS1="$PS1"'\[\033]133;B\007\]'"#;
+/// final del prompt, la marca B (si el `.bashrc` rehízo `PS1`, se repone). Termina devolviendo el
+/// código del comando (`(exit …)`): el `PROMPT_COMMAND` que ya tenías, que va después, lo sigue viendo en `$?`.
+const BASH_PROMPT_COMMAND: &str = r#"__nictalope_s=$?; builtin printf '\033]133;D;%s\007\033]133;A\007' "$__nictalope_s"; [[ $PS1 == *133\;B* ]] || PS1="$PS1"'\[\033]133;B\007\]'; (exit "$__nictalope_s")"#;
 
 /// Escribe los archivos si cambiaron (cada versión de nictalope trae los suyos).
 fn write_files(dir: &Path) -> std::io::Result<()> {
@@ -212,5 +213,18 @@ mod tests {
         assert!(std::fs::read_to_string(dir.join("nictalope.zsh")).unwrap().contains("133;C"));
         write_files(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// El `PROMPT_COMMAND` que ya tenías ve en `$?` el código del comando, no el de nuestras marcas.
+    #[cfg(unix)]
+    #[test]
+    fn bash_keeps_the_exit_code_for_your_prompt_command() {
+        if !Path::new("/bin/bash").exists() {
+            return;
+        }
+        let script = format!("PS1='$ '; (exit 7); {BASH_PROMPT_COMMAND}; echo \"code=$?\"");
+        let out = std::process::Command::new("/bin/bash").args(["--norc", "--noprofile", "-c", &script]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.ends_with("code=7\n"), "{text:?}");
     }
 }
