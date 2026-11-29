@@ -503,6 +503,27 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("tip.orchestrate.body", "⌘ + clic en las tarjetas del sidebar elige varios paneles para mandarles lo mismo. Con el agente trabajando, «Encolar» del compositor deja el prompt para cuando termine.", "⌘ + click on sidebar cards picks several panes to send them the same thing. While the agent works, the composer's «Queue» keeps the prompt for when it finishes.", "⌘ + clique nos cartões da barra lateral escolhe vários painéis para enviar o mesmo. Com o agente trabalhando, «Enfileirar» do compositor guarda o prompt para quando terminar."),
     ("tip.layouts.title", "El layout del proyecto", "The project layout", "O layout do projeto"),
     ("tip.layouts.body", "Un .nictalope.toml en tu repo abre de un clic a Claude, el dev server y los tests en sus splits. El formato está en docs/LAYOUTS.md.", "A .nictalope.toml in your repo opens Claude, the dev server and the tests in their splits with one click. The format is in docs/LAYOUTS.md.", "Um .nictalope.toml no seu repo abre com um clique o Claude, o dev server e os testes nos seus splits. O formato está em docs/LAYOUTS.md."),
+    // Flujos guardados (workflows.rs).
+    ("cat.workflow", "Flujo", "Workflow", "Fluxo"),
+    ("act.save_workflow", "Guardar un comando como flujo", "Save a command as a workflow", "Salvar um comando como fluxo"),
+    ("act.open_workflows", "Abrir la carpeta de flujos", "Open the workflows folder", "Abrir a pasta de fluxos"),
+    ("wf.repo", "repo", "repo", "repo"),
+    ("wf.preview", "Se va a escribir:", "This will be written:", "Será escrito:"),
+    ("wf.hint_confirm", "Se escribe en el panel sin ejecutarse: revísalo y pulsa Enter.", "It is typed into the pane without running: check it and press Enter.", "É digitado no painel sem executar: confira e aperte Enter."),
+    ("wf.hint_run", "Se ejecuta en el panel apenas lo confirmes.", "It runs in the pane as soon as you confirm.", "É executado no painel assim que você confirmar."),
+    ("wf.write", "Escribir", "Type it", "Digitar"),
+    ("wf.run", "Ejecutar", "Run", "Executar"),
+    ("wf.save_title", "Guardar como flujo", "Save as a workflow", "Salvar como fluxo"),
+    ("wf.save_body", "Pon {{param}} en el comando para que te pida ese valor al usarlo.", "Put {{param}} in the command to be asked for that value when you use it.", "Coloque {{param}} no comando para que peça esse valor ao usar."),
+    ("wf.name", "Nombre", "Name", "Nome"),
+    ("wf.name_hint", "Desplegar a staging", "Deploy to staging", "Publicar em staging"),
+    ("wf.description", "Descripción (opcional)", "Description (optional)", "Descrição (opcional)"),
+    ("wf.command", "Comando", "Command", "Comando"),
+    ("wf.params", "Parámetros: {names}", "Parameters: {names}", "Parâmetros: {names}"),
+    ("wf.in_repo", "Guardarlo en el repo (.nictalope/workflows/) para compartirlo", "Save it in the repo (.nictalope/workflows/) to share it", "Salvar no repo (.nictalope/workflows/) para compartilhar"),
+    ("wf.save", "Guardar", "Save", "Salvar"),
+    ("wf.saved", "Flujo guardado en {path}", "Workflow saved to {path}", "Fluxo salvo em {path}"),
+    ("wf.error", "No se pudo guardar: {e}", "Could not save: {e}", "Não foi possível salvar: {e}"),
 ];
 
 #[cfg(test)]

@@ -38,6 +38,7 @@ mod project_view;
 mod reader_view;
 mod review_view;
 mod share_view;
+mod workflow_view;
 
 pub struct Tab {
     pub root: Node,
@@ -146,6 +147,8 @@ pub struct App {
     composer: Option<crate::composer::Composer>,
     /// Lector en markdown de las respuestas del agente.
     reader: Option<crate::reader::Reader>,
+    /// Flujos guardados: su lista para la barra y los diálogos de parámetros y de guardar.
+    workflows: crate::workflows::State,
     drafts: HashMap<PaneId, String>,
     prompt_history: crate::composer::History,
     search_pane: Option<PaneId>,
@@ -309,6 +312,7 @@ impl App {
             review_kept: None,
             composer: None,
             reader: None,
+            workflows: Default::default(),
             drafts: HashMap::new(),
             prompt_history: crate::composer::History::load(),
             search_pane: None,
@@ -838,6 +842,7 @@ impl App {
                 });
             }
         }
+        self.workflow_items(&mut items);
         if self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).is_some() {
             for (cmd, key) in [("/onboard", "cauce.onboard"), ("/flow", "cauce.flow"), ("/autobuild", "cauce.autobuild")] {
                 items.push(Item { choice: Choice::Cauce(cmd), title: cmd.into(), detail: t(key).into(), cat: "cat.cauce" });
@@ -927,6 +932,11 @@ impl App {
             }
             Choice::AgySync => self.confirm = Some(Confirm::AgySync),
             Choice::Plugin(pick) => self.plugin_pick(pick),
+            // ⌘⏎ abre el archivo del flujo para editarlo.
+            Choice::Workflow(w) if alt => platform::open_text(&w.path),
+            Choice::Workflow(w) => self.start_workflow(*w),
+            Choice::SaveWorkflow => self.open_save_workflow(),
+            Choice::OpenWorkflows => self.open_workflows_dir(),
             Choice::Cauce(cmd) => {
                 let repo =
                     self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).map(|c| c.repo.clone());
@@ -3348,6 +3358,24 @@ impl App {
                 // "record": empieza a grabar el panel enfocado; "share": la tarjeta de su sesión.
                 Some("record") => self.run_action(Action::Record),
                 Some("share") => self.run_action(Action::Share),
+                // "workflow:Nombre|param=valor|…": abre el flujo con esos valores (Enter lo escribe).
+                Some(a) if a.starts_with("workflow:") => {
+                    let mut parts = a["workflow:".len()..].split('|');
+                    let name = parts.next().unwrap_or("").to_string();
+                    let cwd = self.focused_cwd();
+                    if let Some(w) = self.workflows.list(cwd.as_deref()).iter().find(|w| w.name == name).cloned() {
+                        self.start_workflow(w);
+                    }
+                    if let Some(d) = self.workflows.run.as_mut() {
+                        for kv in parts {
+                            if let Some((k, v)) = kv.split_once('=')
+                                && let Some(slot) = d.values.iter_mut().find(|(p, _)| p.name == k)
+                            {
+                                slot.1 = v.to_string();
+                            }
+                        }
+                    }
+                }
                 Some(a) if a.starts_with("search:") => {
                     self.term_search.query = a["search:".len()..].to_string();
                     self.run_action(Action::Search);
@@ -3792,6 +3820,7 @@ impl eframe::App for App {
         self.broadcast_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
+        self.workflow_modals(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.paint_toast(ui);
