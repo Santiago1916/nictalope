@@ -477,6 +477,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("reveal_secrets", "cmd+alt+v"),
     // Grabadora de vuelo: la línea de tiempo de lo que hizo el agente del panel.
     ("flight", "cmd+shift+l"),
+    // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘, ya abre config.toml).
+    ("settings", "cmd+alt+,"),
     ("toggle_sidebar", "cmd+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
@@ -583,7 +585,7 @@ pub(crate) const TEMPLATE: &str = r##"# nictalope — configuración
 # Se recarga sola al guardar. Borra este archivo para volver a los valores por defecto.
 
 # Tema: nictalope (negro hacker minimalista), grafito, tokyo-night, catppuccin-mocha, gruvbox-dark, dracula, nord, github-light.
-# También se cambia en vivo desde el sidebar o con ⌘⌥T.
+# También se cambia en vivo desde ⚙ Ajustes (pie del sidebar, ⌘⌥,) o con ⌘⌥T.
 theme = "nictalope"
 
 [font]
@@ -678,7 +680,7 @@ url = ""                        # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
 padding = 8.0
 width = 1280.0
 height = 800.0
-opacity = 1.0                   # fondo translúcido de 0.3 a 1.0 (el texto queda opaco); bajarlo de 1.0 la primera vez pide reiniciar
+opacity = 1.0                   # fondo translúcido de 0.3 a 1.0 (el texto queda opaco); en Linux y Windows, bajarlo de 1.0 la primera vez pide reiniciar
 blur = false                    # desenfoca lo que hay detrás (macOS; se nota con opacity < 1)
 
 [sidebar]
@@ -794,6 +796,7 @@ autohide = true                 # se esconde sola al pasar a otra ventana
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
 # quick_terminal = ""            # sin atajo de fábrica dentro de la app (el global va en [quick_terminal])
+# settings = "cmd+alt+,"         # panel de Ajustes: diseños, colores, mascota y transparencia
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"

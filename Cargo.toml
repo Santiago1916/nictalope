@@ -36,6 +36,8 @@ sha2 = "0.11.2"
 sys-locale = "0.3.2"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 toml = "1.2.3"
+# Guardar lo que se elige en Ajustes sin borrar los comentarios ni el orden de config.toml (ya venía en el árbol).
+toml_edit = "0.25.21"
 # Servidor WebSocket local para que Claude Code use nictalope como su IDE (sin tokio).
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 uuid = { version = "1.29.3", features = ["v4"] }

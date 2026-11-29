@@ -2111,6 +2111,7 @@ dependencies = [
  "sys-locale",
  "sysinfo",
  "toml",
+ "toml_edit",
  "tungstenite",
  "uuid",
 ]
@@ -3537,6 +3538,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

@@ -14,6 +14,7 @@ pub enum TipAction {
     Review,
     Compose,
     Reader,
+    Settings,
     None,
 }
 
@@ -62,6 +63,7 @@ pub const TIPS: &[Tip] = &[
     tip!("orchestrate"),
     tip!("layouts"),
     tip!("quick_terminal", TipAction::OpenConfig),
+    tip!("settings", TipAction::Settings),
 ];
 
 #[cfg(test)]

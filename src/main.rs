@@ -42,6 +42,7 @@ mod review;
 mod secrets;
 mod secrets_guard;
 mod sessions;
+mod settings;
 mod share;
 mod shell_integration;
 mod shell_marks;

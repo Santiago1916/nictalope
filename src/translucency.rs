@@ -4,10 +4,11 @@
 //! interfaz (sidebar, pestañas, barra de estado) un poco menos transparente para que se lea. El
 //! texto, el cursor y las celdas con color de fondo propio quedan opacos.
 //!
-//! La ventana tiene que nacer transparente (OpenGL y el sistema lo fijan al crearla), así que se
-//! decide al abrir nictalope: con `opacity = 1.0` y `blur = false` la ventana es la opaca de
-//! siempre, sin ningún costo extra. Si después la config pide transparencia, hay que reiniciar.
-//! Una vez transparente, los valores se aplican en caliente al recargar la config.
+//! La ventana tiene que nacer transparente (OpenGL y el sistema lo fijan al crearla). En macOS nace
+//! siempre así y con `opacity = 1.0` se pinta opaca (ver `ALWAYS_TRANSPARENT`), de modo que todo se
+//! aplica en vivo. En Linux y Windows se decide al abrir nictalope: con `opacity = 1.0` y
+//! `blur = false` la ventana es la opaca de siempre, y si después la config pide transparencia hay
+//! que reiniciar. Una vez transparente, los valores se aplican en caliente al recargar la config.
 //!
 //! El desenfoque (`blur`) es un `NSVisualEffectView` detrás del contenido en macOS; en Linux y
 //! Windows solo hay opacidad.
@@ -19,6 +20,13 @@ use crate::config::WindowConfig;
 
 /// Opacidad mínima: por debajo el texto se pierde contra lo que haya detrás.
 pub const MIN_OPACITY: f32 = 0.3;
+
+/// En macOS la ventana nace siempre transparente (y se pinta opaca con `opacity = 1.0`), para que la
+/// transparencia del panel de Ajustes cambie en vivo. Medido en release con un panel imprimiendo sin
+/// parar y en reposo, 20 s cada uno: la CPU de nictalope y la de WindowServer no cambian (la
+/// diferencia queda dentro del ruido). En Linux y Windows se mantiene el arranque opaco: ahí una
+/// ventana transparente depende del compositor y del driver.
+pub const ALWAYS_TRANSPARENT: bool = cfg!(target_os = "macos");
 
 /// Si la ventana se creó transparente (se fija una vez, en `main`, antes de crearla).
 static WINDOW_TRANSPARENT: AtomicBool = AtomicBool::new(false);
@@ -35,7 +43,7 @@ pub fn wants_transparency(w: &WindowConfig) -> bool {
 
 /// Decide al arrancar si la ventana nace transparente; devuelve lo que se decidió.
 pub fn init(w: &WindowConfig) -> bool {
-    let t = wants_transparency(w);
+    let t = wants_transparency(w) || ALWAYS_TRANSPARENT;
     WINDOW_TRANSPARENT.store(t, Ordering::Relaxed);
     t
 }
@@ -75,9 +83,10 @@ pub fn chrome_fill(bg: Color32, w: &WindowConfig) -> Color32 {
     if o >= 1.0 { bg } else { tint(bg, chrome(o)) }
 }
 
-/// Color con el que se limpia la ventana en cada cuadro: transparente si la ventana lo es.
-pub fn clear_color(ui_bg: Color32) -> [f32; 4] {
-    if window_transparent() { [0.0; 4] } else { ui_bg.to_normalized_gamma_f32() }
+/// Color con el que se limpia la ventana en cada cuadro: transparente solo si la ventana lo es y la
+/// config pide transparencia (con opacidad 1.0 se pinta opaca aunque la ventana sea transparente).
+pub fn clear_color(ui_bg: Color32, w: &WindowConfig) -> [f32; 4] {
+    if window_transparent() && wants_transparency(w) { [0.0; 4] } else { ui_bg.to_normalized_gamma_f32() }
 }
 
 /// Al recargar: la config nueva pide transparencia (y antes no), pero la ventana nació opaca.

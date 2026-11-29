@@ -48,6 +48,7 @@ mod quick_view;
 mod reader_view;
 mod review_view;
 mod secrets_view;
+mod settings_view;
 mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
@@ -165,6 +166,8 @@ pub struct App {
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
     composer: Option<crate::composer::Composer>,
+    /// Panel de Ajustes (⚙): diseños, colores, mascota y ventana. Ver settings_view.rs.
+    settings: Option<settings_view::SettingsPanel>,
     /// Lector en markdown de las respuestas del agente.
     reader: Option<crate::reader::Reader>,
     /// Panel de métricas de uso (ocupa el área del terminal).
@@ -298,6 +301,10 @@ struct DevHooks {
     shot: Option<PathBuf>,
     /// Eventos de `hover:`/`at:` para la entrada cruda del cuadro siguiente (así los ven los widgets).
     raw: Vec<egui::Event>,
+    /// NICTALOPE_DEMO_SETTINGS (ver settings_view.rs).
+    settings_opened: bool,
+    settings_saved: bool,
+    settings_hover: Option<crate::settings::Look>,
 }
 
 const TERM_ID: &str = "nictalope-term";
@@ -352,6 +359,7 @@ impl App {
             orch: Default::default(),
             review_kept: None,
             composer: None,
+            settings: None,
             reader: None,
             metrics: None,
             flight: None,
@@ -526,6 +534,9 @@ impl App {
     // ---------------------------------------------------------------- mascotas
 
     fn pet_names(&self) -> Vec<String> {
+        if let Some(pets) = self.settings_pets() {
+            return pets;
+        }
         if !self.cfg.pet.enabled {
             return Vec::new();
         }
@@ -632,6 +643,7 @@ impl App {
             TipAction::Review => self.run_action(Action::Review),
             TipAction::Compose => self.run_action(Action::Compose),
             TipAction::Reader => self.run_action(Action::Reader),
+            TipAction::Settings => self.run_action(Action::Settings),
             TipAction::None => {}
         }
     }
@@ -803,6 +815,8 @@ impl App {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
         let (a, key) = (Action::RevealSecrets, "act.reveal_secrets");
+        items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        let (a, key) = (Action::Settings, "act.settings");
         items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         items.push(Item {
             choice: Choice::Action(Action::QuickTerminal),
@@ -1543,8 +1557,11 @@ impl App {
         if let Some(m) = self.metrics.as_mut() {
             m.invalidate();
         }
-        let cfg = match config::load(self.theme_override.as_deref()) {
-            Ok(c) => c,
+        let cfg = match config::load(self.settings_theme().as_deref()) {
+            Ok(mut c) => {
+                self.settings_overlay(&mut c);
+                c
+            }
             Err(e) => {
                 // Un error al editar no tumba lo que ya funcionaba: se conserva la config anterior.
                 self.error = Some(e);
@@ -2053,6 +2070,7 @@ impl App {
                 self.set_theme(themes::PRESETS[i]);
             }
             Action::Palette => self.palette.toggle(),
+            Action::Settings => self.toggle_settings(),
             Action::Search => {
                 self.hints = None;
                 self.search_pane = self.focused_id();
@@ -2672,9 +2690,7 @@ impl App {
             self.apply_stuck(a);
         }
 
-        let mut pick = None;
-        let mut hovered_theme = None;
-        let mut pet_toggle = None;
+        let mut open_settings = false;
         let window_focused = self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let mood = self.pet_mood(window_focused);
         let pets_here = !self.pets.is_empty() && self.cfg.pet.place != "terminal";
@@ -2686,29 +2702,13 @@ impl App {
                     RichText::new(format!("nictalope · {:.0} MB", self.rss_kb as f32 / 1024.0)).size(10.5).color(self.ui.muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // El tema confirmado (no el que se está previsualizando).
-                    let current =
-                        self.theme_override.clone().or_else(|| self.cfg.theme.clone()).unwrap_or_else(|| "nictalope".into());
-                    ui.menu_button(RichText::new(format!("◐ {current}")).size(10.5).color(self.ui.muted), |ui| {
-                        for t in themes::PRESETS {
-                            let r = ui.selectable_label(*t == current, *t);
-                            if r.hovered() {
-                                hovered_theme = Some(t.to_string());
-                            }
-                            if r.clicked() {
-                                pick = Some(t.to_string());
-                            }
-                        }
-                    });
-                    let names = self.pet_names();
-                    ui.menu_button(RichText::new(t("footer.pet")).size(10.5).color(self.ui.muted), |ui| {
-                        let custom: Vec<String> = self.cfg.pet.custom.iter().map(|c| c.name.clone()).collect();
-                        for p in pet::BUILTIN.iter().map(|s| s.to_string()).chain(custom) {
-                            if ui.selectable_label(names.contains(&p), &p).clicked() {
-                                pet_toggle = Some(p);
-                            }
-                        }
-                    });
+                    // Tema, mascota, diseño y transparencia viven en el panel de Ajustes.
+                    let on = self.settings.is_some();
+                    let label = RichText::new(format!("⚙ {}", t("footer.settings"))).size(10.5);
+                    let r = ui.selectable_label(on, if on { label.color(self.ui.accent) } else { label.color(self.ui.muted) });
+                    if r.on_hover_text(t("footer.settings_hint")).clicked() {
+                        open_settings = true;
+                    }
                 });
             });
             if pets_here {
@@ -2726,12 +2726,8 @@ impl App {
                 self.update_card(ui);
             }
         });
-        self.preview_theme(hovered_theme);
-        if let Some(t) = pick {
-            self.set_theme(&t);
-        }
-        if let Some(p) = pet_toggle {
-            self.toggle_pet(&p);
+        if open_settings {
+            self.toggle_settings();
         }
     }
 
@@ -3396,6 +3392,7 @@ impl App {
         }
         self.ide_dev_hooks(t);
         self.secrets_dev_hooks(t);
+        self.settings_dev_hooks(t);
         // NICTALOPE_DEMO_PALETTE="texto": abre la barra de búsqueda con esa consulta.
         if !self.dev.palette && t > Duration::from_millis(1200) {
             self.dev.palette = true;
@@ -3770,6 +3767,13 @@ impl App {
             }
             return;
         }
+        // Ajustes: Esc cancela; lo demás no va al terminal.
+        if self.settings_own_keyboard(&events) {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         // Intentos: con su cuadro, la comparación o una confirmación abiertos, el teclado es suyo.
         if self.review.is_none() && self.attempts_own_keyboard(&events) {
             for a in actions {
@@ -4080,6 +4084,7 @@ impl eframe::App for App {
         self.show_palette(ui);
         let ctx = ui.ctx().clone();
         self.composer_ui(&ctx);
+        self.settings_ui(&ctx);
         self.welcome(ui);
         self.paste_confirm(ui);
         self.secret_modal(ui);
@@ -4106,7 +4111,7 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        crate::translucency::clear_color(self.ui.bg)
+        crate::translucency::clear_color(self.ui.bg, &self.cfg.window)
     }
 }
 

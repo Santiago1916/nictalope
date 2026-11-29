@@ -42,6 +42,7 @@ pub enum Action {
     RevealSecrets,
     Flight,
     QuickTerminal,
+    Settings,
     GotoTab(usize),
 }
 
@@ -84,6 +85,7 @@ impl Action {
             "reveal_secrets" => Self::RevealSecrets,
             "flight" => Self::Flight,
             "quick_terminal" => Self::QuickTerminal,
+            "settings" => Self::Settings,
             _ => return None,
         })
     }
