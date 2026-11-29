@@ -28,6 +28,8 @@ pub enum Action {
     Review,
     Compose,
     Reader,
+    Broadcast,
+    ProjectLayout,
     GotoTab(usize),
 }
 
@@ -56,6 +58,8 @@ impl Action {
             "review" => Self::Review,
             "compose" => Self::Compose,
             "reader" => Self::Reader,
+            "broadcast" => Self::Broadcast,
+            "project_layout" => Self::ProjectLayout,
             _ => return None,
         })
     }

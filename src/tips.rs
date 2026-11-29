@@ -59,6 +59,8 @@ pub const TIPS: &[Tip] = &[
     tip!("agents", TipAction::Launch("codex")),
     tip!("edit"),
     tip!("ghost", TipAction::Pet("fantasma")),
+    tip!("orchestrate"),
+    tip!("layouts"),
 ];
 
 #[cfg(test)]

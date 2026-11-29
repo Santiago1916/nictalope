@@ -54,7 +54,7 @@ impl App {
         let name = self.display_name(c.pane);
         if let Some(p) = self.panes.get_mut(&c.pane) {
             p.paste(&text);
-            self.pending_enter = Some((c.pane, Instant::now() + Duration::from_millis(600)));
+            self.orch.outbox.enter_at(c.pane, Instant::now() + crate::orchestrate::ENTER_DELAY);
             self.prompt_history.push(&text);
             self.drafts.remove(&c.pane);
             self.toast(tf("compose.sent", &[("agent", &name)]));
@@ -100,7 +100,13 @@ impl App {
         // Teclas que son del compositor y no del cuadro de texto.
         let mut send = false;
         let mut accept = None;
+        // Con el agente trabajando se puede encolar (⌘⇧⏎): sale cuando termine.
+        let (busy, queued) = (self.is_busy(c.pane), self.queued(c.pane));
+        let mut queue = false;
         ctx.input_mut(|i| {
+            if busy && i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Enter) {
+                queue = true;
+            }
             if i.consume_key(egui::Modifiers::COMMAND, Key::Enter) {
                 send = true;
             }
@@ -261,6 +267,24 @@ impl App {
                                 if ui.add_enabled(has, btn).clicked() {
                                     send = true;
                                 }
+                                if busy
+                                    && ui
+                                        .add_enabled(
+                                            has,
+                                            egui::Button::new(RichText::new(format!("{}  ⌘⇧⏎", t("compose.queue"))).size(12.0)),
+                                        )
+                                        .on_hover_text(tf("compose.queue_hint", &[("agent", &name)]))
+                                        .clicked()
+                                {
+                                    queue = true;
+                                }
+                                if queued > 0 {
+                                    ui.label(
+                                        RichText::new(tf("compose.queued", &[("n", &queued.to_string())]))
+                                            .size(10.5)
+                                            .color(accent),
+                                    );
+                                }
                                 if c.saving.is_none()
                                     && ui
                                         .add_enabled(has, egui::Button::new(RichText::new(t("compose.save_btn")).size(12.0)))
@@ -316,7 +340,9 @@ impl App {
             platform::open(&dir.to_string_lossy());
         }
         self.composer = Some(c);
-        if send {
+        if queue {
+            self.queue_composer();
+        } else if send {
             self.send_composer();
         } else if close {
             self.close_composer();

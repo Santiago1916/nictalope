@@ -611,6 +611,8 @@ kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en lo
 # review = "cmd+shift+r"         # revisar los cambios del agente y comentarle por línea
 # compose = "cmd+shift+e"        # compositor de prompts: @archivos, biblioteca (prompts/*.md) e historial
 # reader = "cmd+shift+m"         # leer las respuestas del agente en markdown
+# broadcast = "cmd+alt+enter"    # sin atajo de fábrica: enviar lo mismo a los paneles elegidos (⌘ + clic en el sidebar)
+# project_layout = "cmd+alt+l"   # sin atajo de fábrica: abrir el layout del proyecto (.nictalope.toml)
 # toggle_sidebar = "cmd+b"
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
