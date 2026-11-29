@@ -323,7 +323,8 @@ sizes = [3, 2]
 
     #[test]
     fn the_documented_example_parses() {
-        let doc = include_str!("../docs/LAYOUTS.md");
+        // En Windows el checkout puede traer CRLF.
+        let doc = include_str!("../docs/LAYOUTS.md").replace("\r\n", "\n");
         let block = doc.split("```toml\n").nth(1).and_then(|b| b.split("```").next()).unwrap();
         let tabs = parse(block, Path::new("/repo")).unwrap();
         assert_eq!(tabs.len(), 2);
