@@ -32,6 +32,7 @@ use crate::updates::{self, Release};
 
 mod api_view;
 mod attempts_view;
+mod cauce_view;
 mod composer_view;
 mod ide_view;
 mod metrics_view;
@@ -214,6 +215,8 @@ pub struct App {
     ide: crate::ide::Hub,
     /// Tarjeta para compartir en pantalla, esperando su captura.
     share: Option<crate::share::Job>,
+    /// Formulario para cerrar una tarea de cauce con su evidencia.
+    cauce_done: Option<cauce_view::DoneForm>,
 }
 
 struct Approval {
@@ -368,6 +371,7 @@ impl App {
                 Arc::new(move || ctx.request_repaint())
             }),
             share: None,
+            cauce_done: None,
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -1076,6 +1080,8 @@ impl App {
                     crate::cauce::Op::Worktree => {
                         (tf("cauce.worktree_title", &args), tf("cauce.worktree_body", &args), t("cauce.worktree"), false)
                     }
+                    // Cerrar va por su formulario (`open_cauce`); no llega a esta confirmación.
+                    crate::cauce::Op::Done => (tf("cauce.close_title", &args), String::new(), t("cauce.close_ok"), false),
                 }
             }
         };
@@ -2422,6 +2428,12 @@ impl App {
                                                     Some((c.root.clone(), crate::cauce::Op::Release, task.clone(), who.clone()));
                                                 ui.close();
                                             }
+                                            // Cerrar con evidencia: solo lo que tomó el runner de este panel.
+                                            if *who == runner && ui.small_button(t("cauce.close")).clicked() {
+                                                cauce_req =
+                                                    Some((c.root.clone(), crate::cauce::Op::Done, task.clone(), who.clone()));
+                                                ui.close();
+                                            }
                                         });
                                     }
                                     ui.label(
@@ -2598,7 +2610,7 @@ impl App {
             self.open_reader(id);
         }
         if let Some((root, op, task, runner)) = cauce_req {
-            self.confirm = Some(Confirm::Cauce { root, op, task, runner });
+            self.open_cauce(root, op, task, runner);
         }
         if let Some(a) = orch_act {
             self.apply_orch(a);
@@ -3257,6 +3269,7 @@ impl App {
         self.dev_orchestrate(t);
         self.dev_attempts(t);
         self.dev_sidebar(t);
+        self.dev_cauce();
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
@@ -3400,18 +3413,20 @@ impl App {
                     }
                 }
                 Some("reader") => self.run_action(Action::Reader),
-                // "cauce:claim|release|worktree:tarea:runner": abre la confirmación de esa acción de cauce.
+                // "cauce:claim|release|worktree|done:tarea:runner": abre la confirmación de esa acción de
+                // cauce (done: el formulario de cierre).
                 Some(a) if a.starts_with("cauce:") => {
                     let mut it = a["cauce:".len()..].splitn(3, ':');
                     let op = match it.next() {
                         Some("release") => crate::cauce::Op::Release,
                         Some("worktree") => crate::cauce::Op::Worktree,
+                        Some("done") => crate::cauce::Op::Done,
                         _ => crate::cauce::Op::Claim,
                     };
                     let (task, runner) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("nictalope").to_string());
                     let cwd = self.focused_cwd().unwrap_or_default();
                     if let Some((root, _)) = crate::cauce::find_root(&cwd) {
-                        self.confirm = Some(Confirm::Cauce { root, op, task, runner });
+                        self.open_cauce(root, op, task, runner);
                     }
                 }
                 // "record": empieza a grabar el panel enfocado; "share": la tarjeta de su sesión.
@@ -3836,6 +3851,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        cauce_view::dev_clicks(ctx, raw_input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.cfg_rx.try_recv().is_ok() {
             while self.cfg_rx.try_recv().is_ok() {}
@@ -3917,6 +3936,7 @@ impl eframe::App for App {
         self.layout_trust_ui(ui);
         self.share_ui(ui);
         self.workflow_modals(ui);
+        self.cauce_done_ui(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.paint_toast(ui);
