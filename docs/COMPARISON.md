@@ -1,6 +1,6 @@
 # nictalope frente a otras terminales (noviembre de 2026)
 
-nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3.0`). Las celdas de las demás terminales salen de su documentación oficial, consultada el 2026-11-28 y el 2026-11-29; lo que no se pudo comprobar ahí queda como `?`. ¿Ves algo mal? Abre un issue.
+nictalope se verificó leyendo su código de `develop` el 2026-11-30 (para `v0.4.0`). Las celdas de las demás terminales salen de su documentación oficial, consultada el 2026-11-28 y el 2026-11-29; lo que no se pudo comprobar ahí queda como `?`. ¿Ves algo mal? Abre un issue.
 
 **Leyenda:** ✓ sí · ~ parcial · ✗ no · ? sin verificar · — no aplica (herdr es una TUI).
 
@@ -33,7 +33,7 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 | Config con recarga en caliente | ✓ | ~ | ✓ | ~ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ |
 | Mascotas que reaccionan a los agentes | ✓ (13 y propias) | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Confirmar pegado de varias líneas | ✓ | ? | ✓ | ✓ | ✗ | ~ | ✗ | ? | ✓ | ? | ? |
-| Transparencia y blur | ✓ (blur en macOS) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| Transparencia y blur | ✓ (blur en macOS; Acrylic o Mica en Windows 11) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | Sin cuenta ni nube | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ |
 | Sin telemetría | ✓ | ~ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ? | ✗ | ? |
 | Subrayado ondulado y de color (undercurl) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ? | ? | ✓ | — |
