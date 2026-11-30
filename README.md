@@ -110,7 +110,7 @@ Reconoce en local keys de GitHub, OpenAI, Anthropic, AWS, Slack, Google y Stripe
 El `claude` abierto desde nictalope recibe hooks, `statusLine` (`--settings`, sin tocar tu `settings.json`) y un servidor WebSocket local (`~/.claude/ide/`, `/ide` muestra «nictalope»):
 - **Estado exacto, cuotas reales (5 h y 7 días), tareas, subagentes y sesiones en segundo plano** (`claude agents`, con botón para `claude attach`), más aviso si dos paneles editan el mismo archivo y notificaciones opcionales al celular vía [ntfy](https://ntfy.sh) (`[integrations.push]`).
 - **Diffs y contexto de IDE:** con `--permission-mode default`, cada edición llega como diff nativo con **Aceptar** (`⌘⏎`) y **Rechazar** (`⌘⌫`); **⌘⌥K** manda a Claude la selección del terminal o una línea de la revisión (`[integrations.claude]`).
-- **Codex, `agy` y `opencode`** usan el mismo puente sin tocar su configuración global (`[integrations.agents]`): hooks por `-c` en Codex, carpeta temporal con `--add-dir` en `agy` y plugin por entorno en `opencode`. Los tres reportan estado, archivos editados, último mensaje y pedidos de permiso en «Te necesitan» (`agy` por `OSC 7501`, verificando que coincida con el prompt en pantalla antes de mostrarlo o responder).
+- **Codex, `agy` y `opencode`** usan el mismo puente sin tocar su configuración global (`[integrations.agents]`): hooks por `-c` en Codex, carpeta temporal con `--add-dir` en `agy` y plugin por entorno en `opencode`. Los tres reportan estado, archivos editados, último mensaje, tokens y costo por sesión, y pedidos de permiso en «Te necesitan» (`agy` por `OSC 7501`, verificando que coincida con el prompt en pantalla antes de mostrarlo o responder).
 
 ![Diff de Claude en nictalope con Aceptar y Rechazar](docs/img/claude-ide.png)
 
@@ -166,7 +166,7 @@ nictalope plugin list             # también: approve | enable | disable | revok
 ![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
 
 ### Terminal rápida con un atajo global
-Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux requiere X11.
+Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux funciona en X11 y en Wayland (mediante el portal XDG `GlobalShortcuts`).
 
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
@@ -277,7 +277,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 | `claude` o `gh` «command not found» dentro de nictalope | En macOS y Linux se abre un shell de login: revisa que tu `PATH` esté en `~/.zprofile`, `~/.zshrc` o `~/.bashrc`. |
 | Linux: no abre la ventana | Faltan las librerías de X11/Wayland de arriba, o los drivers de OpenGL. |
 | Windows: quiero otro shell | `[terminal] shell = "pwsh.exe"` (o `cmd.exe`) en la config. |
-| No veo tokens en la barra | Solo aparecen en paneles con Claude Code, después de su primera respuesta. |
+| No veo tokens en la barra | Aparecen en paneles con Claude Code, Codex, `agy` u `opencode`, después de su primera respuesta. |
 | La config no carga | El error aparece en la barra de estado; mientras tanto sigue la config anterior. |
 
 ## Atajos por defecto
@@ -308,7 +308,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 | Mismo prompt a varios agentes | `⌘⇧N` | `Ctrl+Shift+Alt+N` |
 | Grabar el panel | `⌘⇧O` | `Ctrl+Shift+Alt+O` |
 | Métricas de uso | `⌘⇧U` | `Ctrl+Shift+Alt+U` |
-| Terminal rápida (si la activas) | `⌃\`` (global, `[quick_terminal] hotkey`) | `Ctrl+\`` (global en Win/X11) |
+| Terminal rápida (si la activas) | `⌃\`` (global, `[quick_terminal] hotkey`) | `Ctrl+\`` (global en Win/Linux) |
 | Siguiente tema | `⌘⌥T` | `Ctrl+Shift+Alt+Y` |
 | Tamaño de fuente (+ / − / normal) | `⌘=` (o `⌘+`) / `⌘-` / `⌘0` | `Ctrl+Shift+=` (o `Ctrl+Shift+Alt+=`) / `Ctrl+Shift+-` / `Ctrl+Shift+0` |
 | Limpiar pantalla e historial | `⌘K` | `Ctrl+Shift+K` |

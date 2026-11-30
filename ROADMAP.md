@@ -59,7 +59,7 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 
 ## En curso
 
-- **Épica 007** (ya en `develop`: avisos OSC, costo por PR, puntos de control, verificación al terminar el turno, freno de gasto, imágenes, ligaduras y emoji a color; el daemon, en su rama):
+- **Épica 007** (ya en `develop`: avisos OSC, costo por PR, puntos de control, verificación al terminar el turno, freno de gasto, consumo fuera de Claude, quick terminal en Wayland, imágenes, ligaduras y emoji a color; el daemon, en su rama):
   - **Avisos de escritorio OSC 9 / 99 / 777** desde el PTY, con límite de frecuencia por panel. *(baja)*
   - **Imágenes en la grilla** con el protocolo gráfico de kitty y sixel, ancladas al scroll y con tope de memoria por panel. *(alta)*
   - **Ligaduras tipográficas opt-in y emoji a color** en la grilla (`[font] ligatures` y `color_emoji`). *(alta)*
@@ -68,11 +68,11 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
   - **Puntos de control por turno de agente** en refs de git (sin tocar el índice ni el stash), con vista previa para restaurar en cualquier agente. *(media)*
   - **Verificación del repo al terminar el turno** (`[verify]` en `.nictalope.toml`), con un clic para devolverle el fallo al agente. *(baja-media)*
   - **Freno de gasto por sesión** (`[budget] session_usd`), que avisa antes y retiene aprobaciones, cola de prompts y relevos cuando una sesión supera su presupuesto. *(baja-media)*
+  - **Consumo por sesión fuera de Claude:** tokens, contexto y costo estimado en sesiones de Codex, `agy` y `opencode`, integrados con el freno de gasto. *(media)*
+  - **Quick terminal en Wayland** mediante el portal XDG `GlobalShortcuts`, con opción para reconfigurar el atajo desde el escritorio. *(media)*
 
 ## Después
 
-- **Consumo por sesión fuera de Claude:** Codex, agy y opencode ya tienen estado exacto por hooks, pero no tokens ni costo. *(media)*
-- **Quick terminal en Wayland** mediante el portal `GlobalShortcuts`. *(media)*
 - **Pruebas a mano** en Linux y Windows, y con sesiones reales de Codex y opencode.
 
 ## Ideas propias (ninguna terminal las tiene, según lo revisado)
