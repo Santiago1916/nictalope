@@ -29,7 +29,7 @@ sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-de
 | `feat/<tema>`, `fix/<tema>`… | Tu trabajo. Sale de `develop`. | — | — |
 | `hotfix/<tema>` | Arreglo urgente de producción. Sale de `main`. | — | — |
 
-Las dos ramas principales están protegidas: no se puede pushear directo, borrarlas ni reescribir su historia. Todo entra por PR con CI en verde, commits válidos y la aprobación del dueño del código. Un workflow rechaza los PR a `main` que no vengan de `develop` o `hotfix/*`.
+Las dos ramas principales están protegidas: no se puede pushear directo, borrarlas ni reescribir su historia. Todo entra por PR con CI en verde, commits válidos y la aprobación del dueño del código. Un workflow rechaza los PR a `main` que no vengan de `develop`, `hotfix/*` o el PR de release (`release-please--*`).
 
 ## Flujo
 
@@ -62,9 +62,9 @@ docs: explain account profiles
 
 ## Estructura
 
-- `src/main.rs` — punto de entrada y subcomandos del CLI (`hook`, `statusline`, `split|send|read-screen|notify|list`, `secret`, `plugin`, `schedule`, `--export-icon`, `--version`).
+- `src/main.rs` — punto de entrada y subcomandos del CLI (`hook`, `statusline`, `split|send|read-screen|notify|list`, `secret`, `plugin`, `schedule`, `daemon`, `--export-icon`, `--version`).
 - `src/app.rs` y `src/app/*_view.rs` — ventana `eframe`/`egui`, sidebar y cada vista en su módulo.
-- `src/*.rs` — lógica por dominio sin acoplarse a `egui` donde es posible (`pane`, `layout`, `distribution`, `config`, `settings`, `bridge`, `agent_bridge`, `api`, `plugins`, `plugin_files`, `mcp`, `secrets`, `secrets_guard`, `vault`, `schedule`, `awake`, `workflows`, `project`, `metrics`, `flight`, `attempts`, `i18n`, `platform`…). Detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- `src/*.rs` — lógica por dominio sin acoplarse a `egui` donde es posible (`pane`, `daemon`, `layout`, `distribution`, `config`, `settings`, `bridge`, `agent_bridge`, `api`, `plugins`, `plugin_files`, `mcp`, `secrets`, `secrets_guard`, `vault`, `schedule`, `awake`, `workflows`, `project`, `metrics`, `flight`, `attempts`, `i18n`, `platform`…). Detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - `plugins/` — plugins incluidos en el binario (`archify`, `playwright`; ver [docs/PLUGINS.md](docs/PLUGINS.md)).
 - `scripts/` — `install.sh` / `install.ps1`, `setup-hooks.sh`, `check-commit.sh`, `ui-smoke.sh` y `ui-shot.py`.
 - `docs/` — guías por tema, principios, seguridad y guía de revisión.
@@ -112,7 +112,7 @@ Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) jun
 
 ## Prueba de humo de la interfaz
 
-`scripts/ui-smoke.sh` abre la app real una vez por escenario (`arranque`, `paleta`, `ajustes-diseno`, `ajustes-distribucion`, `lector`, `metricas`, `vuelo`, `revision` y `split`) y guarda una captura de cada uno. Falla si la app se cae, se cuelga o entra en pánico, si la captura no se generó, si sale chica o casi de un solo color, o si difiere en menos de 1 % de píxeles respecto del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia con un transcript sintético; no lee `~/.claude` ni tu `.zshrc`.
+`scripts/ui-smoke.sh` abre la app real una vez por escenario (`arranque`, `paleta`, `ajustes-diseno`, `ajustes-distribucion`, `bienvenida`, `lector`, `metricas`, `vuelo`, `revision` y `split`) y guarda una captura de cada uno. Falla si la app se cae, se cuelga o entra en pánico, si la captura no se generó, si sale chica o casi de un solo color, o si difiere en menos de 1 % de píxeles respecto del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia con un transcript sintético; no lee `~/.claude` ni tu `.zshrc`.
 
 ```bash
 scripts/ui-smoke.sh
@@ -125,7 +125,7 @@ scripts/ui-smoke.sh
 - Solo necesita `bash`, `git` y `python3` >= 3.8 (biblioteca estándar: `scripts/ui-shot.py` genera el transcript sintético, valida el BMP y lo convierte a PNG). En Linux sin pantalla: `xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh`. En Windows, desde Git Bash.
 - Para un escenario nuevo, agrega una línea a `SCENARIOS` en el script con las variables `NICTALOPE_DEMO_*` que lo arman (si falta un gancho, súmalo en la vista, mínimo y comentado).
 
-En la CI (`.github/workflows/ci.yml`), el job `build` compila y pasa los tests en los 4 sistemas (`macos-apple-silicon`, `macos-intel`, `linux` y `windows`, exigidos por `check`). Detrás corre el job `ui` en Linux (Xvfb + Mesa `llvmpipe`), macOS Apple Silicon (con App Nap desactivado) y Windows con el binario `release` que ya compiló `build` (`UI_SMOKE_DELAY_MS=8000`, `UI_SMOKE_TIMEOUT=90`), sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run.
+En la CI (`.github/workflows/ci.yml`), el job `build` compila y pasa los tests en los 4 sistemas (`macos-apple-silicon`, `macos-intel`, `linux` y `windows`, exigidos por `check`). Detrás corre el job `ui` en Linux (Xvfb + Mesa `llvmpipe`), macOS Apple Silicon (con App Nap desactivado) y Windows con el binario `release` que ya compiló `build` (`UI_SMOKE_DELAY_MS=9000`, `UI_SMOKE_TIMEOUT=90`), sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run.
 
 No se comparan contra capturas de referencia: las fuentes y el render cambian entre máquinas. Si más adelante hace falta, la forma razonable es guardar referencias por sistema en `docs/img/ui-ref/<sistema>/` y comparar con tolerancia (por ejemplo, fracción de píxeles que difieren más de un umbral de color, o un hash perceptual), como aviso en el resumen y no como falla.
 
@@ -162,4 +162,4 @@ El tag manual (`git tag vX.Y.Z` sobre `main`) sigue funcionando para casos excep
 
 ## Ideas para empezar
 
-En [ROADMAP.md](ROADMAP.md) hay tareas marcadas con dificultad «baja», y en los issues la etiqueta `good first issue`.
+En los issues, la etiqueta `good first issue`; lo que falta del proyecto está en [ROADMAP.md](ROADMAP.md).

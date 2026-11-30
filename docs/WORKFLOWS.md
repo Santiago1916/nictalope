@@ -68,7 +68,7 @@ steps = ["git add -A", "git commit -m \"{{mensaje}}\"", "git push"]
 
 - Se escriben `{{nombre}}` (los espacios dentro de las llaves no importan: `{{ nombre }}`). El mismo
   parámetro puede aparecer varias veces y se pide una sola vez.
-- El nombre lleva letras, números, `_` y `-`, y no empieza por número. Así las plantillas de Go que
+- El nombre lleva letras, números, `_` y `-`, y empieza por una letra o `_`. Así las plantillas de Go que
   usan docker o kubectl (`{{.State}}`, `{{json .}}`) quedan como están.
 - El valor se pone **tal cual**, sin comillas ni escapes: si puede llevar espacios, pon las comillas
   en la plantilla (`git commit -m "{{mensaje}}"`).

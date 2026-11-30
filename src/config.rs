@@ -712,8 +712,9 @@ background = true               # sesiones en segundo plano (claude agents)
 ide = true                      # nictalope como IDE de Claude: diff nativo de cada edición y contexto (⌘⌥K)
 
 # El mismo puente para Codex, agy y opencode abiertos desde nictalope (sin tocar su configuración):
-# trabajando / listo, archivos editados (choques y revisión) y último mensaje. Codex, opencode y agy
-# también mandan sus pedidos de permiso a la bandeja (se responden con `approvals` de arriba).
+# trabajando / listo, archivos editados (choques y revisión), último mensaje, y tokens y costo de la
+# sesión. Codex, opencode y agy también mandan sus pedidos de permiso a la bandeja (se responden con
+# `approvals` de arriba).
 [integrations.agents]
 codex = true
 agy = true
@@ -784,6 +785,12 @@ enabled = false
 buffer_kib = 2048               # salida reciente que se guarda por panel para mostrarla al volver
 linger_secs = 30                # sin paneles ni ventana por este tiempo, el daemon termina
 
+# Imágenes en la terminal: protocolo gráfico de kitty y sixel.
+[images]
+enabled = true
+max_mib = 64                    # memoria por panel para las imágenes ya decodificadas
+allow_files = false             # true = los programas pueden mostrar cualquier archivo por su ruta (no solo los temporales del protocolo)
+
 # Grabar un panel (⌘⇧O): asciicast v2, se reproduce con `asciinema play archivo.cast`.
 [recording]
 # dir = "~/Movies/nictalope"    # vacío = ~/Movies/nictalope (macOS), ~/Videos/nictalope (Linux/Windows)
@@ -806,7 +813,8 @@ notify_after_secs = 15          # avisar al terminar un comando que tardó más 
 
 # Avisos que piden los programas: `printf '\e]9;Listo\a'` (iTerm2), `'\e]777;notify;Título;Cuerpo\a'`
 # (urxvt, Ghostty, WezTerm) y `'\e]99;;Título\e\\'` (kitty). Notificación del sistema y, con la ventana
-# al frente, también el aviso de la app. Máximo 3 seguidos por panel; después, uno cada 4 s.
+# al frente, también el aviso de la app. El título lleva delante el número del panel (nadie se hace
+# pasar por nictalope). Máximo 3 seguidos por panel; después, uno cada 4 s.
 [notify]
 osc = true
 
@@ -819,10 +827,11 @@ tokens = 150000                 # tokens de salida sin ningún Edit/Write exitos
 minutes = 20                    # minutos trabajando sin editar ningún archivo (0 = no mirar)
 notify = true                   # aviso del sistema si la ventana no tiene el foco
 
-# Freno de gasto: con el costo de la sesión de Claude (su statusLine), avisa al llegar a warn_at
+# Freno de gasto: con el costo de la sesión (el statusLine de Claude; en Codex, agy y opencode, el que
+# informan o el estimado con sus tokens y [metrics.prices]), avisa al llegar a warn_at
 # del presupuesto y, al 100 %, retiene el panel: sus permisos esperan en «Te necesitan» sin
 # aprobarse solos y su cola de prompts no sigue, hasta que subas el presupuesto o elijas «seguir».
-# Cada panel puede tener el suyo (clic derecho en su tarjeta o en el panel). Codex, agy y opencode no informan costo.
+# Cada panel puede tener el suyo (clic derecho en su tarjeta o en el panel). Sin costo conocido no actúa.
 [budget]
 session_usd = 0.0               # USD por sesión (0 = apagado)
 warn_at = 0.8                   # aviso al 80 % del presupuesto
@@ -882,6 +891,7 @@ auto_hours = 8                  # en auto: un activador dentro de estas horas ma
 # cwd = "~"
 # model = ""                    # oneshot: vacío = el más barato (haiku en Claude)
 # command = ""                  # oneshot: comando propio en vez del del agente ({message} = el mensaje)
+# enabled = true                # false = queda en la lista pero no se dispara
 [schedule_view]
 workday = "09:00-18:00"         # tu jornada: la vista dibuja encima las ventanas de 5 h
 window_hours = 5                # largo de la ventana de uso del modelo
@@ -942,13 +952,14 @@ enabled = true
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
+# checkpoints = ""               # sin atajo de fábrica: puntos de control del panel (ver y restaurar)
 # quick_terminal = ""            # sin atajo de fábrica dentro de la app (el global va en [quick_terminal])
 # settings = "cmd+,"             # panel de Ajustes: diseños, colores, mascota y transparencia
 # schedule = ""                  # sin atajo de fábrica: vista Horario (activadores y modo despierto)
 # awake = ""                     # sin atajo de fábrica: cambiar el modo despierto (apagado → siempre → auto)
 # toggle_sidebar = "cmd+b"
 # toggle_sidebar_rail = "cmd+alt+b"   # sidebar de solo íconos (riel) o normal
-# font_bigger = "cmd+="
+# font_bigger = "cmd+=,cmd+shift+="
 # font_smaller = "cmd+-"
 # font_reset = "cmd+0"
 # clear = "cmd+k"
@@ -1057,5 +1068,12 @@ mod tests {
         assert_eq!(cfg.budget, d.budget);
         assert_eq!(cfg.verify, d.verify);
         assert_eq!(cfg.checkpoints, d.checkpoints);
+        assert_eq!(cfg.images.enabled, d.images.enabled);
+        assert_eq!(cfg.images.max_mib, d.images.max_mib);
+        assert_eq!(cfg.images.allow_files, d.images.allow_files);
+        assert_eq!(cfg.daemon.enabled, d.daemon.enabled);
+        assert_eq!(cfg.daemon.buffer_kib, d.daemon.buffer_kib);
+        assert_eq!(cfg.daemon.linger_secs, d.daemon.linger_secs);
+        assert_eq!(cfg.terminal.cursor_blink, d.terminal.cursor_blink);
     }
 }

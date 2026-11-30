@@ -86,8 +86,8 @@ nictalope notify "Tests" "los 128 pasan"
 nictalope notify "Listo"
 ```
 
-Una notificación del sistema y el mismo texto en la barra de la app (sin caracteres de control y con los secretos
-tapados).
+Una notificación del sistema y el mismo texto en un aviso flotante de la ventana (los dos sin caracteres de control y
+con los secretos tapados). Con un solo argumento, la notificación lleva «nictalope» de título y tu texto de cuerpo.
 
 ### `list`: qué hay abierto
 

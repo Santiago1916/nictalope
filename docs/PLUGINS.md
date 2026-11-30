@@ -44,7 +44,8 @@ uno con una línea de descripción y su estado: *disponible*, *pendiente de apro
 *desactivado*, *aprobado y activo* o *con errores*. Los botones:
 
 - **Instalar…** (los que vienen con la app): te muestra lo que va a poder hacer y, al confirmar, lo copia a
-  `plugins/<nombre>` y lo deja aprobado. **Actualizar…** aparece si la versión de la app es distinta a la instalada.
+  `plugins/<nombre>` y lo deja aprobado. **Actualizar…** aparece si la copia que trae esta versión de la app es
+  distinta a la instalada.
 - **Aprobar…**: lo mismo que la ficha de ⌘P, con la lista de lo que va a poder hacer.
 - **Activar / Desactivar** y **Quitar…** (borra su carpeta y su aprobación; lo que haya instalado en tus proyectos
   se queda).
@@ -69,7 +70,7 @@ nictalope plugin remove <nombre>             # borrar su carpeta y su aprobació
 ```
 
 `add` muestra el manifiesto y los comandos, pide confirmar por la entrada estándar, copia la carpeta (sin `.git` ni
-enlaces simbólicos) a `plugins/<name>` y la deja aprobada. Si ya había uno con ese nombre, lo reemplaza.
+enlaces simbólicos) a `plugins/<nombre>` y la deja aprobada. Si ya había uno con ese nombre, lo reemplaza.
 
 ## El manifiesto (`plugin.toml`)
 

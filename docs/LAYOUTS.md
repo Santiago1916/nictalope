@@ -126,7 +126,7 @@ tail_lines = 60             # opcional (1 a 500, por defecto 60): líneas del fi
   o un `sizes` con cantidad distinta a `panes` o valores `<= 0` son errores: nictalope los muestra en
   la barra de estado y no abre nada. Al abrirlo de nuevo, ya corregido, el aviso se va. (Cada corte
   de `sizes` se acota entre 5 % y 95 %.)
-- Un archivo abre como máximo 12 paneles.
+- Un archivo abre como máximo 12 paneles, y uno de más de 256 KiB no se lee.
 - Los agentes abiertos desde el layout (`claude`, `codex`, `agy`, `opencode`) reciben el puente de
   nictalope igual que cualquier sesión (estado en el sidebar, aprobaciones, lector, IDE de Claude).
   Los servidores de `mcp.toml` y de los plugins activos se agregan a los agentes como siempre.
@@ -134,7 +134,8 @@ tail_lines = 60             # opcional (1 a 500, por defecto 60): líneas del fi
 ## Diferencia con las distribuciones de la ventana
 
 En **⚙ Ajustes › Distribución** (y en ⌘P) hay ocho distribuciones de ventana (`clasico`, `enfoque`,
-`compacto`, `derecha`, `destacado`, `columnas`, `mosaico` y `pila`): acomodan el sidebar y la forma
-de los paneles de una pestaña, y con `[layout] default` definen cómo nacen las pestañas nuevas de
-⌘T (abriendo shells vacíos). `.nictalope.toml`, en cambio, es propio de cada repositorio: declara
+`compacto`, `derecha`, `destacado`, `columnas`, `mosaico` y `pila`): acomodan el sidebar (`compacto`
+lo deja como riel de solo íconos, `[sidebar] style = "rail"`) y la forma de los paneles de una
+pestaña, y con `[layout] default` definen cómo nacen las pestañas nuevas de ⌘T (abriendo shells
+vacíos). `.nictalope.toml`, en cambio, es propio de cada repositorio: declara
 sus pestañas, carpetas, comandos y perfiles exactos, sin verse afectado por `[layout] default`.

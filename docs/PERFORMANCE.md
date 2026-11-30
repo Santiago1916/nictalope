@@ -103,6 +103,15 @@ cuadro completo baja un 17,5 %, mientras que las filas estables —bordes, tabla
   caracteres de control y símbolos proporcionales de fuentes de respaldo (`Apple Symbols`), manteniendo
   intacta la alineación por columna.
 
+### 6. Topes de memoria de las imágenes
+
+- **Imágenes pegadas** (`pasted_images.rs`): la miniatura en memoria mide como mucho 640 px por
+  lado; quedan activas hasta 8 por panel y 24 entre todos los paneles (se suelta la menos vista), y
+  las que no se ven en pantalla por 45 s se sueltan. En disco: 60 imágenes por sesión, 400 MB en
+  total y 14 días; una imagen de más de 50 Mpx o un archivo soltado de más de 40 MB no se copia.
+- **Imágenes de kitty y sixel** (`graphics.rs`): `[images] max_mib` (64 MiB por defecto) acota la
+  memoria por panel de las imágenes decodificadas, con un máximo de 10 000 px por lado.
+
 ## Cómo repetir las mediciones
 
 Compila primero el binario optimizado:

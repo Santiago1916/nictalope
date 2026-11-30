@@ -112,7 +112,7 @@ Reconoce en local keys de GitHub, OpenAI, Anthropic, AWS, Slack, Google y Stripe
 El `claude` abierto desde nictalope recibe hooks, `statusLine` (`--settings`, sin tocar tu `settings.json`) y un servidor WebSocket local (`~/.claude/ide/`, `/ide` muestra «nictalope»):
 - **Estado exacto, cuotas reales (5 h y 7 días), tareas, subagentes y sesiones en segundo plano** (`claude agents`, con botón para `claude attach`), más aviso si dos paneles editan el mismo archivo y notificaciones opcionales al celular vía [ntfy](https://ntfy.sh) (`[integrations.push]`).
 - **Diffs y contexto de IDE:** con `--permission-mode default`, cada edición llega como diff nativo con **Aceptar** (`⌘⏎`) y **Rechazar** (`⌘⌫`); **⌘⌥K** manda a Claude la selección del terminal o una línea de la revisión (`[integrations.claude]`).
-- **Codex, `agy` y `opencode`** usan el mismo puente sin tocar su configuración global (`[integrations.agents]`): hooks por `-c` en Codex, carpeta temporal con `--add-dir` en `agy` y plugin por entorno en `opencode`. Los tres reportan estado, archivos editados, último mensaje, tokens y costo por sesión, y pedidos de permiso en «Te necesitan» (`agy` por `OSC 7501`, verificando que coincida con el prompt en pantalla antes de mostrarlo o responder).
+- **Codex, `agy` y `opencode`** usan el mismo puente sin tocar su configuración global (`[integrations.agents]`): hooks por `-c` en Codex, carpeta temporal con `--add-dir` en `agy` y plugin por entorno en `opencode`. Los tres reportan estado, archivos editados, último mensaje, tokens y costo por sesión, y pedidos de permiso en «Te necesitan» (`agy` por `OSC 7501`, verificando que coincida con el prompt en pantalla antes de mostrarlo o responder; su menú se lee por la estructura, en inglés, español o portugués).
 
 ![Diff de Claude en nictalope con Aceptar y Rechazar](docs/img/claude-ide.png)
 
@@ -138,7 +138,7 @@ Viaja por el canal local (`127.0.0.1`) y **cada panel recibe su propio token** a
 - **Layouts por proyecto (`.nictalope.toml`):** pestañas, splits, comandos y perfil listos para abrir desde el sidebar tras revisar y confiar en el archivo ([docs/LAYOUTS.md](docs/LAYOUTS.md)).
 - **Verificar al terminar el turno:** con `[verify] command = "cargo test -q"` en el `.nictalope.toml` (confiado), nictalope corre la verificación aparte cada vez que un agente termina un turno; si falla, un clic le manda al agente el final de la salida, con los secretos tapados.
 - **Puntos de control por turno:** en cada turno de cualquier agente se guarda el árbol de trabajo en `refs/nictalope/checkpoints` sin tocar el índice, la rama ni el stash; desde la grabadora de vuelo o el menú del panel se restaura uno, con vista previa.
-- **Freno de gasto por panel (`[budget] session_usd`):** aviso al 80 % y, al 100 %, la sesión queda retenida (permisos, cola, relevos y `nictalope send`) hasta subir el presupuesto o elegir «Seguir».
+- **Freno de gasto por panel (`[budget] session_usd`):** con el costo de Claude, Codex, `agy` u `opencode`, aviso al 80 % y, al 100 %, la sesión queda retenida (permisos, cola, relevos y `nictalope send`) hasta subir el presupuesto o elegir «Seguir».
 - **Mismo prompt a varios agentes (⌘⇧N):** lanza la misma tarea en 2–4 agentes (Claude, Codex, `agy`, `opencode`), cada uno en su worktree (`<repo>-intentos/<slug>-<n>`, rama `intento/<slug>-<n>`). Compara sus diffs, fusiona el elegido (`git merge --no-ff`) mostrando antes los comandos exactos y descarta el resto; los grupos sobreviven al reinicio.
 
 ![Layout del proyecto con Claude, el dev server y los tests](docs/img/layout-proyecto.png)
@@ -168,7 +168,7 @@ nictalope plugin list             # también: approve | enable | disable | revok
 ![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
 
 ### Terminal rápida con un atajo global
-Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux funciona en X11 y en Wayland (mediante el portal XDG `GlobalShortcuts`). Baja y sube deslizándose en 180 ms (respeta «Reducir movimiento» de macOS; `[quick_terminal] animate = false` la saca de una).
+Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux funciona en X11 y en Wayland (mediante el portal XDG `GlobalShortcuts` de GNOME, KDE o Hyprland; si el escritorio no lo ofrece, avisa). Baja y sube deslizándose en 180 ms (respeta «Reducir movimiento» de macOS; `[quick_terminal] animate = false` la saca de una).
 
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
@@ -184,9 +184,9 @@ Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una 
 ![Riel de solo íconos con siete paneles en estados distintos: inactivo, trabajando, pide permiso, listo, contexto alto, atascado y esperando](docs/img/sidebar-rail.png)
 
 ### Horario y modo despierto
-Las ventanas de 5 h del modelo empiezan con tu primer mensaje. Con `[[schedule]]`, nictalope manda uno corto a la hora programada: en `mode = "oneshot"` lanza un proceso barato sin herramientas ni MCP (`claude -p` con haiku, respetando el perfil); en `mode = "pane"` abre un panel nuevo en esa carpeta sin tocar paneles existentes. Si la app estaba cerrada o el equipo dormido y pasó `grace_mins`, queda «saltado» (no dispara tarde), y con varias ventanas abiertas solo una ejecuta. La vista **Horario** (`⌘P` o Ajustes › Horario) muestra tu jornada, las ventanas de 5 h, la próxima corrida y «Probar ahora»; en CLI: `nictalope schedule list | run <nombre o id>`.
+Las ventanas de 5 h del modelo empiezan con tu primer mensaje. Con `[[schedule]]`, nictalope manda uno corto a la hora programada: en `mode = "oneshot"` lanza un proceso barato sin herramientas ni MCP (`claude -p` con haiku, respetando el perfil); en `mode = "pane"` abre un panel nuevo en esa carpeta sin tocar paneles existentes. Si la app estaba cerrada o el equipo dormido y pasó `grace_mins`, queda «saltado» (no dispara tarde), y con varias ventanas abiertas solo una ejecuta. La vista **Horario** (`⌘P` o Ajustes › Horario) muestra tu jornada, las ventanas de 5 h, la próxima corrida y «Probar ahora»; en CLI: `nictalope schedule list | run <nombre o id>` (`run` solo con los `oneshot`).
 
-El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awake] mode = "off" | "on" | "auto"`) inhibe el reposo por inactividad mientras trabaja un agente o se acerca un activador (IOKit en macOS, `SetThreadExecutionState` en Windows, `systemd-inhibit` en Linux) y se libera solo al cerrar.
+El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awake] mode = "off" | "on" | "auto"`; un clic en el `☕` pasa de apagado a siempre y a auto, y mientras actúa se ve como una pastilla «☕ despierto» en el color de acento) inhibe el reposo por inactividad mientras trabaja un agente o se acerca un activador (IOKit en macOS, `SetThreadExecutionState` en Windows, `systemd-inhibit` en Linux) y se libera solo al cerrar.
 
 ![Horario con la jornada y las ventanas de 5 h](docs/img/schedule.png)
 
@@ -209,8 +209,9 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 ## Qué hace hoy
 
 - **Emulador y entrada moderna:** `alacritty_terminal` con ANSI/256/truecolor, imágenes por el protocolo gráfico de kitty y sixel (`[images]`), emoji a color y ligaduras opt-in (`[font] ligatures`), negrita real, subrayados con estilo y color, scrollback, doble/triple clic, *bracketed paste*, IME para teclas muertas (`´ ¨ ñ`), protocolo de teclado kitty (`⇧⏎`, `Esc`, `Tab` y `Ctrl+letra` sin ambigüedad) y ratón SGR (`⇧ + arrastrar` selecciona igual).
+- **Avisos de escritorio desde el terminal:** los programas pueden mandar notificaciones con OSC 9, 99 y 777 (máximo 3 seguidos por panel y el número del panel al frente del título, para que nadie se haga pasar por nictalope; `[notify] osc = false` los apaga).
 - **Navegación en pantalla:** marcas de prompt OSC 133 (`⌘↑`/`⌘↓`, `⌘⇧G`, aviso en comandos largos), búsqueda en el historial (`⌘F`), links OSC 8 y `archivo:línea` (`⌘ + clic`), selección rápida (`⌘E`), arrastrar archivos e imágenes y miniaturas sobre `[Image #1]`.
-- **Paneles y ventana:** pestañas, splits arrastrables, vista dividida soltando pestañas o tarjetas del sidebar, 8 distribuciones (`[layout] default`), layouts por repo (`.nictalope.toml`), terminal rápida global (`[quick_terminal]`) y fondo translúcido con blur en macOS.
+- **Paneles y ventana:** pestañas, splits arrastrables, vista dividida soltando pestañas o tarjetas del sidebar, 8 distribuciones (`[layout] default`), layouts por repo (`.nictalope.toml`), terminal rápida global (`[quick_terminal]`) y fondo translúcido con desenfoque en macOS y Windows 11.
 - **Agentes y continuidad:** detecta `claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`, `cursor-agent` y `copilot` (también bajo node/bun/python); guarda pestañas y carpetas al cerrar y retoma conversaciones de Claude con `--session-id` / `claude --resume`.
 - **Procesos que sobreviven al cierre (opcional, macOS y Linux):** con `[daemon] enabled = true`, un daemon es dueño de los PTY; cerrar la ventana solo desconecta, y al reabrir cada panel vuelve a su lugar con lo último de su pantalla y su proceso corriendo (`nictalope daemon list | stop`). Mientras la ventana está cerrada, cualquier programa con tu usuario puede leer y escribir esos paneles ([SECURITY.md](SECURITY.md)).
 - **Puente local con token por panel (`127.0.0.1`):** estado exacto, bandeja «Te necesitan» y archivos editados en Claude Code, Codex, `agy` (permisos vía `OSC 7501` validados en pantalla) y `opencode`; cuotas reales de 5 h y 7 días, tareas, subagentes, `claude agents` en segundo plano, Claude como IDE (diffs nativos y `⌘⌥K`) y avisos de escritorio o ntfy.
@@ -325,7 +326,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 
 En Linux y Windows `cmd` se traduce a `Ctrl+Shift` (para que `Ctrl+letra` llegue al shell), `cmd+shift` y `cmd+alt` suman `Alt`, `Ctrl+C` copia si hay selección y si no interrumpe, y `Ctrl+Shift+C` / `Ctrl+Shift+V` copian y pegan. En macOS `⌘←`/`⌘→` van al inicio/fin de línea y `⌘⌫` borra la línea.
 
-Todos se personalizan en `[keys]` (también las acciones sin atajo de fábrica: `broadcast`, `project_layout`, `share`, `compare_attempts`, `quick_terminal`, `schedule` y `awake`). En teclado español `⌥` escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: `⌥←`/`⌥→` saltan palabras igual.
+Todos se personalizan en `[keys]` (también las acciones sin atajo de fábrica: `broadcast`, `project_layout`, `share`, `compare_attempts`, `checkpoints`, `quick_terminal`, `schedule` y `awake`). En teclado español `⌥` escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: `⌥←`/`⌥→` saltan palabras igual.
 
 ## Configuración y perfiles de cuenta
 
@@ -409,9 +410,10 @@ Sin telemetría. Por su cuenta solo consulta una vez al día si hay release nuev
 
 ## Estado y hoja de ruta
 
-Publicada `v0.3.0`. Lo que queda y está en curso en [ROADMAP.md](ROADMAP.md):
+Publicada `v0.4.0`, con las épicas 001 a 007 hechas. Lo que queda está en [ROADMAP.md](ROADMAP.md):
 - probar a mano en Linux y Windows, y con sesiones reales de Codex y `opencode`;
-- un daemon dueño de los PTY (detach/attach) para cerrar la ventana sin matar procesos;
+- endurecer el daemon (hardened runtime y claves en el llavero) para que no confíe en cualquier proceso del mismo usuario;
+- una o dos semanas de uso diario sin funciones nuevas, para estabilizar antes de la v1.0.
 
 La arquitectura está en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) y la comparativa función por función frente a Warp, Ghostty, iTerm2, WezTerm, Kitty, Alacritty, Wave, Tabby, cmux y herdr en [docs/COMPARISON.md](docs/COMPARISON.md).
 
