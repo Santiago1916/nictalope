@@ -161,7 +161,7 @@ nictalope plugin add archify
 nictalope plugin list             # also: approve | enable | disable | revoke | remove <name>
 ```
 
-**Playwright** adds UI test runs, `codegen`, opening the latest report, and `@playwright/mcp`. **[Archify](https://github.com/tt-a1i/archify)** installs the skill into the current project only and asks the agent for interactive HTML diagrams of the repo, the branch, or a question—offering a button to open the HTML as soon as it is written. Manage plugins from **⚙ Settings › Plugins** as well.
+**Playwright** adds UI test runs, `codegen`, opening the latest report, and headless `@playwright/mcp` with a built-in CDP live browser panel (`⌘⇧I`, `[browser]`) where you can inspect and interact with the agent's page, `localhost`, `playwright test --ui`, or `show-report` without external browser windows. **[Archify](https://github.com/tt-a1i/archify)** installs the skill into the current project only and asks the agent for interactive HTML diagrams of the repo, the branch, or a question—offering a button to open the HTML as soon as it is written. Manage plugins from **⚙ Settings › Plugins** as well.
 
 ![Playwright actions in the command palette](docs/img/plugins.png)
 
@@ -209,7 +209,7 @@ Model 5-hour usage windows start with your first message. With `[[schedule]]`, n
 - **Modern emulator and input:** `alacritty_terminal` with ANSI/256/truecolor, inline images via the kitty graphics protocol and sixel (`[images]`), color emoji and opt-in ligatures (`[font] ligatures`), true bold, styled and colored underlines, scrollback, double/triple-click selection, bracketed paste, IME dead keys (`´ ¨ ñ`), kitty keyboard protocol (unambiguous `⇧⏎`, `Esc`, `Tab`, and `Ctrl+letter`), and SGR mouse (`⇧ + drag` always selects).
 - **Desktop notifications from the terminal:** programs can send notifications with OSC 9, 99 and 777 (at most 3 in a row per pane, with the pane number in front of the title so nothing can pose as nictalope; `[notify] osc = false` turns them off).
 - **On-screen navigation:** OSC 133 prompt marks (`⌘↑`/`⌘↓`, `⌘⇧G`, long-command notifications), history search (`⌘F`), OSC 8 links and `file:line` (`⌘ + click`), quick select (`⌘E`), file and image drag-and-drop, and thumbnails above `[Image #1]`.
-- **Panes and window:** tabs, draggable splits, side-by-side view by dropping tabs or sidebar cards, 8 layouts (`[layout] default`), per-repo layouts (`.nictalope.toml`), global quick terminal (`[quick_terminal]`), and translucent background with blur on macOS and Windows 11.
+- **Panes and window:** reorderable tabs, draggable splits, side-by-side view by dropping tabs or sidebar cards onto any edge, built-in CDP browser inspector (`⌘⇧I`), project-scoped and global Markdown notes and checklists (`⌘⇧J`), 8 layouts (`[layout] default`), per-repo layouts (`.nictalope.toml`), global quick terminal (`[quick_terminal]`), and translucent background with blur on macOS and Windows 11.
 - **Agents and continuity:** detects `claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`, `cursor-agent`, and `copilot` (including under node/bun/python); saves tabs and folders on quit and resumes Claude conversations automatically via `--session-id` / `claude --resume`.
 - **Processes that survive closing the window (optional, macOS and Linux):** with `[daemon] enabled = true`, a daemon owns the PTYs; closing the window only disconnects, and on reopen every pane comes back in place with the latest of its screen and its process still running (`nictalope daemon list | stop`). While the window is closed, any program running as your user can read and write those panes ([SECURITY.md](SECURITY.md)).
 - **Per-pane token-authenticated local bridge (`127.0.0.1`):** exact status, “Needs approval” tray, and edited files across Claude Code, Codex, `agy` (permissions via `OSC 7501` verified on screen), and `opencode`; live 5-hour and 7-day quotas, tasks, subagents, background `claude agents`, Claude IDE integration (native diffs and `⌘⌥K`), and desktop or ntfy notifications.
@@ -311,6 +311,8 @@ Installs to `%LOCALAPPDATA%\Programs\nictalope` and the Start Menu. When cloning
 | Prompt composer | `⌘⇧E` | `Ctrl+Shift+Alt+E` |
 | Markdown reader | `⌘⇧M` | `Ctrl+Shift+Alt+M` |
 | Agent timeline | `⌘⇧L` | `Ctrl+Shift+Alt+L` |
+| Embedded browser | `⌘⇧I` | `Ctrl+Shift+Alt+I` |
+| Markdown notes & checklists | `⌘⇧J` | `Ctrl+Shift+Alt+J` |
 | Send selection to Claude | `⌘⌥K` | `Ctrl+Shift+Alt+K` |
 | Reveal masked secrets | `⌘⌥V` | `Ctrl+Shift+Alt+V` |
 | Send same prompt to multiple agents | `⌘⇧N` | `Ctrl+Shift+Alt+N` |

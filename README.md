@@ -163,7 +163,7 @@ nictalope plugin add archify
 nictalope plugin list             # también: approve | enable | disable | revoke | remove <nombre>
 ```
 
-**Playwright** suma tests con UI, `codegen`, el último reporte y `@playwright/mcp`. **[Archify](https://github.com/tt-a1i/archify)** instala el skill solo en el proyecto actual y le pide al agente diagramas HTML interactivos del repo, de la rama o de una pregunta, avisando con un botón para abrir el HTML apenas queda escrito. También se gestionan desde **⚙ Ajustes › Plugins**.
+**Playwright** suma tests con UI, `codegen`, el último reporte y `@playwright/mcp` en modo headless con visor integrado por CDP (`⌘⇧I`, `[browser]`), donde ves e interactúas con la página, `localhost`, `playwright test --ui` o `show-report` sin ventanas sueltas. **[Archify](https://github.com/tt-a1i/archify)** instala el skill solo en el proyecto actual y le pide al agente diagramas HTML interactivos del repo, de la rama o de una pregunta, avisando con un botón para abrir el HTML apenas queda escrito. También se gestionan desde **⚙ Ajustes › Plugins**.
 
 ![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
 
@@ -211,7 +211,7 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 - **Emulador y entrada moderna:** `alacritty_terminal` con ANSI/256/truecolor, imágenes por el protocolo gráfico de kitty y sixel (`[images]`), emoji a color y ligaduras opt-in (`[font] ligatures`), negrita real, subrayados con estilo y color, scrollback, doble/triple clic, *bracketed paste*, IME para teclas muertas (`´ ¨ ñ`), protocolo de teclado kitty (`⇧⏎`, `Esc`, `Tab` y `Ctrl+letra` sin ambigüedad) y ratón SGR (`⇧ + arrastrar` selecciona igual).
 - **Avisos de escritorio desde el terminal:** los programas pueden mandar notificaciones con OSC 9, 99 y 777 (máximo 3 seguidos por panel y el número del panel al frente del título, para que nadie se haga pasar por nictalope; `[notify] osc = false` los apaga).
 - **Navegación en pantalla:** marcas de prompt OSC 133 (`⌘↑`/`⌘↓`, `⌘⇧G`, aviso en comandos largos), búsqueda en el historial (`⌘F`), links OSC 8 y `archivo:línea` (`⌘ + clic`), selección rápida (`⌘E`), arrastrar archivos e imágenes y miniaturas sobre `[Image #1]`.
-- **Paneles y ventana:** pestañas, splits arrastrables, vista dividida soltando pestañas o tarjetas del sidebar, 8 distribuciones (`[layout] default`), layouts por repo (`.nictalope.toml`), terminal rápida global (`[quick_terminal]`) y fondo translúcido con desenfoque en macOS y Windows 11.
+- **Paneles y ventana:** pestañas reordenables, splits arrastrables, vista dividida soltando pestañas o tarjetas del sidebar en cualquier borde, visor de navegador integrado por CDP (`⌘⇧I`), notas y checklists en markdown por proyecto o generales (`⌘⇧J`), 8 distribuciones (`[layout] default`), layouts por repo (`.nictalope.toml`), terminal rápida global (`[quick_terminal]`) y fondo translúcido con desenfoque en macOS y Windows 11.
 - **Agentes y continuidad:** detecta `claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`, `cursor-agent` y `copilot` (también bajo node/bun/python); guarda pestañas y carpetas al cerrar y retoma conversaciones de Claude con `--session-id` / `claude --resume`.
 - **Procesos que sobreviven al cierre (opcional, macOS y Linux):** con `[daemon] enabled = true`, un daemon es dueño de los PTY; cerrar la ventana solo desconecta, y al reabrir cada panel vuelve a su lugar con lo último de su pantalla y su proceso corriendo (`nictalope daemon list | stop`). Mientras la ventana está cerrada, cualquier programa con tu usuario puede leer y escribir esos paneles ([SECURITY.md](SECURITY.md)).
 - **Puente local con token por panel (`127.0.0.1`):** estado exacto, bandeja «Te necesitan» y archivos editados en Claude Code, Codex, `agy` (permisos vía `OSC 7501` validados en pantalla) y `opencode`; cuotas reales de 5 h y 7 días, tareas, subagentes, `claude agents` en segundo plano, Claude como IDE (diffs nativos y `⌘⌥K`) y avisos de escritorio o ntfy.
@@ -313,6 +313,8 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 | Compositor de prompts | `⌘⇧E` | `Ctrl+Shift+Alt+E` |
 | Lector en markdown | `⌘⇧M` | `Ctrl+Shift+Alt+M` |
 | Línea de tiempo del agente | `⌘⇧L` | `Ctrl+Shift+Alt+L` |
+| Visor de navegador integrado | `⌘⇧I` | `Ctrl+Shift+Alt+I` |
+| Notas y checklists en markdown | `⌘⇧J` | `Ctrl+Shift+Alt+J` |
 | Mandarle a Claude la selección | `⌘⌥K` | `Ctrl+Shift+Alt+K` |
 | Mostrar los secretos tapados | `⌘⌥V` | `Ctrl+Shift+Alt+V` |
 | Mismo prompt a varios agentes | `⌘⇧N` | `Ctrl+Shift+Alt+N` |
