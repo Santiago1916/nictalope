@@ -15,6 +15,12 @@ pub(super) struct GitSide {
     last_reqs: Vec<Req>,
 }
 
+impl GitSide {
+    pub(super) fn watcher_ports(&self, id: PaneId) -> Option<Vec<u16>> {
+        self.watcher.as_ref()?.get(id).map(|g| g.ports)
+    }
+}
+
 impl App {
     fn git_cfg(&self) -> &GitConfig {
         &self.cfg.sidebar.git
@@ -85,9 +91,11 @@ impl App {
         (!g.is_empty()).then_some(g)
     }
 
-    /// Dibuja la línea de chips al pie de la tarjeta (`y` relativo a la tarjeta). Los clics de PR y
-    /// puertos abren el navegador; el resto de la tarjeta sigue enfocando el panel.
-    pub(super) fn git_chips(&self, ui: &egui::Ui, rect: Rect, y: f32, id: PaneId, g: &PaneGit) {
+    /// Dibuja la línea de chips al pie de la tarjeta (`y` relativo a la tarjeta). Los clics de PR
+    /// abren el navegador; un puerto CDP (o `⌥ + clic` sobre cualquier `:PUERTO`) se abre en el visor
+    /// dividido de nictalope.
+    pub(super) fn git_chips(&self, ui: &egui::Ui, rect: Rect, y: f32, id: PaneId, g: &PaneGit) -> Option<(PaneId, u16, bool)> {
+        let mut open_in_panel: Option<(PaneId, u16, bool)> = None;
         let font = FontId::proportional(10.0);
         let left = rect.left() + 24.0;
         let right = rect.right() - 8.0;
@@ -127,7 +135,14 @@ impl App {
             right_x -= w + 8.0;
         }
 
-        let mut chips: Vec<(String, Color32, String, Option<String>)> = Vec::new();
+        struct Chip {
+            text: String,
+            color: Color32,
+            hover: String,
+            url: Option<String>,
+            port: Option<(u16, bool)>,
+        }
+        let mut chips: Vec<Chip> = Vec::new();
         if let Some(pr) = &g.pr {
             let (mark, color) = match pr.checks {
                 Checks::Pass => (" ✓", self.ui.done),
@@ -144,17 +159,25 @@ impl App {
             let draft = if pr.draft { format!(" · {}", t("git.draft")) } else { String::new() };
             let hover = tf("git.pr", &[("n", &pr.number.to_string()), ("title", &pr.title), ("ci", &format!("{ci}{draft}"))]);
             let url = (!pr.url.is_empty()).then(|| pr.url.clone());
-            chips.push((format!("#{}{mark}", pr.number), color, hover, url));
+            chips.push(Chip { text: format!("#{}{mark}", pr.number), color, hover, url, port: None });
         }
         for port in &g.ports {
-            chips.push((
-                format!(":{port}"),
-                self.ui.accent,
-                tf("git.port", &[("p", &port.to_string())]),
-                Some(format!("http://localhost:{port}")),
-            ));
+            let is_cdp = self.browser.cdp_ports.values().any(|p| p == port);
+            let label = if is_cdp { format!("🌐:{port}") } else { format!(":{port}") };
+            let tip = if is_cdp {
+                t("browser.cdp_chip").to_string()
+            } else {
+                format!("{}\n{}", tf("git.port", &[("p", &port.to_string())]), t("browser.port_alt"))
+            };
+            chips.push(Chip {
+                text: label,
+                color: self.ui.accent,
+                hover: tip,
+                url: Some(format!("http://localhost:{port}")),
+                port: Some((*port, is_cdp)),
+            });
         }
-        let chips_w: f32 = chips.iter().map(|c| width(&c.0) + 8.0).sum();
+        let chips_w: f32 = chips.iter().map(|c| width(&c.text) + 8.0).sum();
 
         // La rama ocupa lo que sobra (al menos un poco); los chips que no entran se omiten.
         let mut x = left;
@@ -182,26 +205,32 @@ impl App {
             ui.interact(r, Id::unique(("git-branch", id)), Sense::hover()).on_hover_text(hover);
             x += w + 8.0;
         }
-        for (i, (text, color, hover, url)) in chips.into_iter().enumerate() {
-            let w = width(&text);
+        for (i, c) in chips.into_iter().enumerate() {
+            let w = width(&c.text);
             if x + w > right_x {
                 break;
             }
             let r = Rect::from_min_size(egui::pos2(x, top), vec2(w, 13.0));
-            let sense = if url.is_some() { Sense::click() } else { Sense::hover() };
+            let sense = if c.url.is_some() { Sense::click() } else { Sense::hover() };
             let resp = ui.interact(r, Id::unique(("git-chip", id, i)), sense);
-            let color = if resp.hovered() && url.is_some() { lift(color, 0.15) } else { color };
-            ui.painter().text(r.left_top(), Align2::LEFT_TOP, &text, font.clone(), color);
-            if resp.hovered() && url.is_some() {
+            let color = if resp.hovered() && c.url.is_some() { lift(c.color, 0.15) } else { c.color };
+            ui.painter().text(r.left_top(), Align2::LEFT_TOP, &c.text, font.clone(), color);
+            if resp.hovered() && c.url.is_some() {
                 ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, color.gamma_multiply(0.6)));
             }
-            let resp = if url.is_some() { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-            if resp.on_hover_text(hover).clicked()
-                && let Some(u) = &url
-            {
-                platform::open(u);
+            let resp = if c.url.is_some() { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+            if resp.on_hover_text(c.hover).clicked() {
+                let alt = ui.input(|inp| inp.modifiers.alt);
+                if let Some((port, is_cdp)) = c.port
+                    && (is_cdp || alt)
+                {
+                    open_in_panel = Some((id, port, is_cdp));
+                } else if let Some(u) = &c.url {
+                    platform::open(u);
+                }
             }
             x += w + 8.0;
         }
+        open_in_panel
     }
 }

@@ -1,14 +1,17 @@
-# Plugin de ejemplo: Playwright desde nictalope, sin que pese en el binario.
-# Instálalo con `nictalope plugin add plugins/playwright` (desde el repo).
+# Plugin de ejemplo: Playwright dentro de nictalope, sin abrir ventanas externas.
+# Instálalo desde ⚙ Ajustes › Plugins o con `nictalope plugin add playwright`.
 # Formato completo: docs/PLUGINS.md
 name = "playwright"
-version = "0.1.0"
-description = "Tests de Playwright desde ⌘P, su servidor MCP para los agentes y un prompt para validar en el navegador"
+version = "0.2.0"
+description = "Playwright dentro de nictalope: MCP headless con visor en vivo en la misma ventana, tests con UI y reportes"
+env = { PLAYWRIGHT_HTML_OPEN = "never" }
 
-# Acciones de la barra de búsqueda (⌘P). Corren en la carpeta del panel enfocado.
+# Acciones de la barra de búsqueda (⌘P). Corren en la carpeta del panel enfocado y abren el visor integrado.
 [[actions]]
 title = "Playwright: tests con UI"
-command = "npx playwright test --ui"
+command = "npx playwright test --ui-host 127.0.0.1 --ui-port 0"
+open = "down"
+browser = true
 
 [[actions]]
 title = "Playwright: grabar un test"
@@ -17,12 +20,14 @@ open = "right"
 
 [[actions]]
 title = "Playwright: ver el último reporte"
-command = "npx playwright show-report"
+command = "npx playwright show-report --host 127.0.0.1 --port 0"
+open = "down"
+browser = true
 
-# El MCP de Playwright para Claude Code y Codex (agy: ⌘P › «Sincronizar MCP con agy»).
+# El MCP de Playwright en modo headless con CDP local para mostrarlo en el panel dividido de nictalope.
 [[mcp]]
 name = "playwright"
 command = "npx"
-args = ["@playwright/mcp@latest"]
+args = ["@playwright/mcp@latest", "--headless", "--config", "{plugin}/mcp-config.json"]
 
 # Los prompts de `prompts/` aparecen en la biblioteca del compositor (⌘⇧E).

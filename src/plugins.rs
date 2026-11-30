@@ -81,6 +81,8 @@ pub struct PluginAction {
     pub open: Open,
     /// Pide confirmación antes de correrlo.
     pub confirm: bool,
+    /// Vigila el puerto HTTP que levante el comando y lo abre en el visor integrado de nictalope.
+    pub browser: bool,
 }
 
 impl PluginAction {
@@ -635,6 +637,7 @@ pub const BUNDLED: &[Bundled] = &[
         name: "playwright",
         files: &[
             ("plugin.toml", include_str!("../plugins/playwright/plugin.toml")),
+            ("mcp-config.json", include_str!("../plugins/playwright/mcp-config.json")),
             ("README.md", include_str!("../plugins/playwright/README.md")),
             ("prompts/Valida en el navegador.md", include_str!("../plugins/playwright/prompts/Valida en el navegador.md")),
         ],
@@ -1414,12 +1417,14 @@ mod tests {
     fn the_playwright_example_parses() {
         let m = parse(PLAYWRIGHT, Some("playwright")).unwrap();
         assert_eq!(m.name, "playwright");
-        let titles: Vec<&str> = m.actions.iter().map(|a| a.command.as_str()).collect();
-        assert!(titles.contains(&"npx playwright test --ui"), "{titles:?}");
-        assert!(titles.contains(&"npx playwright codegen"));
-        assert!(titles.contains(&"npx playwright show-report"));
+        let cmds: Vec<&str> = m.actions.iter().map(|a| a.command.as_str()).collect();
+        assert!(cmds.iter().any(|c| c.starts_with("npx playwright test --ui-host")), "{cmds:?}");
+        assert!(cmds.contains(&"npx playwright codegen"));
+        assert!(cmds.iter().any(|c| c.starts_with("npx playwright show-report")));
+        assert!(m.actions[0].browser && m.actions[2].browser);
         assert_eq!(m.mcp[0].command.as_deref(), Some("npx"));
-        assert_eq!(m.mcp[0].args, vec!["@playwright/mcp@latest"]);
+        assert_eq!(m.mcp[0].args, vec!["@playwright/mcp@latest", "--headless", "--config", "{plugin}/mcp-config.json"]);
+        assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/playwright/mcp-config.json").is_file());
         assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/playwright/prompts/Valida en el navegador.md").is_file());
     }
 

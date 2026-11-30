@@ -86,6 +86,7 @@ title = "Mi plugin: correr algo"   # lo que ves en ⌘P (busca por aquí)
 command = "npm run algo {branch}"  # corre en la carpeta del panel enfocado
 open = "tab"                       # "tab" (por defecto), "right" o "down" (split)
 confirm = false                    # true: pide confirmación mostrando el comando
+browser = false                    # true: abre en el visor integrado el primer puerto HTTP local que levante
 
 [[actions]]
 title = "Mi plugin: pedirle algo al agente"
