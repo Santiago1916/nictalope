@@ -121,6 +121,12 @@ pub fn outgoing(s: &str) -> String {
     crate::secrets_guard::redact(&s.chars().filter(|c| !c.is_control()).collect::<String>())
 }
 
+/// El texto del aviso flotante de `nictalope notify`: limpio como la notificación del sistema
+/// (sin caracteres de control y con los secretos tapados).
+pub fn notify_toast(title: &str, body: &str) -> String {
+    if body.is_empty() { outgoing(title) } else { format!("{} — {}", outgoing(title), outgoing(body)) }
+}
+
 /// El script de AppleScript es fijo: el título y el cuerpo llegan como argumentos (`argv`).
 const MAC_NOTIFY: [&str; 3] = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
 
@@ -347,6 +353,17 @@ mod tests {
         assert!(!args[3].contains(&key), "{}", args[3]);
         assert!(!args[2].chars().any(char::is_control));
         assert!(!push_args("https://ntfy.sh/x", &key).iter().any(|a| a.contains(&key)));
+    }
+
+    #[test]
+    fn notify_toast_hides_secrets_and_control_chars() {
+        let key = format!("sk-ant-api03-{}", "a".repeat(90));
+        let both = notify_toast("t\x1b]0;x\x07", &format!("export KEY={key}"));
+        assert!(!both.contains(&key), "{both}");
+        assert!(!both.chars().any(char::is_control));
+        assert!(both.starts_with("t]0;x — "), "{both}");
+        let only = notify_toast(&key, "");
+        assert!(!only.contains(&key) && !only.contains(" — "), "{only}");
     }
 
     #[test]
