@@ -69,6 +69,7 @@ mod ui_kit_view;
 mod unattended_view;
 mod vault_view;
 mod verify_view;
+mod welcome_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -223,6 +224,8 @@ pub struct App {
     tip_since: Instant,
     tips_hidden: bool,
     welcomed: bool,
+    /// El recorrido de bienvenida mientras está abierto (welcome_view.rs).
+    tour: Option<welcome_view::Tour>,
     update_rx: Option<Receiver<Release>>,
     update: Option<Release>,
     /// Seguridad de pegado y secretos: lo retenido hasta confirmar y lo que se tapa en pantalla.
@@ -411,6 +414,7 @@ impl App {
             } else {
                 saved.as_ref().is_some_and(|s| s.welcomed) || std::env::var_os("NICTALOPE_SCREENSHOT").is_some()
             },
+            tour: None,
             update_rx: None,
             update: None,
             guard: Default::default(),
@@ -1126,97 +1130,6 @@ impl App {
         }
         self.theme_preview = name;
         self.reload_config();
-    }
-
-    fn welcome(&mut self, ui: &mut egui::Ui) {
-        if self.welcomed {
-            return;
-        }
-        let mut done = false;
-        let mut action = None;
-        let mut hovered_theme = None;
-        let mut lang_pick = None;
-        let frame = egui::Frame::new()
-            .fill(self.ui.bg)
-            .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(0.5)))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(22));
-        let resp = egui::Modal::new(Id::unique("welcome")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(440.0);
-            ui.label(ui_kit::bold(t("welcome.title"), 20.0).color(self.ui.accent));
-            ui.label(RichText::new(t("welcome.subtitle")).size(12.5).color(self.ui.muted));
-            ui.add_space(12.0);
-            for (title, body) in [
-                ("welcome.f1.title", "welcome.f1.body"),
-                ("welcome.f2.title", "welcome.f2.body"),
-                ("welcome.f3.title", "welcome.f3.body"),
-            ] {
-                ui.label(ui_kit::bold(format!("✦ {}", t(title)), 12.5).color(self.ui.text));
-                ui.label(RichText::new(t(body)).size(11.5).color(self.ui.muted));
-                ui.add_space(4.0);
-            }
-            ui.add_space(8.0);
-            ui.label(RichText::new(t("welcome.lang")).size(12.0).color(self.ui.text));
-            ui.horizontal_wrapped(|ui| {
-                for l in Lang::ALL {
-                    if ui.selectable_label(i18n::current() == l, RichText::new(l.native_name()).size(11.0)).clicked() {
-                        lang_pick = Some(l);
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(RichText::new(t("welcome.theme")).size(12.0).color(self.ui.text));
-            ui.horizontal_wrapped(|ui| {
-                for t in themes::PRESETS {
-                    let r =
-                        ui.selectable_label(self.cfg.theme.as_deref().unwrap_or("nictalope") == *t, RichText::new(*t).size(11.0));
-                    if r.hovered() {
-                        hovered_theme = Some(t.to_string());
-                    }
-                    if r.clicked() {
-                        action = Some(TipAction::Theme(t));
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(RichText::new(t("welcome.pet")).size(12.0).color(self.ui.text));
-            ui.horizontal_wrapped(|ui| {
-                for p in pet::BUILTIN {
-                    let on = self.pet_names().iter().any(|n| n == p);
-                    if ui.selectable_label(on, RichText::new(*p).size(11.0)).clicked() {
-                        action = Some(TipAction::Pet(p));
-                    }
-                }
-            });
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new(RichText::new(t("welcome.claude")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
-                    .clicked()
-                {
-                    action = Some(TipAction::Launch("claude"));
-                    done = true;
-                }
-                if ui.button(RichText::new(t("welcome.start")).size(12.0)).clicked() {
-                    done = true;
-                }
-            });
-        });
-        self.preview_theme(hovered_theme);
-        if let Some(l) = lang_pick {
-            self.set_language(l);
-        }
-        if let Some(TipAction::Pet(p)) = action {
-            let _ = self.toggle_pet(p);
-        } else if let Some(a) = action {
-            self.theme_preview = None;
-            self.run_tip(a);
-        }
-        if done || resp.should_close() {
-            self.welcomed = true;
-            self.preview_theme(None);
-            self.save_state(true);
-        }
     }
 
     fn save_node(&self, node: &Node, focused: PaneId) -> SavedNode {
@@ -3481,6 +3394,7 @@ impl App {
         self.ide_dev_hooks(t);
         self.secrets_dev_hooks(t);
         self.settings_dev_hooks(t);
+        self.welcome_dev_hooks(t);
         // NICTALOPE_DEMO_PALETTE="texto": abre la barra de búsqueda con esa consulta.
         if !self.dev.palette && t > Duration::from_millis(1200) {
             self.dev.palette = true;

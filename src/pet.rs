@@ -64,7 +64,13 @@ impl Species {
 
     /// Pinta la mascota quieta, con los ojos abiertos (para la tarjeta de compartir).
     pub fn paint_still(&self, painter: &Painter, origin: egui::Pos2, scale: f32) {
-        for (row, line) in self.frame.iter().enumerate() {
+        self.paint_pose(painter, origin, scale, false);
+    }
+
+    /// Pinta la mascota quieta con los ojos abiertos o cerrados (el parpadeo de la bienvenida).
+    pub fn paint_pose(&self, painter: &Painter, origin: egui::Pos2, scale: f32, eyes_closed: bool) {
+        let frame = if eyes_closed { &self.blink } else { &self.frame };
+        for (row, line) in frame.iter().enumerate() {
             for (col, ch) in line.iter().enumerate() {
                 if let Some(color) = self.colors.get(ch) {
                     let p = origin + vec2(col as f32 * scale, row as f32 * scale);

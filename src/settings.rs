@@ -483,6 +483,16 @@ pub fn save_theme_at(path: &std::path::Path, theme: &str) -> Result<bool, String
     update_file(path, |text| write_theme(text, theme))
 }
 
+/// Guarda todo un aspecto (un diseño de la bienvenida) en `path`, con el mismo cuidado que «Guardar»
+/// en Ajustes: solo las claves que cambian, sin tocar comentarios (creándolo desde `TEMPLATE` si falta).
+pub fn save_look_at(path: &std::path::Path, look: &Look) -> Result<bool, String> {
+    update_file(path, |text| {
+        let cfg: Config = toml::from_str(text).map_err(|e| format!("config.toml: {e}"))?;
+        let opts = Options::from_config(&cfg);
+        write_changes(text, look, &Look::from_file(&cfg), &opts, &opts)
+    })
+}
+
 /// Guarda las mascotas en `path` (creándolo desde `TEMPLATE` si aún no existe; sin pisarlo si está roto).
 pub fn save_pets_at(path: &std::path::Path, pets: &[String]) -> Result<bool, String> {
     update_file(path, |text| write_pets(text, pets))
@@ -592,6 +602,21 @@ mod tests {
 
     fn cfg(text: &str) -> Config {
         toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn save_look_writes_a_whole_design_and_keeps_comments() {
+        let path = std::env::temp_dir().join(format!("nictalope-look-{}.toml", std::process::id()));
+        std::fs::write(&path, "# mi config\ntheme = \"nictalope\"\n\n[api]\nenabled = false # a mano\n").unwrap();
+        let paper = DESIGNS.iter().find(|d| d.id == "paper").unwrap().look();
+        assert!(save_look_at(&path, &paper).unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# mi config"));
+        assert!(text.contains("enabled = false # a mano"));
+        assert!(DESIGNS[1].matches(&Look::from_file(&cfg(&text))));
+        // Lo mismo otra vez no escribe nada.
+        assert!(!save_look_at(&path, &paper).unwrap());
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Guardar solo el aspecto (las opciones quedan como están).

@@ -60,6 +60,7 @@ SCENARIOS=(
     "paleta|Paleta de comandos (⌘P)|NICTALOPE_DEMO_INPUT=$PALETTE_KEY;NICTALOPE_DEMO_INPUT_MS=2500"
     "ajustes-diseno|Ajustes: Diseño|NICTALOPE_DEMO_SETTINGS=design;NICTALOPE_DEMO_SETTINGS_MS=2500"
     "ajustes-distribucion|Ajustes: Distribución|NICTALOPE_DEMO_SETTINGS=layout;NICTALOPE_DEMO_SETTINGS_MS=2500"
+    "bienvenida|Bienvenida: paso de diseño con vista previa|NICTALOPE_WELCOME=1;NICTALOPE_DEMO_WELCOME=design:hover=paper"
     "lector|Lector de la respuesta|NICTALOPE_DEMO_READER=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=reader;NICTALOPE_DEMO_ACTION_MS=3000"
     "metricas|Métricas de uso|NICTALOPE_DEMO_ACTION=metrics;NICTALOPE_DEMO_ACTION_MS=3000"
     "vuelo|Grabadora de vuelo|NICTALOPE_DEMO_FLIGHT=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=flight;NICTALOPE_DEMO_ACTION_MS=3000"

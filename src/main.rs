@@ -70,6 +70,7 @@ mod underline;
 mod updates;
 mod vault;
 mod verify;
+mod welcome;
 mod workflows;
 
 fn main() -> eframe::Result {

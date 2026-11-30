@@ -177,9 +177,10 @@ impl App {
         }
     }
 
-    /// Lo que se está mostrando mientras el panel está abierto (va encima de la config al recargar).
+    /// Lo que se está mostrando mientras el panel está abierto (va encima de la config al recargar),
+    /// o el diseño bajo el ratón en la bienvenida.
     pub(super) fn settings_look(&self) -> Option<&Look> {
-        self.settings.as_ref().map(|s| &s.shown)
+        self.settings.as_ref().map(|s| &s.shown).or_else(|| self.welcome_look())
     }
 
     /// Al recargar la config: el tema previsualizado (en Ajustes o al pasar el ratón) gana en memoria.
@@ -508,7 +509,7 @@ impl App {
         hovered.or_else(|| if inside { s.hover.clone() } else { None })
     }
 
-    fn design_card(&self, ui: &mut egui::Ui, d: &Design, w: f32, selected: bool) -> egui::Response {
+    pub(super) fn design_card(&self, ui: &mut egui::Ui, d: &Design, w: f32, selected: bool) -> egui::Response {
         let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
         let preview_h = (w * 0.64).round();
         let (rect, resp) = ui.allocate_exact_size(vec2(w, preview_h + 40.0), Sense::click());
