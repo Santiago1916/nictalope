@@ -307,6 +307,13 @@ impl Marks {
 #[derive(Default)]
 pub struct Tracker {
     filter: Filter,
+    /// Imágenes (protocolo gráfico de kitty y sixel, ver graphics.rs): se reemplazan antes que
+    /// las marcas, sobre los bytes tal como llegaron.
+    pub graphics: Option<crate::graphics::Filter>,
+    /// Salida de `graphics` (la entrada de las marcas).
+    stage: Vec<u8>,
+    /// Despierta a alacritty cuando queda salida retenida en `pending` (ver `graphics::Wake`).
+    pub wake: crate::graphics::Wake,
     pub marks: Marks,
     out: Vec<u8>,
     /// Salida ya filtrada que no cupo en el búfer de alacritty (casi nunca: se lee a lo sumo un
@@ -322,10 +329,24 @@ impl Tracker {
 
     /// Lee de `src` hacia `buf`. `raw` recibe los bytes tal como llegaron (para la grabación).
     pub fn read<R: Read>(&mut self, src: &mut R, buf: &mut [u8], raw: impl FnOnce(&[u8])) -> io::Result<usize> {
+        self.wake.clear();
+        let read = self.read_filtered(src, buf, raw);
+        // Lo que no cupo se entrega en la próxima lectura: que alacritty la haga aunque el PTY no
+        // traiga nada nuevo.
+        if !self.pending.is_empty() {
+            self.wake.ping();
+        }
+        read
+    }
+
+    fn read_filtered<R: Read>(&mut self, src: &mut R, buf: &mut [u8], raw: impl FnOnce(&[u8])) -> io::Result<usize> {
         if !self.pending.is_empty() {
             let k = self.pending.len().min(buf.len());
             buf[..k].copy_from_slice(&self.pending[..k]);
             self.pending.drain(..k);
+            if self.pending.is_empty() && self.pending.capacity() > 64 * 1024 {
+                self.pending = Vec::new();
+            }
             return Ok(k);
         }
         let cap = (buf.len() / 4).max(1).min(buf.len());
@@ -334,23 +355,42 @@ impl Tracker {
             return Ok(0);
         }
         raw(&buf[..n]);
-        if self.filter.idle() && !buf[..n].contains(&ESC) {
+        let staged = match self.graphics.as_mut() {
+            Some(g) if !g.idle() || buf[..n].contains(&ESC) => {
+                self.stage.clear();
+                g.feed(&buf[..n], &mut self.stage);
+                true
+            }
+            _ => false,
+        };
+        if !staged && self.filter.idle() && !buf[..n].contains(&ESC) {
             return Ok(n);
         }
         self.out.clear();
-        self.filter.feed(&buf[..n], &mut self.out, &mut self.events);
+        let input: &[u8] = if staged { &self.stage } else { &buf[..n] };
+        self.filter.feed(input, &mut self.out, &mut self.events);
         let now = Instant::now();
         for m in self.events.drain(..) {
             self.marks.record(&m, now);
         }
         if self.out.is_empty() {
-            // Todo quedó retenido (una marca a medias): el resto llega en la próxima lectura.
+            // Todo quedó retenido (una marca o una imagen a medias): el resto llega en la próxima lectura.
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let k = self.out.len().min(buf.len());
         buf[..k].copy_from_slice(&self.out[..k]);
         self.pending.extend_from_slice(&self.out[k..]);
+        if self.out.capacity() > 64 * 1024 {
+            self.out = Vec::new();
+        }
         Ok(k)
+    }
+
+    /// Escribe en el PTY las respuestas del protocolo gráfico de kitty (si hay).
+    pub fn flush_replies<W: io::Write>(&mut self, w: &mut W) {
+        if let Some(g) = self.graphics.as_mut() {
+            g.flush_replies(w);
+        }
     }
 }
 
@@ -675,5 +715,17 @@ mod tests {
         let s = b"\x1b]133;A\x07$ algo^C\r\n\x1b]133;A\x07$ ";
         let term = term_with(10, 100, s);
         assert_eq!(blocks(&term), vec![Block { first: 0, last: 0 }, Block { first: 1, last: 1 }]);
+    }
+
+    #[test]
+    fn tracker_releases_oversized_scratch_buffer_after_escape_burst() {
+        let mut t = Tracker::new(Marks::default());
+        let mut big = vec![b'x'; 120_000];
+        big[0..4].copy_from_slice(b"\x1b[0m");
+        let mut cursor = std::io::Cursor::new(big);
+        let mut buf = vec![0u8; 1024 * 1024];
+        let n = t.read(&mut cursor, &mut buf, |_| {}).unwrap();
+        assert_eq!(n, 120_000);
+        assert_eq!(t.out.capacity(), 0);
     }
 }

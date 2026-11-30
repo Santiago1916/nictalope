@@ -48,7 +48,7 @@ impl App {
         });
         let saved = p.session_id.as_deref().and_then(|s| self.flight_rec.path(s));
         let live = self.flight_rec.get(id);
-        let f = Flight::new(id, transcript, saved, flight::current_run(live));
+        let f = Flight::new(id, transcript, saved, flight::current_run(live), self.cfg.secrets.mask);
         let nothing = f.parsed.marks.is_empty() && f.past.runs.is_empty() && live.is_none_or(|l| l.marks.is_empty());
         if nothing {
             self.toast(t("flight.empty"));
@@ -91,7 +91,7 @@ impl App {
         let Some(p) = self.panes.get(&ev.pane) else { return };
         let pay = &ev.payload;
         let name = pay["tool_name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Edit");
-        let summary = flight::summarize(&pay["tool_input"], pay["cwd"].as_str());
+        let summary = flight::tool_text(&pay["tool_input"], pay["cwd"].as_str());
         let res = &pay["tool_response"];
         let failed = res["success"] == false || res["is_error"] == true;
         let session = p.session_id.clone();
@@ -157,18 +157,21 @@ impl App {
         if !self.panes.contains_key(&f.pane) {
             return;
         }
+        let mask = self.cfg.secrets.mask;
         let live = self.flight_rec.get(f.pane);
-        if f.refresh(flight::current_run(live)) {
+        if f.refresh(flight::current_run(live), mask) {
             self.ctx.request_repaint();
         }
-        // La sesión sigue: la barra crece hasta «ahora».
-        self.ctx.request_repaint_after(Duration::from_millis(1000));
+        // Mientras el agente trabaja, la barra crece segundo a segundo; en reposo basta cada 5 s.
+        let busy = self.panes.get(&f.pane).is_some_and(|p| p.status == Status::Working);
+        self.ctx.request_repaint_after(Duration::from_millis(if busy { 1000 } else { 5000 }));
         let now = flight::now_ms();
-        let tl = flight::build(&f.parsed, &f.past, live, now);
-        let sum = flight::summary(&tl);
+        let view = f.cached_view(live, now, mask);
+        let (tl, sum) = (&view.0, &view.1);
         let name = self.display_name(f.pane);
         let muted = self.ui.muted;
         let mut open_turn = None;
+        let mut checkpoints = false;
 
         let kit = self.kit();
         let close = kit
@@ -196,6 +199,10 @@ impl App {
                     {
                         f.window = None;
                     }
+                    // Los puntos de control de cada turno, para volver a uno de ellos.
+                    if ui.button(RichText::new(t("menu.checkpoints")).size(ui_kit::TEXT_BODY)).clicked() {
+                        checkpoints = true;
+                    }
                 },
             )
             .close;
@@ -204,9 +211,9 @@ impl App {
             ui,
             |ui| {
                 egui::ScrollArea::vertical().id_salt("flight-body").auto_shrink([false, false]).show(ui, |ui| {
-                    self.flight_cards(ui, &sum);
+                    self.flight_cards(ui, sum);
                     ui.add_space(ui_kit::SPACE_L);
-                    open_turn = self.flight_canvas(ui, &mut f, &tl);
+                    open_turn = self.flight_canvas(ui, &mut f, tl, sum);
                     // NICTALOPE_DEMO_FLIGHT_OPEN=<n>: abre el prompt n en el lector, como el clic (una vez).
                     static DEMO_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if let Some(pr) = std::env::var("NICTALOPE_DEMO_FLIGHT_OPEN")
@@ -236,10 +243,14 @@ impl App {
                 None => self.toast(t("flight.no_turn")),
             }
         }
+        let pane = f.pane;
         if close {
             self.close_flight();
         } else {
             self.flight = Some(f);
+        }
+        if checkpoints {
+            self.open_checkpoints(pane);
         }
     }
 
@@ -287,7 +298,7 @@ impl App {
     }
 
     /// La línea de tiempo. Devuelve el prompt en el que se hizo clic (texto y ocurrencia).
-    fn flight_canvas(&self, ui: &mut egui::Ui, f: &mut Flight, tl: &Timeline) -> Option<(String, usize)> {
+    fn flight_canvas(&self, ui: &mut egui::Ui, f: &mut Flight, tl: &Timeline, sum: &flight::Summary) -> Option<(String, usize)> {
         let c = &self.ui;
         // Un poco de aire a los lados, para que las marcas de los bordes no queden cortadas.
         let pad = ((tl.end - tl.start) as f64 * 0.015).max(500.0);
@@ -299,7 +310,7 @@ impl App {
         }
 
         // Carriles de herramientas: las más usadas con nombre propio, el resto junto.
-        let mut names: Vec<(String, usize)> = flight::summary(tl).tools;
+        let mut names: Vec<(String, usize)> = sum.tools.clone();
         let others = names.len() > TOOL_ROWS;
         names.truncate(if others { TOOL_ROWS - 1 } else { TOOL_ROWS });
         let row_of = |tool: &Tool| names.iter().position(|(n, _)| *n == tool.name).unwrap_or(names.len());
@@ -536,6 +547,7 @@ impl App {
         });
 
         // Detalle de lo que está bajo el ratón.
+        let mask = self.cfg.secrets.mask;
         let secs = w.span() < 3_600_000.0;
         let detail = |ui: &mut egui::Ui, h: &Hover| {
             ui.set_max_width(420.0);
@@ -551,13 +563,7 @@ impl App {
                     ui.label(
                         RichText::new(tf("flight.prompt_at", &[("t", &Self::clock(pr.at, secs))])).size(11.0).color(c.accent),
                     );
-                    let body: String = pr.text.lines().take(6).collect::<Vec<_>>().join("\n");
-                    let body = if body.chars().count() > 400 {
-                        format!("{}…", body.chars().take(400).collect::<String>())
-                    } else {
-                        body
-                    };
-                    ui.label(RichText::new(body).size(12.0).color(c.text));
+                    ui.label(RichText::new(pr.preview(mask)).size(12.0).color(c.text));
                     ui.label(RichText::new(t("flight.click_turn")).size(10.5).color(c.muted));
                 }
                 Hover::Tool(i) => {

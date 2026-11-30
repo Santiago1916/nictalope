@@ -1438,6 +1438,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "log",
  "peniko",
+ "png",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -2096,15 +2097,20 @@ dependencies = [
  "eframe",
  "egui_commonmark",
  "epaint",
+ "epaint_default_fonts",
+ "flate2",
  "global-hotkey",
+ "harfrust",
  "keyring",
  "libc",
+ "memmap2",
  "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "png",
  "polling",
  "raw-window-handle",
+ "rustix-openpty",
  "serde",
  "serde_json",
  "sha2",
@@ -2114,6 +2120,8 @@ dependencies = [
  "toml_edit",
  "tungstenite",
  "uuid",
+ "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]
@@ -3701,6 +3709,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -3714,6 +3723,7 @@ dependencies = [
  "bytemuck",
  "glifo",
  "hashbrown 0.17.2",
+ "png",
  "vello_common",
 ]
 

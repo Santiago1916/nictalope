@@ -33,7 +33,7 @@ struct Done {
 struct PaneImages {
     store: Pasted,
     dir: PathBuf,
-    /// Texturas por imagen: se cargan la primera vez que se dibujan y se liberan con el panel.
+    /// Texturas activas por imagen: acotadas por LRU/inactividad y recargables desde el PNG en disco.
     tex: HashMap<usize, egui::TextureHandle>,
 }
 
@@ -46,18 +46,68 @@ pub(super) struct Images {
     dev_done: usize,
 }
 
-/// Las filas visibles de un panel, un carácter por celda (así el índice es la columna).
-fn screen_rows(p: &Pane) -> Vec<String> {
+/// Las filas visibles de un panel (un carácter por celda) y si el scroll está en el fondo (`display_offset == 0`).
+fn screen_rows(p: &Pane) -> (Vec<String>, bool) {
     let term = p.term.lock();
     let grid = term.grid();
     let (rows, cols) = (term.screen_lines(), term.columns());
-    let offset = grid.display_offset() as i32;
-    (0..rows)
+    let offset = grid.display_offset();
+    let lines = (0..rows)
         .map(|vl| {
-            let row = &grid[Line(vl as i32 - offset)];
+            let row = &grid[Line(vl as i32 - offset as i32)];
             (0..cols).map(|c| row[Column(c)].c).collect()
         })
-        .collect()
+        .collect();
+    (lines, offset == 0)
+}
+
+fn ensure_tex(ctx: &egui::Context, st: &mut PaneImages, id: PaneId, idx: usize, now: Instant) -> Option<egui::TextureId> {
+    if let Some(tex) = st.tex.get(&idx) {
+        st.store.touch(idx, now);
+        return Some(tex.id());
+    }
+    let t = st.store.ensure_thumb(idx, now)?;
+    let img = egui::ColorImage::from_rgba_unmultiplied([t.w, t.h], &t.rgba);
+    let handle = ctx.load_texture(format!("pasted-{id}-{idx}"), img, egui::TextureOptions::LINEAR);
+    let tid = handle.id();
+    st.tex.insert(idx, handle);
+    st.store.release_rgba(idx);
+    Some(tid)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn interact_thumb(
+    ui: &mut egui::Ui,
+    hit: Rect,
+    id: Id,
+    extra_hover: bool,
+    n: &str,
+    tex_id: egui::TextureId,
+    thumb_size: (usize, usize),
+    orig_size: (u32, u32),
+    path: Option<&PathBuf>,
+) -> Option<PathBuf> {
+    let label = tf("images.alt", &[("n", n)]);
+    let resp = ui.interact(hit, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(if path.is_some() { CursorIcon::PointingHand } else { CursorIcon::Default });
+    }
+    if resp.hovered() || extra_hover {
+        let (w, h) = (orig_size.0.to_string(), orig_size.1.to_string());
+        let caption = if path.is_some() {
+            tf("images.tip", &[("w", &w), ("h", &h)])
+        } else {
+            tf("images.too_big", &[("w", &w), ("h", &h)])
+        };
+        let big = fit_size(vec2(thumb_size.0 as f32, thumb_size.1 as f32), vec2(360.0, 260.0));
+        resp.show_tooltip_ui(|ui| {
+            ui.label(RichText::new(&label).strong());
+            ui.image((tex_id, big));
+            ui.label(RichText::new(caption).weak());
+        });
+    }
+    if resp.clicked() { path.cloned() } else { None }
 }
 
 fn session_key(p: &Pane) -> String {
@@ -83,10 +133,35 @@ fn load(dir: &std::path::Path, src: ImageSource) -> Option<Loaded> {
 }
 
 impl App {
-    /// ¿Vale la pena guardar las imágenes de este panel? Solo si corre un agente (un shell no las numera).
+    /// ¿Vale la pena guardar las imágenes de este panel? Solo si hay vistas previas o tira inferior activas
+    /// y corre un agente (o el modo demo de pegado está activo).
     fn images_wanted(&self, id: PaneId) -> bool {
-        self.cfg.terminal.image_previews
-            && (self.procs.get(&id).and_then(|x| x.agent).is_some() || self.panes.get(&id).is_some_and(|p| p.hook.is_some()))
+        static DEMO_PASTE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let demo =
+            self.dev.started.is_some() && *DEMO_PASTE.get_or_init(|| std::env::var_os("NICTALOPE_DEMO_PASTE_IMAGE").is_some());
+        (self.cfg.terminal.image_previews || self.cfg.terminal.image_strip)
+            && (self.procs.get(&id).and_then(|x| x.agent).is_some()
+                || self.panes.get(&id).is_some_and(|p| p.hook.is_some())
+                || demo)
+    }
+
+    /// Alto reservado al pie del panel mientras tenga imágenes pegadas sin enviar en el prompt.
+    pub(super) fn image_strip_height(&self, id: PaneId) -> f32 {
+        if !self.cfg.terminal.image_strip {
+            return 0.0;
+        }
+        if self.images.panes.get(&id).is_some_and(|st| st.store.has_unsubmitted()) {
+            (self.cell.y * 2.0 + 10.0).clamp(32.0, 48.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// El turno se envió (o se canceló): limpia las imágenes pendientes de envío de ese panel.
+    pub(super) fn images_submitted(&mut self, id: PaneId) {
+        if let Some(st) = self.images.panes.get_mut(&id) {
+            st.store.submit();
+        }
     }
 
     /// Se pegó (o se soltó) una imagen en el panel: se guarda su copia y queda esperando su marcador.
@@ -96,7 +171,8 @@ impl App {
         }
         let Some(p) = self.panes.get(&id) else { return };
         // El número más alto que ya se ve: el marcador de esta imagen tendrá uno mayor.
-        let visible_max = screen_rows(p).iter().flat_map(|r| pi::find_markers(r)).filter_map(|m| m.number).max().unwrap_or(0);
+        let (rows, _) = screen_rows(p);
+        let visible_max = rows.iter().flat_map(|r| pi::find_markers(r)).filter_map(|m| m.number).max().unwrap_or(0);
         let key = session_key(p);
         let session = p.session_id.clone();
         let base = pi::base_dir(&config::data_dir());
@@ -151,7 +227,7 @@ impl App {
         self.images.panes.remove(&id);
     }
 
-    fn images_drain(&mut self) {
+    pub(super) fn images_drain(&mut self) {
         let Some((_, rx)) = &self.images.chan else { return };
         for d in rx.try_iter().collect::<Vec<_>>() {
             if let Some(st) = self.images.panes.get_mut(&d.pane)
@@ -162,90 +238,210 @@ impl App {
         }
     }
 
-    /// Dibuja la miniatura de cada marcador visible (encima de su línea) con su tooltip y el clic que la abre.
+    /// Dibuja las miniaturas junto a cada marcador visible (`image_previews`) y la tira inferior
+    /// de imágenes sin enviar (`image_strip`), ambas con el mismo tooltip ampliado y clic para abrir.
     pub(super) fn paint_pasted_images(&mut self, ui: &mut egui::Ui, panes: &[(PaneId, Rect, Rect)]) {
         self.images_dev();
         self.images_drain();
-        if !self.cfg.terminal.image_previews || self.images.panes.is_empty() {
+        if self.images.panes.is_empty() {
             return;
         }
+        let show_previews = self.cfg.terminal.image_previews;
+        let show_strip = self.cfg.terminal.image_strip;
         let now = Instant::now();
-        let (cell, accent, bg) = (self.cell, self.ui.accent, self.theme.bg);
         let mut open = None;
-        for (id, _, inner) in panes {
-            let Some(st) = self.images.panes.get_mut(id) else { continue };
-            // Sin imágenes registradas no se mira la pantalla.
-            if st.store.is_empty() {
-                continue;
-            }
-            let Some(p) = self.panes.get(id) else { continue };
-            let mut found: Vec<(usize, Marker)> = Vec::new();
-            for (vl, row) in screen_rows(p).iter().enumerate() {
-                found.extend(st.store.markers(row).iter().map(|m| (vl, m.clone())));
-            }
-            let all: Vec<Marker> = found.iter().map(|(_, m)| m.clone()).collect();
-            st.store.bind(&all, now);
-            // Mientras espera su marcador (o que venza), se vuelve a mirar aunque la pantalla no cambie.
-            if st.store.pending() > 0 {
-                ui.ctx().request_repaint_after(Duration::from_millis(500));
-            }
-            let painter = ui.painter_at(*inner);
-            for (vl, m) in found {
-                let Some(idx) = st.store.shot_for(&m) else { continue };
-                let Some(Shot::Ready(l)) = st.store.shots.get(idx) else { continue };
-                let tex = st.tex.entry(idx).or_insert_with(|| {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([l.thumb.w, l.thumb.h], &l.thumb.rgba);
-                    ui.ctx().load_texture(format!("pasted-{id}-{idx}"), img, egui::TextureOptions::LINEAR)
-                });
-                let row_top = inner.top() + vl as f32 * cell.y;
-                let marker = Rect::from_min_size(
-                    egui::pos2(inner.left() + m.cols.start as f32 * cell.x, row_top),
-                    vec2(m.cols.len() as f32 * cell.x, cell.y),
-                );
-                // La miniatura va justo encima de la línea (o debajo si es la primera): no tapa lo que se escribe.
-                let th = (cell.y * 2.2).clamp(22.0, 56.0);
-                let aspect = l.thumb.w as f32 / l.thumb.h.max(1) as f32;
-                let tw = (th * aspect).clamp(th * 0.6, th * 3.0);
-                let y = if row_top - th - 3.0 >= inner.top() { row_top - th - 3.0 } else { row_top + cell.y + 3.0 };
-                let mut thumb = Rect::from_min_size(egui::pos2(marker.left(), y), vec2(tw, th));
-                thumb = thumb.translate(vec2((inner.right() - thumb.right() - 2.0).min(0.0), 0.0));
-                let fit = fit_rect(thumb, aspect);
-                painter.rect_filled(thumb.expand(2.0), CornerRadius::same(4), bg);
-                painter.image(tex.id(), fit, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                painter.rect_stroke(thumb.expand(2.0), CornerRadius::same(4), Stroke::new(1.0, accent), egui::StrokeKind::Inside);
-                painter.line_segment(
-                    [marker.left_bottom() - vec2(0.0, 1.0), marker.right_bottom() - vec2(0.0, 1.0)],
-                    Stroke::new(1.0, accent.gamma_multiply(0.7)),
-                );
-                let n = m.number.map(|n| n.to_string()).unwrap_or_else(|| (idx + 1).to_string());
-                let label = tf("images.alt", &[("n", &n)]);
-                let resp = ui.interact(thumb, Id::unique(("pasted-image", *id, idx, vl)), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &label));
-                let on_marker = ui.rect_contains_pointer(marker);
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(if l.path.is_some() { CursorIcon::PointingHand } else { CursorIcon::Default });
+        if show_previews || show_strip {
+            let (cell, accent, bg, surface, text_col, muted) =
+                (self.cell, self.ui.accent, self.theme.bg, self.ui.surface, self.ui.text, self.ui.muted);
+            let strip_target_h = (cell.y * 2.0 + 10.0).clamp(32.0, 48.0);
+            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            for (id, full_rect, inner) in panes {
+                let Some(st) = self.images.panes.get_mut(id) else { continue };
+                // Sin imágenes registradas no se mira la pantalla.
+                if st.store.is_empty() {
+                    continue;
                 }
-                if resp.hovered() || on_marker {
-                    let (w, h) = (l.size.0.to_string(), l.size.1.to_string());
-                    let caption = if l.path.is_some() {
-                        tf("images.tip", &[("w", &w), ("h", &h)])
-                    } else {
-                        tf("images.too_big", &[("w", &w), ("h", &h)])
-                    };
-                    let big = fit_size(vec2(l.thumb.w as f32, l.thumb.h as f32), vec2(360.0, 260.0));
-                    let tex_id = tex.id();
-                    resp.show_tooltip_ui(|ui| {
-                        ui.label(RichText::new(&label).strong());
-                        ui.image((tex_id, big));
-                        ui.label(RichText::new(caption).weak());
-                    });
+                let Some(p) = self.panes.get(id) else { continue };
+                let (rows, at_bottom) = screen_rows(p);
+                let mut found: Vec<(usize, Marker)> = Vec::new();
+                for (vl, row) in rows.iter().enumerate() {
+                    found.extend(st.store.markers(row).iter().map(|m| (vl, m.clone())));
                 }
-                if resp.clicked()
-                    && let Some(path) = &l.path
-                {
-                    open = Some(path.clone());
+                let all: Vec<Marker> = found.iter().map(|(_, m)| m.clone()).collect();
+                let had_strip = st.store.has_unsubmitted();
+                st.store.bind_at(&all, at_bottom, now);
+                if had_strip != st.store.has_unsubmitted() {
+                    ui.ctx().request_repaint();
+                }
+                // Mientras espera su marcador (o que venza), se vuelve a mirar aunque la pantalla no cambie.
+                if st.store.pending() > 0 {
+                    ui.ctx().request_repaint_after(Duration::from_millis(500));
+                }
+
+                let strip_items = if show_strip { st.store.unsubmitted().to_vec() } else { Vec::new() };
+                let strip_ready =
+                    strip_items.iter().filter(|u| matches!(st.store.shots.get(u.idx), Some(Shot::Ready(_)))).count();
+
+                if show_previews {
+                    let inline_cap = pi::MAX_CACHED_PER_PANE.saturating_sub(strip_ready).clamp(2, pi::MAX_CACHED_PER_PANE);
+                    if found.len() > inline_cap {
+                        found.drain(..found.len() - inline_cap);
+                    }
+                    let painter = ui.painter_at(*inner);
+                    for (vl, m) in found {
+                        let Some(idx) = st.store.shot_for(&m) else { continue };
+                        let Some(tex_id) = ensure_tex(ui.ctx(), st, *id, idx, now) else { continue };
+                        let Some(Shot::Ready(l)) = st.store.shots.get(idx) else { continue };
+                        let (tw_px, th_px) = l.thumb_size;
+                        let orig_size = l.size;
+                        let path = l.path.clone();
+                        let row_top = inner.top() + vl as f32 * cell.y;
+                        let marker = Rect::from_min_size(
+                            egui::pos2(inner.left() + m.cols.start as f32 * cell.x, row_top),
+                            vec2(m.cols.len() as f32 * cell.x, cell.y),
+                        );
+                        // La miniatura va justo encima de la línea (o debajo si es la primera): no tapa lo que se escribe.
+                        let th = (cell.y * 2.2).clamp(22.0, 56.0);
+                        let aspect = tw_px as f32 / th_px.max(1) as f32;
+                        let tw = (th * aspect).clamp(th * 0.6, th * 3.0);
+                        let y = if row_top - th - 3.0 >= inner.top() { row_top - th - 3.0 } else { row_top + cell.y + 3.0 };
+                        let mut thumb = Rect::from_min_size(egui::pos2(marker.left(), y), vec2(tw, th));
+                        thumb = thumb.translate(vec2((inner.right() - thumb.right() - 2.0).min(0.0), 0.0));
+                        let fit = fit_rect(thumb, aspect);
+                        painter.rect_filled(thumb.expand(2.0), CornerRadius::same(4), bg);
+                        painter.image(tex_id, fit, uv, Color32::WHITE);
+                        painter.rect_stroke(
+                            thumb.expand(2.0),
+                            CornerRadius::same(4),
+                            Stroke::new(1.0, accent),
+                            egui::StrokeKind::Inside,
+                        );
+                        painter.line_segment(
+                            [marker.left_bottom() - vec2(0.0, 1.0), marker.right_bottom() - vec2(0.0, 1.0)],
+                            Stroke::new(1.0, accent.gamma_multiply(0.7)),
+                        );
+                        let n = m.number.map(|n| n.to_string()).unwrap_or_else(|| (idx + 1).to_string());
+                        let on_marker = ui.rect_contains_pointer(marker);
+                        if let Some(p) = interact_thumb(
+                            ui,
+                            thumb.intersect(*inner),
+                            Id::unique(("pasted-image", *id, idx, vl)),
+                            on_marker,
+                            &n,
+                            tex_id,
+                            (tw_px, th_px),
+                            orig_size,
+                            path.as_ref(),
+                        ) {
+                            open = Some(p);
+                        }
+                    }
+                }
+
+                if show_strip && st.store.has_unsubmitted() {
+                    let strip_top = (full_rect.bottom() - strip_target_h).max(inner.bottom());
+                    let strip_rect = Rect::from_min_max(egui::pos2(full_rect.left(), strip_top), full_rect.max);
+                    if strip_rect.height() >= 16.0 {
+                        let sp = ui.painter_at(strip_rect);
+                        sp.rect_filled(strip_rect, 0.0, surface);
+                        sp.line_segment(
+                            [strip_rect.left_top(), strip_rect.right_top()],
+                            Stroke::new(1.0, muted.gamma_multiply(0.32)),
+                        );
+                        let th = (strip_rect.height() - 10.0).clamp(18.0, 36.0);
+                        let cy = strip_rect.center().y;
+                        let mut x = strip_rect.left() + 8.0;
+                        let badge_font = ui_kit::bold_font(9.5);
+                        let start = strip_items.len().saturating_sub(pi::MAX_CACHED_PER_PANE);
+                        for (pos, u) in strip_items[start..].iter().enumerate() {
+                            let n_str = u.number().to_string();
+                            let badge_text = format!("#{n_str}");
+                            match st.store.shots.get(u.idx) {
+                                Some(Shot::Loading) => {
+                                    ui.ctx().request_repaint_after(Duration::from_millis(80));
+                                    let pw = (th * 1.35).max(32.0);
+                                    if x + pw > strip_rect.right() - 8.0 {
+                                        break;
+                                    }
+                                    let pill = Rect::from_min_size(egui::pos2(x, cy - th * 0.5), vec2(pw, th));
+                                    sp.rect_filled(pill, CornerRadius::same(4), bg);
+                                    sp.rect_stroke(
+                                        pill,
+                                        CornerRadius::same(4),
+                                        Stroke::new(1.0, muted.gamma_multiply(0.45)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    sp.text(
+                                        pill.center(),
+                                        Align2::CENTER_CENTER,
+                                        format!("{badge_text} …"),
+                                        FontId::proportional(ui_kit::TEXT_TINY),
+                                        muted,
+                                    );
+                                    x = pill.right() + 6.0;
+                                }
+                                Some(Shot::Ready(_)) => {
+                                    let Some(tex_id) = ensure_tex(ui.ctx(), st, *id, u.idx, now) else { continue };
+                                    let Some(Shot::Ready(l)) = st.store.shots.get(u.idx) else { continue };
+                                    let (tw_px, th_px) = l.thumb_size;
+                                    let orig_size = l.size;
+                                    let path = l.path.clone();
+                                    let aspect = tw_px as f32 / th_px.max(1) as f32;
+                                    let tw = (th * aspect).clamp(th * 0.85, th * 2.5);
+                                    if x + tw > strip_rect.right() - 8.0 {
+                                        let rem = strip_items.len() - start - pos;
+                                        sp.text(
+                                            egui::pos2(x + 2.0, cy),
+                                            Align2::LEFT_CENTER,
+                                            format!("+{rem}"),
+                                            FontId::proportional(ui_kit::TEXT_TINY),
+                                            muted,
+                                        );
+                                        break;
+                                    }
+                                    let item = Rect::from_min_size(egui::pos2(x, cy - th * 0.5), vec2(tw, th));
+                                    let fit = fit_rect(item, aspect);
+                                    sp.rect_filled(item.expand(1.5), CornerRadius::same(4), bg);
+                                    sp.image(tex_id, fit, uv, Color32::WHITE);
+                                    sp.rect_stroke(
+                                        item.expand(1.5),
+                                        CornerRadius::same(4),
+                                        Stroke::new(1.0, accent.gamma_multiply(0.85)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    let bw = (badge_text.len() as f32 * 5.8 + 6.0).min(item.width() - 2.0);
+                                    let badge = Rect::from_min_size(item.left_top() + vec2(1.5, 1.5), vec2(bw, 13.0));
+                                    sp.rect_filled(badge, CornerRadius::same(3), bg.gamma_multiply(0.85));
+                                    sp.text(badge.center(), Align2::CENTER_CENTER, badge_text, badge_font.clone(), text_col);
+                                    if let Some(p) = interact_thumb(
+                                        ui,
+                                        item.intersect(strip_rect),
+                                        Id::unique(("pasted-strip", *id, u.idx)),
+                                        false,
+                                        &n_str,
+                                        tex_id,
+                                        (tw_px, th_px),
+                                        orig_size,
+                                        path.as_ref(),
+                                    ) {
+                                        open = Some(p);
+                                    }
+                                    x = item.right() + 7.0;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
             }
+        }
+        for (id, idx) in pi::evict_all(self.images.panes.iter_mut().map(|(&id, st)| (id, &mut st.store)), now) {
+            if let Some(st) = self.images.panes.get_mut(&id) {
+                st.tex.remove(&idx);
+            }
+        }
+        if let Some(wait) = self.images.panes.values().filter_map(|st| st.store.next_idle_evict(now)).min() {
+            ui.ctx().request_repaint_after(wait.max(Duration::from_secs(1)));
         }
         if let Some(path) = open {
             platform::open(&path.to_string_lossy());

@@ -181,7 +181,11 @@ impl App {
                                 let place = if rel.is_empty() { "./".to_string() } else { format!("./{rel}") };
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(place).monospace().size(11.0).color(self.ui.muted));
-                                    let cmd = p.command.clone().unwrap_or_else(|| format!("({})", t("broadcast.shell")));
+                                    let cmd = p
+                                        .command
+                                        .as_deref()
+                                        .map(crate::verify::visible)
+                                        .unwrap_or_else(|| format!("({})", t("broadcast.shell")));
                                     ui.label(RichText::new(format!("$ {cmd}")).monospace().size(12.0).color(self.theme.fg));
                                     if let Some(prof) = &p.profile {
                                         ui.label(RichText::new(format!("· {prof}")).size(10.5).color(self.ui.accent));
@@ -189,6 +193,12 @@ impl App {
                                 });
                             }
                             ui.add_space(4.0);
+                        }
+                        // Confiar en el archivo también deja correr su `[verify]`: que se vea.
+                        if let Some(cmd) = &l.verify {
+                            ui.label(RichText::new(t("verify.layout_line")).size(11.0).color(self.ui.muted));
+                            let cmd = crate::verify::visible(cmd);
+                            ui.label(RichText::new(format!("$ {cmd}")).monospace().size(12.0).color(self.theme.fg));
                         }
                     });
                 },

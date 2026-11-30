@@ -11,14 +11,14 @@ use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::term::TermMode;
 use egui::accesskit::Role;
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, ImeEvent,
-    Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontData, FontDefinitions, FontFamily, FontId, Id, Key,
+    Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, vec2,
 };
 
 use crate::config::{self, Config, hex};
 use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
-use crate::keys::{Action, Combo, key_to_bytes, parse_list};
+use crate::keys::{Action, Combo, parse_list};
 use crate::layout::{Dir, Divider, Node, PaneId};
 use crate::palette::{Choice, Item, Palette};
 use crate::pane::{Mark, Pane, Status, Theme, View};
@@ -36,8 +36,11 @@ mod a11y_view;
 mod agy_view;
 mod api_view;
 mod attempts_view;
+mod budget_view;
 mod cauce_view;
+mod checkpoints_view;
 mod composer_view;
+mod daemon_view;
 mod distribution_view;
 mod flight_view;
 mod git_info_view;
@@ -45,6 +48,7 @@ mod ide_view;
 mod image_preview_view;
 mod metrics_view;
 mod orchestrate_view;
+mod osc_notify_view;
 mod plugin_agent_view;
 mod plugins_view;
 mod project_view;
@@ -57,11 +61,15 @@ mod settings_view;
 mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
+mod sidebar_rail_view;
 mod stuck_view;
+mod term_input;
 mod translucency_view;
 mod ui_kit_view;
 mod unattended_view;
 mod vault_view;
+mod verify_view;
+mod welcome_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -195,8 +203,6 @@ pub struct App {
     patterns: Patterns,
     /// Foco de la ventana en el cuadro anterior (para avisar a los programas que lo piden).
     window_focus: bool,
-    /// Tema elegido en el selector (se guarda en state.json).
-    theme_override: Option<String>,
     /// Área de terminales del último frame (para abrir paneles con el tamaño correcto).
     last_area: Rect,
     last_saved: Option<State>,
@@ -211,15 +217,15 @@ pub struct App {
     dev: DevHooks,
 
     pets: Vec<Pet>,
-    /// Mascotas elegidas en el sidebar (se guardan en state.json).
-    pet_override: Option<Vec<String>>,
     last_user_input: Instant,
-    /// Tema que se está previsualizando con el mouse.
+    /// Tema que se está previsualizando con el mouse (en memoria; no toca `config.toml`).
     theme_preview: Option<String>,
     tip_idx: usize,
     tip_since: Instant,
     tips_hidden: bool,
     welcomed: bool,
+    /// El recorrido de bienvenida mientras está abierto (welcome_view.rs).
+    tour: Option<welcome_view::Tour>,
     update_rx: Option<Receiver<Release>>,
     update: Option<Release>,
     /// Seguridad de pegado y secretos: lo retenido hasta confirmar y lo que se tapa en pantalla.
@@ -249,18 +255,26 @@ pub struct App {
     share: Option<crate::share::Job>,
     /// Formulario para cerrar una tarea de cauce con su evidencia.
     cauce_done: Option<cauce_view::DoneForm>,
+    /// Puntos de control por turno: el hilo que los guarda y la ventana con la lista.
+    checkpoints: checkpoints_view::Checkpoints,
     /// Último cuadro pedido con la ventana escondida (ver `logic`).
     hidden_tick: Instant,
     /// Rama, PR, puertos y costo de la rama de cada panel (hilos de `git_info`).
     git: git_info_view::GitSide,
     /// Agente atascado: el hilo que lee los transcripts y lo que se detectó por panel.
     stuck: stuck_view::StuckWatch,
+    /// Verificar al terminar el turno: las corridas por repo y sus avisos (ver verify.rs).
+    verify: verify_view::VerifyWatch,
     /// Lo que ven los lectores de pantalla de cada panel (ver a11y.rs).
     a11y: crate::a11y::Cache,
     /// Terminal rápida: atajo global, su panel y su ventana.
     quick: quick_view::Quick,
     /// Modo despierto y activadores programados (vista Horario).
     unattended: unattended_view::Unattended,
+    /// Freno de gasto de cada panel (ver budget.rs y budget_view.rs).
+    budget: HashMap<PaneId, crate::budget::Brake>,
+    /// Paneles que viven en el daemon (ver daemon.rs).
+    daemon: daemon_view::DaemonSide,
 }
 
 struct Approval {
@@ -323,8 +337,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
         let saved = state::load();
-        let theme_override = saved.as_ref().and_then(|s| s.theme.clone());
-        let (cfg, error) = match config::load(theme_override.as_deref()) {
+        let (cfg, error) = match config::load(None) {
             Ok(c) => (c, None),
             Err(e) => (Config::default(), Some(e)),
         };
@@ -382,7 +395,6 @@ impl App {
             hints: None,
             patterns: Patterns::new(),
             window_focus: true,
-            theme_override,
             last_area: Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0)),
             last_saved: None,
             last_save_at: Instant::now(),
@@ -391,7 +403,6 @@ impl App {
             pending_restore: None,
             dev: DevHooks { shot: std::env::var_os("NICTALOPE_SCREENSHOT").map(PathBuf::from), ..Default::default() },
             pets: Vec::new(),
-            pet_override: saved.as_ref().and_then(|s| s.pets.clone()),
             last_user_input: Instant::now(),
             theme_preview: None,
             tip_idx: (std::process::id() as usize) % TIPS.len(),
@@ -403,6 +414,7 @@ impl App {
             } else {
                 saved.as_ref().is_some_and(|s| s.welcomed) || std::env::var_os("NICTALOPE_SCREENSHOT").is_some()
             },
+            tour: None,
             update_rx: None,
             update: None,
             guard: Default::default(),
@@ -423,12 +435,16 @@ impl App {
             }),
             share: None,
             cauce_done: None,
+            checkpoints: Default::default(),
             hidden_tick: Instant::now(),
             git: Default::default(),
             stuck: Default::default(),
+            budget: HashMap::new(),
+            verify: Default::default(),
             a11y: Default::default(),
             quick: quick_view::Quick::new(&ctx),
             unattended: Default::default(),
+            daemon: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -448,19 +464,30 @@ impl App {
         app.rebuild_pets();
         app.quick_apply_config();
         app.unattended_apply_config();
+        // El daemon arranca en segundo plano (y retira uno ajeno): la interfaz no lo espera.
+        app.daemon_start(saved.as_ref());
+        app.restore_rail(saved.as_ref().and_then(|s| s.sidebar_rail));
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
+        // El daemon arranca en segundo plano: el primer panel no lo espera.
+
         install_fonts(&ctx, &app.cfg);
         app.apply_visuals();
         app
     }
 
     fn first_frame(&mut self) {
+        // La restauración espera a que se retire un daemon ajeno (sin frenar el cuadro).
+        if self.pending_restore.is_some() && !self.daemon_startup_done() {
+            return;
+        }
         let Some(saved) = self.pending_restore.take() else { return };
         if self.cfg.terminal.restore_sessions
             && let Some(s) = saved
         {
             self.restore(&s);
         }
+        // Lo que quedó en el daemon y ningún panel reclamó (restauración apagada, estado viejo).
+        self.daemon_close_orphans();
         if self.tabs.is_empty() {
             // NICTALOPE_LAUNCH abre la primera pestaña con un comando (como un lanzador), para pruebas.
             let launch = std::env::var("NICTALOPE_LAUNCH").ok();
@@ -504,12 +531,24 @@ impl App {
         if restored > 0 {
             self.toast(tf("toast.restored", &[("n", &restored.to_string())]));
         }
+        self.daemon_toast();
     }
 
     fn restore_node(&mut self, node: &SavedNode, focused: &mut Option<PaneId>, restored: &mut usize) -> Option<Node> {
         match node {
-            SavedNode::Leaf { cwd, command, agent, session_id, focused: f, profile } => {
-                let cmd = state::resume_command(agent.as_deref(), session_id.as_deref(), command.as_deref());
+            SavedNode::Leaf { cwd, command, agent, session_id, focused: f, profile, daemon } => {
+                // Siguió vivo en el daemon: vuelve a su lugar tal como estaba (sin `--resume`).
+                if let Some(id) = daemon.as_ref().and_then(|d| self.daemon_attach(d, command, session_id, profile)) {
+                    if *f {
+                        *focused = Some(id);
+                    }
+                    return Some(Node::Leaf(id));
+                }
+                // Si un daemon ajeno no terminó de cerrarse, su agente puede seguir vivo: sin `--resume`.
+                let cmd = match self.daemon_holds_resume() {
+                    true => None,
+                    false => state::resume_command(agent.as_deref(), session_id.as_deref(), command.as_deref()),
+                };
                 *restored += cmd.is_some() as usize;
                 let cwd = cwd.clone().filter(|c| c.is_dir());
                 let id = self.spawn_pane(cwd, cmd.as_deref(), self.grid_size(self.last_area), profile.clone())?;
@@ -534,14 +573,14 @@ impl App {
     fn snapshot_state(&self) -> State {
         State {
             version: state::VERSION,
-            theme: self.theme_override.clone(),
             sidebar_visible: Some(self.sidebar_visible),
+            sidebar_rail: Some(self.sidebar_place.rail),
             font_size: Some(self.font_size),
             active: self.active,
             tabs: self.tabs.iter().map(|t| self.save_node(&t.root, t.focused)).collect(),
-            pets: self.pet_override.clone(),
             welcomed: self.welcomed,
             language: self.lang_override.clone(),
+            daemon_notice: self.daemon_notice_seen(),
         }
     }
 
@@ -551,10 +590,7 @@ impl App {
         if let Some(pets) = self.settings_pets() {
             return pets;
         }
-        if !self.cfg.pet.enabled {
-            return Vec::new();
-        }
-        self.pet_override.clone().unwrap_or_else(|| self.cfg.pet.kinds.clone())
+        if self.cfg.pet.enabled { self.cfg.pet.kinds.clone() } else { Vec::new() }
     }
 
     /// Recrea las mascotas conservando las que ya estaban (para no cortar su animación).
@@ -569,7 +605,18 @@ impl App {
         }
     }
 
-    fn toggle_pet(&mut self, name: &str) {
+    fn set_pets(&mut self, names: Vec<String>) -> bool {
+        if let Err(e) = crate::settings::save_pets_at(&config::config_path(), &names) {
+            self.toast(tf("settings.error", &[("e", &e)]));
+            self.reload_config();
+            return false;
+        }
+        self.settings_sync_pets(&names);
+        self.reload_config();
+        true
+    }
+
+    fn toggle_pet(&mut self, name: &str) -> bool {
         let mut names = self.pet_names();
         match names.iter().position(|n| n == name) {
             Some(i) => {
@@ -577,9 +624,7 @@ impl App {
             }
             None => names.push(name.to_string()),
         }
-        self.pet_override = Some(names);
-        self.rebuild_pets();
-        self.save_state(true);
+        self.set_pets(names)
     }
 
     fn pet_mood(&self, window_focused: bool) -> Mood {
@@ -600,7 +645,19 @@ impl App {
     fn pet_summary(&self) -> String {
         let count = |s: Status| self.panes.values().filter(|p| p.status == s).count();
         let (w, d, q) = (count(Status::Working), count(Status::Done), count(Status::Waiting));
-        let tokens: u64 = self.procs.values().filter_map(|p| p.claude.as_ref()).map(|c| c.total_tokens).sum();
+        let tokens: u64 = self
+            .panes
+            .keys()
+            .map(|id| {
+                self.procs
+                    .get(id)
+                    .and_then(|p| p.claude.as_ref())
+                    .map(|c| c.total_tokens)
+                    .filter(|&n| n > 0)
+                    .or_else(|| self.panes.get(id).and_then(|p| p.hook.as_ref()).and_then(|h| h.quota.total_tokens))
+                    .unwrap_or(0)
+            })
+            .sum();
         let mut parts = Vec::new();
         if w > 0 {
             parts.push(tf("pet.working", &[("n", &w.to_string())]));
@@ -617,18 +674,21 @@ impl App {
         if parts.is_empty() { t("pet.calm").into() } else { parts.join(" · ") }
     }
 
+    /// Cómo se reparten las mascotas en una franja de ancho `width`.
+    fn pet_strip(&self, width: f32) -> pet::StripLayout {
+        pet::strip_layout(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), width, self.cfg.pet.scale)
+    }
+
     /// Pinta las mascotas en `strip` y devuelve true si alguna fue tocada.
     fn paint_pets(&mut self, painter: &egui::Painter, strip: Rect, mood: Mood, click: Option<egui::Pos2>) {
         let now = self.ctx.input(|i| i.time);
-        let scale = self.cfg.pet.scale.clamp(1.0, 8.0);
+        let layout = self.pet_strip(strip.width());
         let text = self.ui.text;
-        let n = self.pets.len().max(1) as f32;
         let summary = click.is_some().then(|| self.pet_summary());
         for (i, p) in self.pets.iter_mut().enumerate() {
-            // Cada mascota tiene su franja para no encimarse.
-            let w = strip.width() / n;
-            let lane = Rect::from_min_size(egui::pos2(strip.left() + w * i as f32, strip.top()), vec2(w, strip.height()));
-            let body = p.update_and_paint(painter, lane, scale, mood, now, text);
+            // Cada mascota tiene su carril para no encimarse (si no entran, se achican o van en dos filas).
+            let lane = layout.lane(strip, i);
+            let body = p.update_and_paint(painter, lane, layout.scale, mood, now, text);
             if let (Some(pos), Some(msg)) = (click, &summary)
                 && body.expand(4.0).contains(pos)
             {
@@ -643,10 +703,10 @@ impl App {
         match action {
             TipAction::Theme(t) => self.set_theme(t),
             TipAction::Pet(p) => {
-                if !self.pet_names().iter().any(|n| n == p) {
-                    self.toggle_pet(p);
+                let ok = self.pet_names().iter().any(|n| n == p) || self.toggle_pet(p);
+                if ok {
+                    self.toast(tf("toast.pet_arrived", &[("p", p)]));
                 }
-                self.toast(tf("toast.pet_arrived", &[("p", p)]));
             }
             TipAction::Launch(cmd) => self.new_tab(Some(cmd)),
             TipAction::SplitRight => self.split(Dir::Row),
@@ -663,7 +723,10 @@ impl App {
     }
 
     fn tip_card(&mut self, ui: &mut egui::Ui) {
-        if self.tip_since.elapsed() > Duration::from_secs(45) {
+        if self.window_focus
+            && self.last_user_input.elapsed() < Duration::from_secs(15)
+            && self.tip_since.elapsed() > Duration::from_secs(45)
+        {
             self.tip_idx = (self.tip_idx + 1) % TIPS.len();
             self.tip_since = Instant::now();
         }
@@ -764,7 +827,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 25] = [
+        let actions: [(Action, &'static str); 27] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -780,6 +843,7 @@ impl App {
             (Action::SplitDown, "act.split_down"),
             (Action::ClosePane, "act.close_pane"),
             (Action::ToggleSidebar, "act.toggle_sidebar"),
+            (Action::ToggleRail, "act.toggle_rail"),
             (Action::NextTheme, "act.next_theme"),
             (Action::FontBigger, "act.font_bigger"),
             (Action::FontSmaller, "act.font_smaller"),
@@ -790,6 +854,7 @@ impl App {
             (Action::NextPrompt, "act.next_prompt"),
             (Action::CopyLastOutput, "act.copy_last_output"),
             (Action::Flight, "act.flight"),
+            (Action::Checkpoints, "act.checkpoints"),
         ];
         for (a, key) in actions {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
@@ -881,7 +946,7 @@ impl App {
                 cat: "cat.secret",
             });
         }
-        let current_theme = self.theme_override.clone().or_else(|| self.cfg.theme.clone()).unwrap_or_else(|| "nictalope".into());
+        let current_theme = self.cfg.theme.as_deref().unwrap_or("nictalope");
         for th in themes::PRESETS {
             let detail = if *th == current_theme { "✓".to_string() } else { String::new() };
             items.push(Item { choice: Choice::Theme(th.to_string()), title: th.to_string(), detail, cat: "cat.theme" });
@@ -922,11 +987,11 @@ impl App {
             Choice::Launch { command, profile } => self.new_tab_with(Some(&command), profile),
             Choice::Theme(name) => self.set_theme(&name),
             Choice::Distribution(id) => self.apply_distribution(id),
-            Choice::Pet(name) => self.toggle_pet(&name),
+            Choice::Pet(name) => {
+                let _ = self.toggle_pet(&name);
+            }
             Choice::PetOff => {
-                self.pet_override = Some(Vec::new());
-                self.rebuild_pets();
-                self.save_state(true);
+                let _ = self.set_pets(Vec::new());
             }
             Choice::Lang(l) => self.set_language(l),
             // Las claves se guardan en Ajustes › Claves (el valor no queda en memoria ni en el borrador).
@@ -1063,103 +1128,8 @@ impl App {
         if self.theme_preview == name {
             return;
         }
-        self.theme_preview = name.clone();
-        let saved = self.theme_override.clone();
-        if let Some(n) = name {
-            self.theme_override = Some(n);
-        }
+        self.theme_preview = name;
         self.reload_config();
-        self.theme_override = saved;
-    }
-
-    fn welcome(&mut self, ui: &mut egui::Ui) {
-        if self.welcomed {
-            return;
-        }
-        let mut done = false;
-        let mut action = None;
-        let mut hovered_theme = None;
-        let mut lang_pick = None;
-        let frame = egui::Frame::new()
-            .fill(self.ui.bg)
-            .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(0.5)))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(22));
-        let resp = egui::Modal::new(Id::unique("welcome")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(440.0);
-            ui.label(ui_kit::bold(t("welcome.title"), 20.0).color(self.ui.accent));
-            ui.label(RichText::new(t("welcome.subtitle")).size(12.5).color(self.ui.muted));
-            ui.add_space(12.0);
-            for (title, body) in [
-                ("welcome.f1.title", "welcome.f1.body"),
-                ("welcome.f2.title", "welcome.f2.body"),
-                ("welcome.f3.title", "welcome.f3.body"),
-            ] {
-                ui.label(ui_kit::bold(format!("✦ {}", t(title)), 12.5).color(self.ui.text));
-                ui.label(RichText::new(t(body)).size(11.5).color(self.ui.muted));
-                ui.add_space(4.0);
-            }
-            ui.add_space(8.0);
-            ui.label(RichText::new(t("welcome.lang")).size(12.0).color(self.ui.text));
-            ui.horizontal_wrapped(|ui| {
-                for l in Lang::ALL {
-                    if ui.selectable_label(i18n::current() == l, RichText::new(l.native_name()).size(11.0)).clicked() {
-                        lang_pick = Some(l);
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(RichText::new(t("welcome.theme")).size(12.0).color(self.ui.text));
-            ui.horizontal_wrapped(|ui| {
-                for t in themes::PRESETS {
-                    let r = ui.selectable_label(self.cfg.theme.as_deref() == Some(*t), RichText::new(*t).size(11.0));
-                    if r.hovered() {
-                        hovered_theme = Some(t.to_string());
-                    }
-                    if r.clicked() {
-                        action = Some(TipAction::Theme(t));
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(RichText::new(t("welcome.pet")).size(12.0).color(self.ui.text));
-            ui.horizontal_wrapped(|ui| {
-                for p in pet::BUILTIN {
-                    let on = self.pet_names().iter().any(|n| n == p);
-                    if ui.selectable_label(on, RichText::new(*p).size(11.0)).clicked() {
-                        action = Some(TipAction::Pet(p));
-                    }
-                }
-            });
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new(RichText::new(t("welcome.claude")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
-                    .clicked()
-                {
-                    action = Some(TipAction::Launch("claude"));
-                    done = true;
-                }
-                if ui.button(RichText::new(t("welcome.start")).size(12.0)).clicked() {
-                    done = true;
-                }
-            });
-        });
-        self.preview_theme(hovered_theme);
-        if let Some(l) = lang_pick {
-            self.set_language(l);
-        }
-        if let Some(TipAction::Pet(p)) = action {
-            self.toggle_pet(p);
-        } else if let Some(a) = action {
-            self.theme_preview = None;
-            self.run_tip(a);
-        }
-        if done || resp.should_close() {
-            self.welcomed = true;
-            self.preview_theme(None);
-            self.save_state(true);
-        }
     }
 
     fn save_node(&self, node: &Node, focused: PaneId) -> SavedNode {
@@ -1179,6 +1149,7 @@ impl App {
                     session_id,
                     focused: *id == focused,
                     profile: pane.and_then(|p| p.profile.clone()),
+                    daemon: pane.and_then(daemon_view::saved_ref),
                 }
             }
             Node::Split { dir, ratio, a, b } => SavedNode::Split {
@@ -1191,6 +1162,10 @@ impl App {
     }
 
     fn save_state(&mut self, force: bool) {
+        // Antes de restaurar, el estado en memoria no tiene las pestañas: guardarlo perdería la sesión.
+        if !daemon_view::state_writable(self.pending_restore.is_some()) {
+            return;
+        }
         if !force && self.last_save_at.elapsed() < Duration::from_secs(3) {
             return;
         }
@@ -1257,6 +1232,7 @@ impl App {
         match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), extra_env, self.tx.clone(), self.ctx.clone()) {
             Ok(mut p) => {
                 p.mcp_servers = mcp_servers;
+                self.daemon_note_local(&p);
                 self.panes.insert(id, p);
                 Some(id)
             }
@@ -1314,11 +1290,32 @@ impl App {
     }
 
     fn close_pane(&mut self, id: PaneId) {
-        self.panes.remove(&id);
+        // Cerrar un panel mata su proceso (también en el daemon; soltarlo solo lo desconectaría).
+        if let Some(mut p) = self.panes.remove(&id) {
+            p.end_process();
+        }
         if let Some(b) = &self.bridge {
             b.tokens.revoke(id);
         }
         self.procs.remove(&id);
+        self.scroll_acc.remove(&id);
+        self.drafts.remove(&id);
+        if self.composer.as_ref().is_some_and(|c| c.pane == id) {
+            self.composer = None;
+        }
+        secrets_view::forget_pane(&mut self.guard.held, id);
+        self.guard.screen.forget_pane(id);
+        self.checkpoints.forget(id);
+        self.a11y.remove(id);
+        if self.review_kept.as_ref().is_some_and(|(p, _)| *p == id) {
+            self.review_kept = None;
+        }
+        if self.hints.as_ref().is_some_and(|(p, _)| *p == id) {
+            self.hints = None;
+        }
+        if self.search_pane == Some(id) {
+            self.search_pane = None;
+        }
         self.images_forget(id);
         self.orch_forget(id);
         self.attempts_forget(id);
@@ -1485,7 +1482,7 @@ impl App {
         if let Some(m) = self.metrics.as_mut() {
             m.invalidate();
         }
-        let cfg = match config::load(self.settings_theme().as_deref()) {
+        let cfg = match config::load(self.settings_theme()) {
             Ok(mut c) => {
                 self.settings_overlay(&mut c);
                 c
@@ -1498,7 +1495,9 @@ impl App {
         };
         self.error = None;
         self.translucency_reload(&cfg);
-        let font_changed = cfg.font.path != self.cfg.font.path;
+        let font_changed = cfg.font.path != self.cfg.font.path
+            || cfg.font.ligatures != self.cfg.font.ligatures
+            || cfg.font.color_emoji != self.cfg.font.color_emoji;
         if (cfg.font.size - self.cfg.font.size).abs() > f32::EPSILON {
             self.font_size = cfg.font.size;
         }
@@ -1518,6 +1517,9 @@ impl App {
         }
         self.apply_visuals();
         self.rebuild_pets();
+        for p in self.panes.values() {
+            p.set_cursor_blink(self.cfg.terminal.cursor_blink);
+        }
         self.quick_apply_config();
         self.unattended_apply_config();
     }
@@ -1577,6 +1579,8 @@ impl App {
         let pay = &ev.payload;
         if ev.event == "SessionStart" {
             self.images_session(ev.pane, pay["session_id"].as_str(), pay["source"].as_str());
+        } else if ev.event == "UserPromptSubmit" {
+            self.images_submitted(ev.pane);
         }
         let name = if self.panes.contains_key(&ev.pane) { self.display_name(ev.pane) } else { String::new() };
         let Some(p) = self.panes.get_mut(&ev.pane) else {
@@ -1586,6 +1590,7 @@ impl App {
             return;
         };
         let stopped = ev.event == "Stop";
+        let stop_cwd = pay["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from);
         let h = p.hook.get_or_insert_with(Default::default);
         if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
             h.transcript = Some(PathBuf::from(tp));
@@ -1685,10 +1690,13 @@ impl App {
                     _ => short_path(std::path::Path::new(&summary)),
                 };
                 let approvals_on = self.cfg.integrations.claude.approvals;
+                // Sin presupuesto, el pedido espera en la bandeja aunque la bandeja o el IDE lo soltarían.
+                let held = self.budget_holds(ev.pane);
                 match ev.reply {
-                    Some(reply) if approvals_on && !self.ide_takes_edit(ev.pane, &tool) => {
+                    Some(reply) if held || (approvals_on && !self.ide_takes_edit(ev.pane, &tool)) => {
                         if !window_focused {
-                            let msg = tf("approvals.notify", &[("agent", &name), ("tool", &tool)]);
+                            let key = if held { "budget.held_notify" } else { "approvals.notify" };
+                            let msg = tf(key, &[("agent", &name), ("tool", &tool)]);
                             platform::notify("nictalope", &msg);
                             if self.cfg.integrations.push.enabled {
                                 platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
@@ -1713,6 +1721,7 @@ impl App {
                 let q = &mut h.quota;
                 q.model = pay["model"]["display_name"].as_str().map(str::to_string);
                 q.cost_usd = pay["cost"]["total_cost_usd"].as_f64();
+                let cost = q.cost_usd;
                 q.context_pct = pay["context_window"]["used_percentage"].as_f64();
                 let window = |w: &str| -> Option<(f64, i64)> {
                     let r = &pay["rate_limits"][w];
@@ -1720,32 +1729,119 @@ impl App {
                 };
                 q.five_hour = window("five_hour");
                 q.seven_day = window("seven_day");
-                // Aviso una vez por ventana al pasar el 80 %.
-                for (key, label, value) in [("5h", "quota.window5", q.five_hour), ("7d", "quota.window7", q.seven_day)] {
-                    if let Some((pct, reset)) = value
-                        && pct >= 80.0
-                        && !self.quota_warned.contains(&(key, reset))
-                    {
-                        self.quota_warned.push((key, reset));
-                        let msg = tf("quota.warn", &[("p", &format!("{pct:.0}")), ("w", t(label)), ("t", &until(reset))]);
-                        self.toast(msg.clone());
-                        if !window_focused {
-                            platform::notify("nictalope", &msg);
+                let (five, seven) = (q.five_hour, q.seven_day);
+                self.warn_rate_limits(window_focused, five, seven);
+                self.budget_observe(ev.pane, pay["session_id"].as_str(), cost, window_focused);
+            }
+            "AgentUsage" => {
+                let sid = pay["session_id"].as_str();
+                if h.usage.ensure_session(sid) {
+                    h.quota = crate::pane::Quota::default();
+                    if let Some(s) = sid {
+                        p.session_id = Some(s.to_string());
+                    }
+                }
+                let parse_tok = |v: &serde_json::Value| crate::metrics::Tokens {
+                    input: v["input"].as_u64().unwrap_or(0),
+                    cache_read: v["cache_read"].as_u64().unwrap_or(0),
+                    cache_write: v["cache_write"].as_u64().unwrap_or(0),
+                    cache_write_1h: 0,
+                    output: v["output"].as_u64().unwrap_or(0),
+                    messages: 1,
+                };
+                match pay["mode"].as_str() {
+                    Some("delta") => {
+                        let key = pay["key"].as_str().unwrap_or("");
+                        if key.is_empty() || (h.usage.seen.len() < 4096 && h.usage.seen.insert(key.to_string())) {
+                            h.usage.deltas.add(&parse_tok(&pay["tokens"]));
+                        }
+                    }
+                    _ => {
+                        if pay["tokens"].is_object() {
+                            let snap = parse_tok(&pay["tokens"]);
+                            if h.usage.seen.is_empty() && h.usage.base.total() == 0 {
+                                h.usage.base = snap;
+                            }
+                            h.usage.snapshot = snap;
                         }
                     }
                 }
+                let q = &mut h.quota;
+                if let Some(m) = pay["model"].as_str().filter(|m| !m.is_empty()) {
+                    q.model = Some(m.to_string());
+                }
+                let eff = h.usage.effective();
+                if let Some(tot) =
+                    pay["total_tokens"].as_u64().map(|t| t.max(eff.total())).or_else(|| (eff.total() > 0).then_some(eff.total()))
+                {
+                    q.total_tokens = Some(q.total_tokens.unwrap_or(0).max(tot));
+                }
+                if let Some(ctx) = pay["context_tokens"].as_u64() {
+                    q.context_tokens = Some(ctx);
+                    if let Some(win) = pay["context_window"].as_u64().filter(|&w| w > 0) {
+                        q.context_pct = Some(ctx as f64 / win as f64 * 100.0);
+                    }
+                }
+                if let Some(c) = pay["cost_usd"].as_f64() {
+                    q.cost_usd = Some(c);
+                } else if eff.total() > 0
+                    && let Some(price) = q.model.as_deref().and_then(|m| crate::metrics::price_for(m, &self.cfg.metrics.prices))
+                {
+                    q.cost_usd = Some(eff.cost(&price));
+                }
+                let window = |w: &str| -> Option<(f64, i64)> {
+                    Some((pay[w]["used_percentage"].as_f64()?, pay[w]["resets_at"].as_i64().unwrap_or(0)))
+                };
+                if let Some(w) = window("five_hour") {
+                    q.five_hour = Some(w);
+                }
+                if let Some(w) = window("seven_day") {
+                    q.seven_day = Some(w);
+                }
+                let (cost, five, seven) = (q.cost_usd, q.five_hour, q.seven_day);
+                self.warn_rate_limits(window_focused, five, seven);
+                self.budget_observe(ev.pane, sid, cost, window_focused);
             }
             _ => {}
+        }
+        // Empezó un turno: punto de control del árbol de trabajo (en un hilo).
+        if ev.event == "UserPromptSubmit" {
+            self.checkpoint_turn(ev.pane, &ev.payload);
         }
         // Cola «cuando termines, haz X»: sale lo siguiente.
         if stopped {
             self.on_agent_stop(ev.pane);
             self.attempts_on_stop(ev.pane);
+            self.verify_on_stop(ev.pane, stop_cwd);
+        }
+    }
+
+    fn warn_rate_limits(&mut self, window_focused: bool, five: Option<(f64, i64)>, seven: Option<(f64, i64)>) {
+        // Aviso una vez por ventana al pasar el 80 %.
+        let now_s = crate::flight::now_ms() / 1000;
+        self.quota_warned.retain(|&(_, r)| r == 0 || r >= now_s);
+        for (key, label, value) in [("5h", "quota.window5", five), ("7d", "quota.window7", seven)] {
+            if let Some((pct, reset)) = value
+                && pct >= 80.0
+                && !self.quota_warned.contains(&(key, reset))
+            {
+                self.quota_warned.push((key, reset));
+                let msg = tf("quota.warn", &[("p", &format!("{pct:.0}")), ("w", t(label)), ("t", &until(reset))]);
+                self.toast(msg.clone());
+                if !window_focused {
+                    platform::notify("nictalope", &msg);
+                }
+            }
         }
     }
 
     fn answer_approval(&mut self, index: usize, decision: &str) {
         if index >= self.approvals.len() {
+            return;
+        }
+        // Retenido por el presupuesto: solo se puede denegar (ninguna regla ni atajo lo aprueba).
+        if decision != "deny" && self.budget_holds(self.approvals[index].pane) {
+            self.toast(t("budget.locked"));
             return;
         }
         let a = self.approvals.remove(index);
@@ -1771,6 +1867,7 @@ impl App {
         }
         let mut answer = None;
         let mut jump = None;
+        let mut budget_act = None;
         self.kit().side_card(self.ui.working.gamma_multiply(0.7)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -1794,15 +1891,29 @@ impl App {
                         .size(11.0)
                         .color(self.ui.text),
                 );
+                // Panel sin presupuesto: el permiso queda retenido (ver budget_view.rs).
+                let held = self.budget_holds(a.pane);
+                if held {
+                    self.budget_tray_tag(ui, a.pane);
+                }
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(egui::Button::new(RichText::new(t("approvals.allow")).size(11.0)).fill(lift(self.ui.surface, 0.06)))
-                        .clicked()
-                    {
-                        answer = Some((i, "allow"));
-                    }
-                    if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
-                        answer = Some((i, "session"));
+                    if held {
+                        if let Some(b) = self.budget_tray_buttons(ui, a.pane) {
+                            budget_act = Some(b);
+                        }
+                    } else {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(t("approvals.allow")).size(11.0))
+                                    .fill(lift(self.ui.surface, 0.06)),
+                            )
+                            .clicked()
+                        {
+                            answer = Some((i, "allow"));
+                        }
+                        if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
+                            answer = Some((i, "session"));
+                        }
                     }
                     if ui
                         .add(
@@ -1817,6 +1928,9 @@ impl App {
             }
         });
         ui.add_space(8.0);
+        if let Some(b) = budget_act {
+            self.budget_apply(b);
+        }
         if let Some((i, d)) = answer {
             self.answer_approval(i, d);
         }
@@ -1881,7 +1995,8 @@ impl App {
                         notes.push(t("toast.clip_blocked").to_string());
                     }
                 }
-                TermEvent::PtyWrite(s) => p.write_raw(s.into_bytes()),
+                // Con imágenes, el DA1 anuncia sixel (ver graphics.rs).
+                TermEvent::PtyWrite(s) => p.write_raw(crate::graphics::device_attributes(s, p.images.is_some()).into_bytes()),
                 TermEvent::ColorRequest(i, f) => {
                     let rgb = {
                         let term = p.term.lock();
@@ -1953,14 +2068,31 @@ impl App {
             }
             any_working |= p.status == Status::Working;
         }
-        if !self.pets.is_empty() {
-            let fps = self.cfg.pet.fps.clamp(1.0, 60.0);
-            let ms = if window_focused { (1000.0 / fps) as u64 } else { 1000 };
-            self.ctx.request_repaint_after(Duration::from_millis(ms));
+        let terminals_shown = !self.ide_diff_visible()
+            && self.review.is_none()
+            && !self.comparing()
+            && self.reader.is_none()
+            && self.metrics.is_none()
+            && self.flight.is_none()
+            && !self.schedule_open();
+        let pets_visible =
+            !self.pets.is_empty() && if self.cfg.pet.place == "terminal" { terminals_shown } else { self.sidebar_visible };
+        if pets_visible && self.cfg.ui.animations && window_focused {
+            let now = self.ctx.input(|i| i.time);
+            let mood = self.pet_mood(window_focused);
+            let fx = self.pets.iter().any(|p| p.is_active_fx(now));
+            let idle_for = self.last_user_input.elapsed();
+            let sleep_after = Duration::from_secs(self.cfg.pet.sleep_after_secs);
+            if matches!(mood, Mood::Working | Mood::Done) || fx || idle_for < Duration::from_secs(3) {
+                let fps = self.cfg.pet.fps.clamp(1.0, 60.0);
+                self.ctx.request_repaint_after(Duration::from_millis((1000.0 / fps) as u64));
+            } else if mood != Mood::Sleeping && idle_for < sleep_after {
+                self.ctx.request_repaint_after(sleep_after - idle_for);
+            }
         }
         if any_working {
-            // Con animaciones, el punto de estado late (~20 fps); sin ellas basta con revisar cada 0,5 s.
-            let ms = if self.cfg.ui.animations && window_focused { 50 } else { 500 };
+            // Con animaciones y sidebar visible, el punto de estado late (~20 fps); si no, cada 0,5 s.
+            let ms = if self.cfg.ui.animations && window_focused && self.sidebar_visible { 50 } else { 500 };
             self.ctx.request_repaint_after(Duration::from_millis(ms));
         }
     }
@@ -1982,6 +2114,7 @@ impl App {
             Action::PrevTab if !self.tabs.is_empty() => self.active = (self.active + self.tabs.len() - 1) % self.tabs.len(),
             Action::NextTab | Action::PrevTab => {}
             Action::ToggleSidebar => self.sidebar_visible = !self.sidebar_visible,
+            Action::ToggleRail => self.toggle_rail(),
             Action::FontBigger => self.font_size = (self.font_size + 1.0).min(40.0),
             Action::FontSmaller => self.font_size = (self.font_size - 1.0).max(7.0),
             Action::FontReset => self.font_size = self.cfg.font.size,
@@ -1994,7 +2127,7 @@ impl App {
                 platform::open_text(&config::config_path());
             }
             Action::NextTheme => {
-                let current = self.cfg.theme.clone().unwrap_or_else(|| "nictalope".into());
+                let current = self.cfg.theme.as_deref().unwrap_or("nictalope");
                 let i = themes::PRESETS.iter().position(|t| *t == current).map(|i| (i + 1) % themes::PRESETS.len()).unwrap_or(0);
                 self.set_theme(themes::PRESETS[i]);
             }
@@ -2041,6 +2174,11 @@ impl App {
             }
             Action::Metrics => self.toggle_metrics(),
             Action::Flight => self.toggle_flight(),
+            Action::Checkpoints => {
+                if let Some(id) = self.focused_id() {
+                    self.open_checkpoints(id);
+                }
+            }
             Action::Review => {
                 if self.review.is_some() {
                     self.review = None;
@@ -2082,10 +2220,14 @@ impl App {
 
     fn set_theme(&mut self, name: &str) {
         self.theme_preview = None;
-        self.theme_override = Some(name.to_string());
+        if let Err(e) = crate::settings::save_theme_at(&config::config_path(), name) {
+            self.toast(tf("settings.error", &[("e", &e)]));
+            self.reload_config();
+            return;
+        }
+        self.settings_sync_theme(name);
         self.reload_config();
         self.toast(tf("toast.theme", &[("name", name)]));
-        self.save_state(true);
     }
 
     fn match_action(&self, key: Key, m: &egui::Modifiers) -> Option<Action> {
@@ -2140,31 +2282,21 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
+        if self.sidebar_place.rail {
+            return self.sidebar_rail(ui);
+        }
         self.git_sync();
         // En macOS el contenido va debajo de los botones de la ventana.
         ui.add_space(if IS_MAC { 30.0 } else { 6.0 });
         let mut launch: Option<(String, Option<String>)> = None;
+        let mut to_rail = false;
         ui.horizontal(|ui| {
-            ui.menu_button(RichText::new(t("side.new")).color(self.ui.text), |ui| {
-                for l in &self.cfg.launchers {
-                    if self.cfg.profiles.is_empty() {
-                        if ui.button(&l.name).clicked() {
-                            launch = Some((l.command.clone(), None));
-                        }
-                    } else {
-                        // Con perfiles, cada lanzador pregunta con qué cuenta abrir.
-                        ui.menu_button(&l.name, |ui| {
-                            for p in &self.cfg.profiles {
-                                let color = p.color.as_deref().map(hex).unwrap_or(self.ui.accent);
-                                if ui.button(RichText::new(format!("● {}", p.name)).color(color)).clicked() {
-                                    launch = Some((l.command.clone(), Some(p.name.clone())));
-                                }
-                            }
-                        });
-                    }
-                }
-            });
+            launch = self.new_session_menu(ui, RichText::new(t("side.new")).color(self.ui.text)).1;
+            to_rail = self.rail_collapse_button(ui);
         });
+        if to_rail {
+            self.toggle_rail();
+        }
         // Si el panel enfocado está en un repo con cauce, sus recorridos se abren en la raíz del repo.
         let cauce_here = self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.clone());
         if let Some(c) = cauce_here {
@@ -2212,61 +2344,10 @@ impl App {
                 let Some(p) = self.panes.get(&id) else { continue };
                 let proc = self.procs.get(&id);
                 // Con cauce se agrupa por el repo de la instancia, no por la subcarpeta del panel.
-                let group = proc
-                    .and_then(|x| x.cauce.as_ref())
-                    .and_then(|c| c.repo.file_name())
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| {
-                        proc.and_then(|x| x.cwd.as_ref())
-                            .and_then(|c| c.file_name())
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "~".into())
-                    });
+                let group = self.pane_group(id);
                 let dir = proc.and_then(|x| x.cauce.as_ref().map(|c| c.repo.clone()).or_else(|| x.cwd.clone()));
                 let agent = proc.and_then(|x| x.agent);
-                let sub = match (p.status, agent) {
-                    (Status::Working, _) => t("status.working").to_string(),
-                    (Status::Done, _) => t("status.done").to_string(),
-                    (Status::Waiting, _) => t("status.waiting").to_string(),
-                    (Status::Idle, _) => proc
-                        .and_then(|x| x.foreground.clone())
-                        .filter(|f| !is_shell(f))
-                        .unwrap_or_else(|| t("status.idle").into()),
-                };
-                // Con cauce, la tarea que tiene tomada el runner de este agente.
-                let task =
-                    agent.and_then(|a| proc.and_then(|x| x.cauce.as_ref()).and_then(|c| c.task_for(a)).map(str::to_string));
-                let sub = match &p.hook {
-                    Some(h) if h.needs_permission => t("status.permission").to_string(),
-                    Some(h) => {
-                        let mut s = sub;
-                        let done = h.tasks.iter().filter(|x| x.2).count();
-                        if !h.tasks.is_empty() {
-                            s = format!(
-                                "{s} · {}",
-                                tf("status.tasks", &[("done", &done.to_string()), ("all", &h.tasks.len().to_string())])
-                            );
-                        }
-                        if !h.subagents.is_empty() {
-                            s = format!("{s} · {}", tf("status.subagents", &[("n", &h.subagents.len().to_string())]));
-                        }
-                        if h.compacting {
-                            s = format!("{s} · {}", t("status.compacting"));
-                        }
-                        s
-                    }
-                    None => sub,
-                };
-                let sub = match self.queued(id) {
-                    0 => sub,
-                    n => format!("{sub} · {}", tf("queue.count", &[("n", &n.to_string())])),
-                };
-                let sub = if self.ide_pending(id) { t("ide.pending_sub").to_string() } else { sub };
-                let sub = match (agent, &task) {
-                    (Some(a), Some(t)) => format!("{a} · {sub} · {t}"),
-                    (Some(a), None) => format!("{a} · {sub}"),
-                    (None, _) => sub,
-                };
+                let sub = self.card_sub(id);
                 let profile = p.profile.as_ref().map(|name| {
                     let color =
                         profiles::by_name(&self.cfg, name).and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.muted);
@@ -2308,6 +2389,7 @@ impl App {
         ui.add_space(8.0);
 
         self.approvals_card(ui);
+        self.verify_card(ui);
         self.ide_card(ui);
         self.background_section(ui);
         self.layout_card(ui);
@@ -2334,19 +2416,12 @@ impl App {
 
         let focused = self.focused_id();
         let mut clicked = None;
-        let mut side_action: Option<Arrange> = None;
-        let mut review_pane = None;
-        let mut reader_pane = None;
-        let mut flight_pane = None;
+        let mut acts = sidebar_rail_view::CardActs::default();
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
-        let mut orch_act = None;
-        let mut extra = None;
-        let mut compact = None;
         let mut new_here = None;
-        let mut stuck_act = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .max_height(ui.available_height() - self.sidebar_reserved())
+            .max_height(ui.available_height() - self.sidebar_reserved(ui.available_width()))
             .show(ui, |ui| {
                 for (group, items) in &groups {
                     let cauce = items.iter().find_map(|e| self.procs.get(&e.id).and_then(|p| p.cauce.clone()));
@@ -2444,49 +2519,14 @@ impl App {
                         let git = self.git_of(e.id);
                         // Filas extra de la tarjeta: aviso de atascado, git y contexto.
                         let stuck_row = if e.stuck.is_some() { 16.0 } else { 0.0 };
-                        let h = 38.0
-                            + stuck_row
-                            + if git.is_some() { 14.0 } else { 0.0 }
-                            + if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
+                        let ctx_row = if ctx_warn.is_some() { sidebar_context_view::CONTEXT_ROW } else { 0.0 };
+                        let budget_row = self.budget_row_h(e.id);
+                        let h = 38.0 + stuck_row + if git.is_some() { 14.0 } else { 0.0 } + ctx_row + budget_row;
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
                         let role = Some(Role::Button);
                         a11y_view::name_node(ui.ctx(), resp.id, role, || format!("{}, {}", e.name, e.sub), Some(selected));
                         resp.dnd_set_drag_payload(DragItem::Pane(e.id));
-                        let eid = e.id;
-                        resp.context_menu(|ui| {
-                            self.stuck_menu(ui, eid, &mut stuck_act);
-                            ui.label(RichText::new(t("menu.split_view")).size(11.0).color(self.ui.muted));
-                            for (label, z) in [("a la derecha", Zone::Right), ("abajo", Zone::Bottom)] {
-                                if ui.button(label).clicked() {
-                                    side_action = Some(Arrange::Attach(DragItem::Pane(eid), z));
-                                    ui.close();
-                                }
-                            }
-                            ui.separator();
-                            if ui.button(t("menu.to_new_tab")).clicked() {
-                                side_action = Some(Arrange::Detach(eid));
-                                ui.close();
-                            }
-                            if ui.button(t("menu.review")).clicked() {
-                                review_pane = Some(eid);
-                                ui.close();
-                            }
-                            if ui.button(t("menu.reader")).clicked() {
-                                reader_pane = Some(eid);
-                                ui.close();
-                            }
-                            if ui.button(t("menu.flight")).clicked() {
-                                flight_pane = Some(eid);
-                                ui.close();
-                            }
-                            if let Some(a) = self.orch_menu(ui, eid) {
-                                orch_act = Some(a);
-                            }
-                            self.pane_menu_extras(ui, eid, &mut extra);
-                            if self.context_menu_compact(ui, eid) {
-                                compact = Some(eid);
-                            }
-                        });
+                        resp.context_menu(|ui| self.card_menu(ui, e.id, &mut acts));
                         let hover = ui.ctx().animate_bool(Id::unique(("entry-hover", e.id)), resp.hovered() || selected);
                         let painter = ui.painter();
                         if hover > 0.0 {
@@ -2572,7 +2612,12 @@ impl App {
                         if let Some(pct) = ctx_warn
                             && self.paint_context_row(ui, rect, e.id, pct)
                         {
-                            compact = Some(e.id);
+                            acts.compact = Some(e.id);
+                        }
+                        if budget_row > 0.0
+                            && let Some(b) = self.paint_budget_row(ui, rect, e.id, ctx_row)
+                        {
+                            acts.budget = Some(b);
                         }
                         let resp = match &e.stuck {
                             Some((label, detail)) => resp.on_hover_text(format!("{label}\n{detail}")),
@@ -2581,7 +2626,7 @@ impl App {
                         // ⌘ + clic (Ctrl + clic fuera de macOS) elige el panel para la difusión.
                         if resp.clicked() {
                             if ui.input(|i| i.modifiers.command) {
-                                orch_act = Some(orchestrate_view::OrchAct::Toggle(e.id));
+                                acts.orch = Some(orchestrate_view::OrchAct::Toggle(e.id));
                             } else {
                                 clicked = Some(e.id);
                             }
@@ -2593,42 +2638,19 @@ impl App {
         if let Some(id) = clicked {
             self.focus_pane(id);
         }
-        if let Some(a) = side_action {
-            self.apply_arrange(a);
-        }
-        if let Some(id) = review_pane {
-            self.open_review(id);
-        }
-        if let Some(id) = reader_pane {
-            self.open_reader(id);
-        }
-        if let Some(id) = flight_pane {
-            self.open_flight(id);
-        }
         if let Some((root, op, task, runner)) = cauce_req {
             self.open_cauce(root, op, task, runner);
         }
-        if let Some(a) = orch_act {
-            self.apply_orch(a);
-        }
-        if let Some(e) = extra {
-            self.apply_pane_extra(e);
-        }
-        if let Some(id) = compact {
-            self.send_compact(id);
-        }
+        self.apply_card_acts(acts);
         if let Some(dir) = new_here {
             self.new_claude_here(dir);
-        }
-        if let Some(a) = stuck_act {
-            self.apply_stuck(a);
         }
 
         let mut open_settings = false;
         let window_focused = self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let mood = self.pet_mood(window_focused);
         let pets_here = !self.pets.is_empty() && self.cfg.pet.place != "terminal";
-        let strip_h = pet::strip_height(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), self.cfg.pet.scale);
+        let strip_h = self.pet_strip(ui.available_width()).height();
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -2666,10 +2688,10 @@ impl App {
     }
 
     /// Alto que ocupan abajo del sidebar el pie, las mascotas y la tarjeta de sugerencias.
-    fn sidebar_reserved(&self) -> f32 {
+    fn sidebar_reserved(&self, width: f32) -> f32 {
         let mut h = 30.0;
         if !self.pets.is_empty() && self.cfg.pet.place != "terminal" {
-            h += pet::strip_height(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), self.cfg.pet.scale);
+            h += self.pet_strip(width).height();
         }
         if self.cfg.ui.tips && !self.tips_hidden {
             h += 118.0;
@@ -2696,8 +2718,8 @@ impl App {
         let mut arrange: Option<Arrange> = None;
         ui.horizontal_centered(|ui| {
             a11y_view::name_node(ui.ctx(), ui.unique_id(), Some(Role::TabList), || t("a11y.tabs").into(), None);
-            if !self.sidebar_visible || self.sidebar_on_right() {
-                ui.add_space(if IS_MAC { 72.0 } else { 0.0 });
+            if let Some(lead) = self.tabs_lead() {
+                ui.add_space(lead);
             }
             for (i, tab) in self.tabs.iter().enumerate() {
                 let name = truncate(&self.display_name(tab.focused), 26);
@@ -2838,19 +2860,25 @@ impl App {
                         }
                     }
                     if let Some(c) = q.cost_usd {
-                        ui.label(small(format!("${c:.2} ·")));
+                        ui.label(self.budget_cost_text(id, c));
                     }
                 }
-                if let Some(c) = proc.and_then(|x| x.claude.as_ref()) {
-                    if c.total_tokens > 0 {
-                        ui.label(small(format!("Σ {} tokens ·", fmt_tokens(c.total_tokens))));
-                    }
-                    if let Some(t) = c.context_tokens {
-                        ui.label(RichText::new(tf("status.context", &[("n", &fmt_tokens(t))])).size(11.0).color(self.ui.accent));
-                    }
-                    if let Some(m) = &c.model {
-                        ui.label(small(format!("{m} ·")));
-                    }
+                let claude = proc.and_then(|x| x.claude.as_ref());
+                let q = p.hook.as_ref().map(|h| &h.quota);
+                let total_tokens = claude
+                    .map(|c| c.total_tokens)
+                    .filter(|&n| n > 0)
+                    .or_else(|| q.and_then(|q| q.total_tokens).filter(|&n| n > 0));
+                let context_tokens = claude.and_then(|c| c.context_tokens).or_else(|| q.and_then(|q| q.context_tokens));
+                let model = claude.and_then(|c| c.model.as_deref()).or_else(|| q.and_then(|q| q.model.as_deref()));
+                if let Some(n) = total_tokens {
+                    ui.label(small(format!("Σ {} tokens ·", fmt_tokens(n))));
+                }
+                if let Some(t) = context_tokens {
+                    ui.label(RichText::new(tf("status.context", &[("n", &fmt_tokens(t))])).size(11.0).color(self.ui.accent));
+                }
+                if let Some(m) = model {
+                    ui.label(small(format!("{m} ·")));
                 }
                 if let Some(e) = &self.error {
                     kit.error(ui, e);
@@ -2906,10 +2934,18 @@ impl App {
         let mut menus = Vec::new();
         let mut reveal = false;
         let mut a11y_panes = Vec::new();
+        self.images_drain();
 
         // Paneles.
         for (id, rect) in &rects {
             let inner = rect.shrink(pad);
+            let strip_h = self.image_strip_height(*id);
+            let inner = if strip_h > 0.0 {
+                Rect::from_min_max(inner.min, egui::pos2(inner.max.x, (inner.max.y - strip_h).max(inner.min.y + self.cell.y)))
+            } else {
+                inner
+            };
+            let strip_top = (rect.max.y - strip_h).max(inner.bottom());
             a11y_panes.push((*id, *rect, inner));
             let resp = ui.interact(*rect, Id::unique(("pane", *id)), Sense::click_and_drag());
             let cols = (inner.width() / self.cell.x).floor() as usize;
@@ -2922,7 +2958,7 @@ impl App {
             let pointer = ui.input(|i| i.pointer.interact_pos());
             let mut marks: Vec<Mark> = Vec::new();
             // Secretos a la vista: se dibujan tapados; ⌘ + clic sobre uno los muestra unos segundos.
-            let hidden = self.guard.screen.hidden_cells(&p.term.lock(), self.cfg.secrets.mask);
+            let hidden = self.guard.screen.hidden_cells_cached(*id, p.changes, &p.term.lock(), self.cfg.secrets.mask);
             let on_secret = resp.hovered()
                 && link_mod
                 && ui.ctx().pointer_hover_pos().is_some_and(|pos| {
@@ -3006,7 +3042,9 @@ impl App {
                     reveal = true;
                 } else if let Some(f) = link.clone() {
                     open_link = Some((*id, f));
-                } else if let Some(pos) = pointer {
+                } else if let Some(pos) = pointer
+                    && (strip_h <= 0.0 || pos.y < strip_top)
+                {
                     let now = Instant::now();
                     let clicks = match self.last_click {
                         Some((t, p0, n)) if now - t < Duration::from_millis(400) && p0.distance(pos) < 4.0 => (n % 3) + 1,
@@ -3046,7 +3084,14 @@ impl App {
                         p.scroll(lines);
                     }
                 }
-                ui.ctx().set_cursor_icon(if link.is_some() || on_secret { CursorIcon::PointingHand } else { CursorIcon::Text });
+                let in_strip = strip_h > 0.0 && ui.ctx().pointer_hover_pos().is_some_and(|pos| pos.y >= strip_top);
+                ui.ctx().set_cursor_icon(if in_strip {
+                    CursorIcon::Default
+                } else if link.is_some() || on_secret {
+                    CursorIcon::PointingHand
+                } else {
+                    CursorIcon::Text
+                });
             }
 
             // Coincidencias de la búsqueda: todas suaves y la actual con el acento.
@@ -3155,8 +3200,8 @@ impl App {
         }
 
         if !self.pets.is_empty() && self.cfg.pet.place == "terminal" {
-            let strip_h = pet::strip_height(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), self.cfg.pet.scale);
             let w = (area.width() * 0.5).min(460.0);
+            let strip_h = self.pet_strip(w).height();
             let strip = Rect::from_min_max(
                 egui::pos2(area.right() - w - 8.0, area.bottom() - strip_h),
                 egui::pos2(area.right() - 8.0, area.bottom() - 4.0),
@@ -3236,6 +3281,14 @@ impl App {
                 })
             });
         }
+        // El foco de la terminal tiene que ser de un widget de este cuadro: si no, egui lo suelta en
+        // el siguiente (y `input` lo vuelve a pedir), y el cursor alternaba lleno/hueco en cada cuadro.
+        // Con la accesibilidad prendida lo registra el nodo del panel enfocado (`a11y_panes`).
+        if !a11y_view::a11y_active(ui.ctx())
+            && let Some((_, rect)) = rects.iter().find(|(id, _)| *id == focused)
+        {
+            ui.interact(*rect, term_id, Sense::focusable_noninteractive());
+        }
         let kb = ui.memory(|m| m.has_focus(term_id)).then_some(self.tabs[self.active].focused);
         self.a11y_panes(ui, &a11y_panes, kb);
     }
@@ -3243,6 +3296,9 @@ impl App {
     /// NICTALOPE_DEMO_INPUT="shift+enter,ctrl+c,escape,a,click:3:1" a los NICTALOPE_DEMO_INPUT_MS:
     /// eventos de teclado y ratón como si vinieran del sistema (prueban todo el camino, no solo los bytes).
     fn dev_inject(&mut self, ui: &egui::Ui) {
+        if !has_demo_env() {
+            return;
+        }
         let Some(started) = self.dev.started else { return };
         let ms = std::env::var("NICTALOPE_DEMO_INPUT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(4000);
         if self.dev.injected || started.elapsed() < Duration::from_millis(ms) {
@@ -3313,13 +3369,19 @@ impl App {
     }
 
     fn dev_hooks(&mut self) {
+        if !has_demo_env() {
+            return;
+        }
         let started = *self.dev.started.get_or_insert_with(Instant::now);
         let t = started.elapsed();
         self.dev_orchestrate(t);
         self.dev_attempts(t);
         self.dev_sidebar(t);
+        self.dev_rail(t);
         self.dev_cauce();
         self.dev_stuck(t);
+        self.dev_budget(t);
+        self.dev_verify(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
@@ -3332,6 +3394,7 @@ impl App {
         self.ide_dev_hooks(t);
         self.secrets_dev_hooks(t);
         self.settings_dev_hooks(t);
+        self.welcome_dev_hooks(t);
         // NICTALOPE_DEMO_PALETTE="texto": abre la barra de búsqueda con esa consulta.
         if !self.dev.palette && t > Duration::from_millis(1200) {
             self.dev.palette = true;
@@ -3470,6 +3533,7 @@ impl App {
                 Some("reader") => self.run_action(Action::Reader),
                 Some("flight") => self.run_action(Action::Flight),
                 Some("schedule") => self.run_action(Action::Schedule),
+                Some("checkpoints") => self.run_action(Action::Checkpoints),
                 // "menu:col:fila": abre el menú del clic derecho en esa celda del panel enfocado.
                 Some(a) if a.starts_with("menu:") => self.demo_term_menu(&a["menu:".len()..]),
                 // "cauce:claim|release|worktree|done:tarea:runner": abre la confirmación de esa acción de
@@ -3577,7 +3641,13 @@ impl App {
             egui::StrokeKind::Inside,
         );
         painter.galley(pos + vec2(14.0, 7.0), galley, self.ui.text);
-        ui.ctx().request_repaint();
+        if !self.cfg.ui.animations {
+            ui.ctx().request_repaint_after(Duration::from_secs_f32((total - t).max(0.02)));
+        } else if (0.25..1.8).contains(&t) {
+            ui.ctx().request_repaint_after(Duration::from_secs_f32(1.8 - t));
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Abre un link en el navegador o un `archivo:línea` en el editor.
@@ -3855,112 +3925,7 @@ impl App {
             && actions.is_empty()
             && let Some(id) = self.focused_id()
         {
-            let opt_alt = self.cfg.terminal.option_as_alt;
-            let had_ime = events.iter().any(|e| matches!(e, egui::Event::Ime(ImeEvent::Commit(_))));
-            let copy_text = self.panes.get(&id).and_then(|p| p.selection_text());
-            let confirm_paste = self.cfg.security.confirm_multiline_paste;
-            let warn_secrets = self.cfg.secrets.warn;
-            // Varias líneas para un shell o un secreto: se pega después de confirmar (ver secrets_view.rs).
-            let held = |t: &str, shell: bool| {
-                let lines = confirm_paste && shell && t.trim_end().contains('\n');
-                (lines || (warn_secrets && crate::secrets_guard::contains(t))).then_some(lines)
-            };
-            let mut paste_later = None;
-            let mut copy_later = None;
-            let mut image_later = None;
-            let agent_here = self.procs.get(&id).and_then(|x| x.agent).is_some();
-            if let Some(p) = self.panes.get_mut(&id) {
-                let mode = p.mode();
-                let mut suppress_text = false;
-                for ev in events {
-                    match ev {
-                        // Linux/Windows: Ctrl+Shift+C copia y Ctrl+Shift+V pega (Ctrl+C queda para interrumpir).
-                        egui::Event::Key { key: Key::C, pressed: true, modifiers, .. }
-                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                        {
-                            if let Some(s) = copy_text.clone() {
-                                copy_later = Some(s);
-                            }
-                        }
-                        egui::Event::Key { key: Key::V, pressed: true, modifiers, .. }
-                            if !IS_MAC && modifiers.ctrl && modifiers.shift =>
-                        {
-                            if let Some(t) = platform::clipboard_text() {
-                                let shell = !p.mode().contains(TermMode::BRACKETED_PASTE);
-                                match held(&t, shell) {
-                                    Some(lines) => paste_later = Some((t, lines)),
-                                    None => p.paste(&t),
-                                }
-                            }
-                        }
-                        egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                            // Solo se descarta el texto de esta misma tecla, no el que venga después en el cuadro.
-                            suppress_text = false;
-                            if let Some(bytes) = key_to_bytes(key, &modifiers, mode, opt_alt) {
-                                p.write(bytes);
-                                // ⌃V: el agente lee la imagen del portapapeles; nictalope guarda su copia.
-                                if key == Key::V && modifiers.ctrl && !modifiers.shift && !modifiers.alt {
-                                    image_later = Some(image_preview_view::ImageSource::Clipboard);
-                                }
-                                // Con el protocolo kitty en «todas las teclas», la letra ya fue como escape.
-                                let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
-                                suppress_text = (modifiers.alt && opt_alt) || modifiers.ctrl || all_keys;
-                            }
-                        }
-                        egui::Event::Text(t) => {
-                            if !std::mem::take(&mut suppress_text) && !had_ime {
-                                p.write(t.into_bytes());
-                            }
-                        }
-                        egui::Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() => p.write(t.into_bytes()),
-                        // Solo una imagen en el portapapeles (⌘V; Ctrl+V fuera de macOS): al agente se le manda ⌃V.
-                        egui::Event::PasteImage(img) => {
-                            if agent_here || p.hook.is_some() {
-                                p.write(ctrl_letter(mode, b'v'));
-                            }
-                            image_later = Some(image_preview_view::ImageSource::Pasted(img));
-                        }
-                        egui::Event::Paste(t) => {
-                            let shell = !p.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
-                            match held(&t, shell) {
-                                Some(lines) => paste_later = Some((t, lines)),
-                                None => p.paste(&t),
-                            }
-                        }
-                        // En macOS ⌘C/⌘X copian. En Linux/Windows egui convierte Ctrl+C y Ctrl+X en «copiar»:
-                        // como Windows Terminal, Ctrl+C copia si hay selección y si no interrumpe (^C); Ctrl+X va al programa.
-                        egui::Event::Copy => match (IS_MAC, copy_text.clone()) {
-                            (true, Some(s)) => copy_later = Some(s),
-                            (true, None) => {}
-                            (false, Some(s)) => {
-                                copy_later = Some(s);
-                                p.clear_selection();
-                            }
-                            (false, None) => p.write(ctrl_letter(mode, b'c')),
-                        },
-                        egui::Event::Cut => {
-                            if IS_MAC {
-                                if let Some(s) = copy_text.clone() {
-                                    copy_later = Some(s);
-                                }
-                            } else {
-                                p.write(ctrl_letter(mode, b'x'));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                p.bell = false;
-            }
-            if let Some((t, lines)) = paste_later {
-                self.paste_guarded(id, t, lines);
-            }
-            if let Some(src) = image_later {
-                self.image_pasted(id, src);
-            }
-            if let Some(s) = copy_later {
-                let _ = self.copy_guarded(s);
-            }
+            self.term_input(id, &events, term_input::TermInput { hide_on_esc: false, track_images: true });
         }
         for a in actions {
             self.run_action(a);
@@ -3980,10 +3945,17 @@ impl eframe::App for App {
     /// Corre antes de cada `ui` y también con la ventana minimizada, tapada o escondida (sin `ui`).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quick_logic(ctx);
-        // Con la ventana escondida, minimizada o tapada eframe no corre `ui()`, y ahí se atienden el puente,
-        // el estado de los agentes y sus avisos («terminó», permisos): sin esto esperarían a que vuelvas.
-        // Mientras no se ve, se pide un cuadro por segundo.
-        if ctx.input(|i| i.viewport().visible() == Some(false)) && self.hidden_tick.elapsed() >= Duration::from_secs(1) {
+        // Con la ventana escondida, minimizada o tapada eframe no corre `ui()`; los canales en segundo
+        // plano ya piden `request_repaint()` al recibir salida o hooks, así que solo se fuerza un cuadro
+        // por segundo cuando queda algún panel trabajando, envíos en cola o ganchos de prueba activos.
+        let needs_periodic = self.panes.values().any(|p| p.status == Status::Working)
+            || self.orch.outbox.next_wake().is_some()
+            || self.unattended_has_pending()
+            || has_demo_env();
+        if needs_periodic
+            && ctx.input(|i| i.viewport().visible() == Some(false))
+            && self.hidden_tick.elapsed() >= Duration::from_secs(1)
+        {
             self.hidden_tick = Instant::now();
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -4011,13 +3983,16 @@ impl eframe::App for App {
         }
         self.drain_bridge(focused_now);
         self.drain_agy(focused_now);
+        self.drain_osc_notify(focused_now);
         self.tick_outbox();
+        self.budget_tick();
         self.ide_tick(focused_now);
         self.tick_attempts();
         let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
         self.update_status(window_focused);
         self.shell_marks_tick(window_focused);
         self.stuck_tick(window_focused);
+        self.verify_tick(window_focused);
         self.flight_tick();
         self.unattended_tick();
 
@@ -4025,16 +4000,7 @@ impl eframe::App for App {
         self.sync_targets();
 
         let ui_bg = self.ui.chrome;
-        // El id lleva el lado y la época: así un ancho elegido en Distribución se ve (egui recuerda el anterior).
-        let place = self.sidebar_place;
-        let id = ("sidebar", place.side, place.epoch);
-        let sidebar = if self.sidebar_on_right() { egui::Panel::right(id) } else { egui::Panel::left(id) };
-        let sidebar = sidebar
-            .resizable(true)
-            .default_size(place.width)
-            .size_range(crate::distribution::MIN_WIDTH..=crate::distribution::MAX_WIDTH)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 6)));
+        let sidebar = self.sidebar_panel(ui_bg);
         if self.cfg.ui.animations {
             let mut open = self.sidebar_visible;
             sidebar.show_collapsible(ui, &mut open, |ui| self.sidebar(ui));
@@ -4078,6 +4044,7 @@ impl eframe::App for App {
         self.composer_ui(&ctx);
         self.settings_ui(&ctx);
         self.welcome(ui);
+        self.daemon_notice(ui);
         self.paste_confirm(ui);
         self.confirm_modal(ui);
         self.plugins_frame(ui);
@@ -4088,6 +4055,7 @@ impl eframe::App for App {
         self.stuck_ui(ui);
         self.workflow_modals(ui);
         self.cauce_done_ui(ui);
+        self.checkpoints_ui(ui);
         self.dev_hooks();
         self.keyboard(ui);
         self.quick_frame(ui);
@@ -4098,8 +4066,11 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_recordings();
         self.save_state(true);
+        // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.
+        self.daemon_on_exit();
         self.ide.shutdown();
         self.unattended_shutdown();
+        self.verify_shutdown();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -4109,22 +4080,17 @@ impl eframe::App for App {
 
 // -------------------------------------------------------------------- utilidades
 
-/// Ctrl + letra para el programa: `^C` de siempre o `CSI 99;5u` si pidió el protocolo kitty.
-fn ctrl_letter(mode: alacritty_terminal::term::TermMode, letter: u8) -> Vec<u8> {
-    if mode.intersects(alacritty_terminal::term::TermMode::KITTY_KEYBOARD_PROTOCOL) {
-        format!("\x1b[{};5u", letter).into_bytes()
-    } else {
-        vec![letter & 0x1f]
-    }
-}
-
 /// Link OSC 8 (los que imprimen `ls --hyperlink`, gh, los agentes...) bajo un punto, con su tramo en la línea.
 fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal::index::Point) -> Option<Found> {
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Point};
     let grid = term.grid();
-    // Los links con que se marcan los prompts (shell_marks.rs) no son links de verdad.
-    let uri = grid[point].hyperlink().filter(|h| !crate::shell_marks::is_ours(h.uri()))?.uri().to_string();
+    // Los links con que se marcan los prompts (shell_marks.rs) y las imágenes (graphics.rs) no son links de verdad.
+    let uri = grid[point]
+        .hyperlink()
+        .filter(|h| !crate::shell_marks::is_ours(h.uri()) && !crate::graphics::is_ours(h.uri()))?
+        .uri()
+        .to_string();
     let same = |c: usize| grid[Point::new(point.line, Column(c))].hyperlink().is_some_and(|h| h.uri() == uri);
     let mut start = point.column.0;
     while start > 0 && same(start - 1) {
@@ -4170,6 +4136,8 @@ fn install_fonts(ctx: &egui::Context, cfg: &Config) {
     for path in candidates {
         let path = shellexpand(&path);
         if let Ok(bytes) = std::fs::read(&path) {
+            // Ligaduras apagadas: la fuente va sin `liga`/`calt` (ver glyphs.rs).
+            let bytes = if cfg.font.ligatures { bytes } else { crate::glyphs::without_ligatures(bytes) };
             defs.font_data.insert("term".into(), Arc::new(FontData::from_owned(bytes)));
             if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
                 mono.insert(0, "term".into());
@@ -4189,6 +4157,7 @@ fn install_fonts(ctx: &egui::Context, cfg: &Config) {
             }
         }
     }
+    crate::glyphs::install_emoji(&mut defs, cfg.font.color_emoji);
     // Negrita de verdad para los títulos (va después de los respaldos, para heredarlos).
     ui_kit::install_bold(&mut defs);
     ctx.set_fonts(defs);
@@ -4283,7 +4252,23 @@ pub fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Res
     std::fs::write(path, out)
 }
 
-/// Lista las sesiones en segundo plano de Claude cada 15 s (si `claude` está instalado).
+/// ¿Se pasó alguna variable de automatización o captura al arrancar? Evita consultar `getenv` 20 veces por cuadro.
+fn has_demo_env() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        std::env::vars_os().any(|(k, _)| {
+            let s = k.to_string_lossy();
+            s.starts_with("NICTALOPE_DEMO_")
+                || s.starts_with("NICTALOPE_SHOT")
+                || s == "NICTALOPE_SCREENSHOT"
+                || s.starts_with("NICTALOPE_TYPE")
+                || s.starts_with("NICTALOPE_KEYS")
+                || s.starts_with("NICTALOPE_QUICK_DEMO")
+        })
+    })
+}
+
+/// Lista las sesiones en segundo plano de Claude (cada 15 s si hay alguna, o cada 60 s en reposo).
 fn spawn_bg_watcher(out: Arc<std::sync::Mutex<Vec<BgSession>>>, ctx: egui::Context) {
     let _ = std::thread::Builder::new().name("nictalope-bg".into()).spawn(move || {
         let Some(claude) = platform::which("claude") else { return };
@@ -4311,6 +4296,7 @@ fn spawn_bg_watcher(out: Arc<std::sync::Mutex<Vec<BgSession>>>, ctx: egui::Conte
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            let empty = list.is_empty();
             if let Ok(mut l) = out.lock() {
                 if *l.iter().map(|s| (&s.id, &s.state)).collect::<Vec<_>>()
                     != list.iter().map(|s| (&s.id, &s.state)).collect::<Vec<_>>()
@@ -4319,7 +4305,7 @@ fn spawn_bg_watcher(out: Arc<std::sync::Mutex<Vec<BgSession>>>, ctx: egui::Conte
                 }
                 *l = list;
             }
-            std::thread::sleep(Duration::from_secs(15));
+            std::thread::sleep(Duration::from_secs(if empty { 60 } else { 15 }));
         }
     });
 }

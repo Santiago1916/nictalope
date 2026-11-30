@@ -52,10 +52,8 @@ impl App {
     /// acciones con `ask`, las carpetas que se miran y el aviso de archivo nuevo.
     pub(super) fn plugin_agent_frame(&mut self, ui: &mut egui::Ui) {
         if let Some(pick) = self.plugins.run_next.take() {
-            if self.settings.is_some() {
-                self.toggle_settings();
-            }
-            self.plugin_pick(pick);
+            // Correr la acción cierra Ajustes: con cambios sin guardar, antes se pregunta.
+            self.settings_leave(super::settings_view::Leave::Plugin(pick));
         }
         let roots = self.panes.keys().filter_map(|id| self.procs.get(id)).filter_map(|p| p.cwd.clone()).collect();
         self.plugins.files.set_roots(roots);

@@ -1,6 +1,6 @@
 # Hoja de ruta
 
-Ordenada por valor para una terminal de uso diario con agentes. La dificultad va entre paréntesis. El detalle de dónde copiar cada cosa está en [docs/COMPARISON.md](docs/COMPARISON.md), y las 20 funciones «con esteroides» (con cómo implementarlas) en [docs/IDEAS.md](docs/IDEAS.md).
+Ordenada por valor para una terminal de uso diario con agentes. El detalle de dónde copiar cada cosa está en [docs/COMPARISON.md](docs/COMPARISON.md), y las 20 funciones «con esteroides» (con cómo implementarlas) en [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Plan por versiones
 
@@ -29,25 +29,25 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
   - grabación asciicast;
   - tarjeta para compartir.
 - **Extender** (hecho): plugins declarativos con el de Playwright de ejemplo, flujos guardados y panel de métricas.
-- **Épica 004** (hecha):
-  - API por socket (`nictalope split`, `send`, `read-screen`, `notify`, `list`);
+- **Épica 004** (hecha, publicada en v0.3.0):
+  - API local (`nictalope split`, `send`, `read-screen`, `notify`, `list`) con token por panel y acceso a otros paneles desactivado por defecto;
   - OSC 133: saltar entre prompts, copiar la salida de un comando y avisar cuando termina uno largo;
   - rama, PR con su CI, puertos y costo de la rama en el sidebar;
   - undercurl y color de subrayado;
   - semáforo de contexto con `/compact` en un clic;
   - nueva sesión de Claude en la misma carpeta;
   - cerrar tareas de cauce (`ops done`) con su evidencia;
-  - permisos de agy en la bandeja (OSC 7501);
+  - permisos de agy en la bandeja (OSC 7501, comprobados contra el prompt en pantalla);
   - grupos de intentos que sobreviven al reinicio.
-- **Épica 005** (hecha):
-  - panel de ajustes con 8 diseños y vista previa, transparencia en % en vivo y opciones de privacidad;
+- **Épica 005** (hecha, publicada en v0.3.0):
+  - panel de ajustes con 8 diseños, distribuciones de ventana y vista previa en vivo, transparencia en % y opciones de privacidad;
   - quick terminal con hotkey global;
   - transparencia y blur;
-  - accesibilidad con AccessKit (texto de la grilla para lectores de pantalla);
+  - accesibilidad con AccessKit (texto de la grilla y controles para lectores de pantalla);
   - detector de agente atascado;
-  - guardia de secretos;
+  - guardia de secretos (también en notificaciones y avisos push);
   - grabadora de vuelo.
-- **Épica 006** (hecha):
+- **Épica 006** (hecha, publicada en v0.3.0):
   - modo despierto y activadores programados (Horario, `nictalope schedule`);
   - Ajustes con Claves (bóveda), Horario y Plugins;
   - plugin de Archify;
@@ -56,20 +56,24 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
   - kit de componentes y negrita real;
   - prueba de humo de la interfaz en la CI.
 - **Integraciones:** cauce hecha: estado, sidecar `<repo>-ops` al lado del repo, tomar, soltar y cerrar tareas con confirmación y abrir su worktree.
-- **Lo que sigue:** probar a mano en Linux y Windows; Codex y opencode reales.
+
+## En curso
+
+- **Estabilización antes de la v1.0:** una o dos semanas de uso diario sin funciones nuevas, anotando lo que falle como issues y corrigiéndolo por tandas.
+- **Siguiente del daemon:** hardened runtime y claves en el llavero para que deje de confiar en cualquier proceso del mismo usuario.
 
 ## Después
 
-- **Daemon dueño de los PTY** (detach/attach) con launchd. Modelos: herdr, WezTerm. *(alta)*
-- **Imágenes (protocolo kitty)** evaluando `ghostty-vt`; **ligaduras y emoji a color** con cosmic-text. *(alta)*
+- **Pruebas a mano** en Linux y Windows, y con sesiones reales de Codex y opencode.
 
 ## Ideas propias (ninguna terminal las tiene, según lo revisado)
 
-- **Costo por PR:** cuánto costó cada PR, sumando las sesiones de todas sus ramas y worktrees. El costo por rama ya está en el sidebar.
+- **De la épica 007, publicadas en v0.4.0:** costo acumulado por PR entre ramas y worktrees, freno de gasto por sesión, puntos de control por turno para cualquier agente y verificación del repo al terminar el turno.
 
 ## Hecho
 
 - **v0.1:** emulador, pestañas y splits, sidebar de agentes, tokens por sesión, retomado con `claude --resume`, temas con vista previa, mascotas, bienvenida y sugerencias, aviso de versiones, seguridad de pegado y portapapeles, `nictalope.app`.
 - **v0.2.0** (publicada desde develop con todo lo de ese momento): v0.2 a v0.4 y Extender del plan de arriba, perfiles de cuenta (Claude + GitHub + git) y reglas open source del repo.
-- **Épicas 004 y 005:** ver el plan por versiones de arriba.
-- **Ideas propias ya hechas:** detector de choques entre agentes, archivos tocados por sesión, detector de agente atascado, costo por rama, guardia de secretos y grabadora de vuelo.
+- **v0.3.0** (publicada): épicas 004, 005 y 006 del plan de arriba, más el endurecimiento de seguridad de la API (token por panel y acceso entre paneles desactivado por defecto), de los prompts de agy verificados contra la pantalla y de las notificaciones.
+- **v0.4.0** (publicada): épica 007: avisos OSC 9/99/777, costo por PR, puntos de control por turno, verificación al terminar el turno, freno de gasto, consumo fuera de Claude, quick terminal en Wayland, imágenes de kitty y sixel, ligaduras opt-in y emoji a color, y el daemon dueño de los PTY (`[daemon] enabled`, opt-in en macOS y Linux). Y el pulido: cursor sin parpadeo rápido (el foco saltaba en cada cuadro) y `[terminal] cursor_blink`, sidebar en riel de solo íconos (`⌘⌥B`), bienvenida en cuatro pasos, terminal rápida que se desliza, permisos de `agy` leídos por estructura en es/en/pt, Acrylic o Mica en Windows 11, ☕ del modo despierto como pastilla en la barra de estado cuando está activo, agrupado de texto Unicode al pintar, tope de memoria y tira de miniaturas pegadas, e instalador que deja la app en `/Applications` para Spotlight.
+- **Ideas propias ya hechas:** detector de choques entre agentes, archivos tocados por sesión, detector de agente atascado, costo por rama, guardia de secretos, grabadora de vuelo y vista previa de imágenes pegadas junto a su marcador.

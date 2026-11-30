@@ -213,6 +213,11 @@ impl Cache {
     pub fn retain(&mut self, alive: impl Fn(&PaneId) -> bool) {
         self.map.retain(|id, _| alive(id));
     }
+
+    /// Olvida un panel cerrado aunque el árbol de accesibilidad esté inactivo.
+    pub fn remove(&mut self, id: PaneId) {
+        self.map.remove(&id);
+    }
 }
 
 #[cfg(test)]
@@ -320,8 +325,11 @@ mod tests {
         assert!(stale);
         c.get(id, (2, 0, 80, 24, 0, 0, true), later, Screen::default);
         assert_eq!(c.rebuilds, 2);
+        c.remove(id);
+        c.get(id, (2, 0, 80, 24, 0, 0, true), later, Screen::default);
+        assert_eq!(c.rebuilds, 3);
         c.retain(|_| false);
         c.get(id, key, later, Screen::default);
-        assert_eq!(c.rebuilds, 3);
+        assert_eq!(c.rebuilds, 4);
     }
 }

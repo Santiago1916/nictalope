@@ -3,6 +3,7 @@
 //! por el borrador del panel: los valores van directo al llavero y el campo se pisa con ceros.
 
 use super::*;
+use crate::ui_kit::{SPACE_L, SPACE_M, SPACE_S, TEXT_SMALL, TEXT_TINY};
 use crate::vault::{self, Hidden, Row};
 
 /// Los campos ocultos (para soltar su estado de egui, que guarda copias para deshacer).
@@ -71,45 +72,44 @@ impl App {
         if !k.loaded {
             k.refresh();
         }
-        let (text, muted, accent, warn, surface) =
-            (self.ui.text, self.ui.muted, self.ui.accent, self.ui.working, self.ui.surface);
-        let red = Color32::from_rgb(229, 112, 122);
+        let kit = self.kit();
         let mut todo = None;
-        ui.label(RichText::new(t("vault.hint")).size(11.0).color(muted));
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!("⚠ {}", t("vault.warn"))).size(10.5).color(warn));
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!("⚡ {}", t("vault.instant"))).size(10.5).color(accent));
+        kit.hint(ui, t("vault.hint"));
+        ui.add_space(SPACE_S);
+        ui.label(RichText::new(format!("⚠ {}", t("vault.warn"))).size(TEXT_TINY).color(kit.warn));
+        ui.add_space(SPACE_S);
+        ui.label(RichText::new(format!("⚡ {}", t("vault.instant"))).size(TEXT_TINY).color(kit.accent));
         if let Some((ok, m)) = &k.msg {
-            ui.add_space(4.0);
-            ui.label(RichText::new(m).size(11.0).color(if *ok { accent } else { red }));
+            ui.add_space(SPACE_S);
+            if *ok {
+                ui.label(RichText::new(m).size(TEXT_SMALL).color(kit.accent));
+            } else {
+                kit.error(ui, m);
+            }
         }
-        ui.add_space(8.0);
-        ui.label(RichText::new(t("vault.saved")).size(12.5).strong().color(text));
+        ui.add_space(SPACE_M);
+        kit.section_title(ui, t("vault.saved"));
         if !k.rows.iter().any(|r| r.stored) {
-            ui.label(RichText::new(t("vault.none")).size(11.0).color(muted));
+            kit.hint(ui, t("vault.none"));
         }
         let rows = k.rows.clone();
         for row in &rows {
-            ui.add_space(4.0);
-            egui::Frame::new().fill(surface).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(10, 8)).show(
-                ui,
-                |ui| {
-                    ui.set_width(ui.available_width());
-                    self.key_row(ui, row, k, &mut todo);
-                },
-            );
+            ui.add_space(SPACE_S);
+            kit.card_frame(false).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.key_row(ui, row, k, &mut todo);
+            });
         }
 
-        ui.add_space(12.0);
-        ui.label(RichText::new(t("vault.add")).size(12.5).strong().color(text));
+        ui.add_space(SPACE_L);
+        kit.section_title(ui, t("vault.add"));
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("vault.name_label")).size(11.0).color(muted));
+            ui.label(kit.muted(t("vault.name_label"), TEXT_SMALL));
             let r = ui.add(egui::TextEdit::singleline(&mut k.new_name).hint_text("gitlab").desired_width(150.0));
             a11y_view::name_node(ui.ctx(), r.id, None, || t("vault.name_a11y").into(), None);
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("vault.value_label")).size(11.0).color(muted));
+            ui.label(kit.muted(t("vault.value_label"), TEXT_SMALL));
             let r = ui.add(
                 egui::TextEdit::singleline(k.new_value.buffer()).id(Id::unique(NEW_VALUE)).password(true).desired_width(210.0),
             );
@@ -122,34 +122,34 @@ impl App {
             let exists = k.rows.iter().any(|r| r.stored && r.name == name);
             let label = if exists { t("vault.replace_save") } else { t("vault.save") };
             let ready = !name.is_empty() && !k.new_value.is_empty();
-            if ui.add_enabled(ready, egui::Button::new(RichText::new(label).size(11.5))).clicked() || (enter && ready) {
+            if ui.add_enabled(ready, kit.small_button(label)).clicked() || (enter && ready) {
                 todo = Some(KeyDo::Add);
             }
         });
         let name = vault::normalize(&k.new_name);
         if !name.is_empty() && !crate::secrets::valid_name(&name) {
-            ui.label(RichText::new(t("vault.bad_name")).size(10.5).color(warn));
+            ui.label(RichText::new(t("vault.bad_name")).size(TEXT_TINY).color(kit.warn));
         } else if k.rows.iter().any(|r| r.stored && r.name == name) {
-            ui.label(RichText::new(tf("vault.exists", &[("name", &name)])).size(10.5).color(warn));
+            ui.label(RichText::new(tf("vault.exists", &[("name", &name)])).size(TEXT_TINY).color(kit.warn));
         }
         ui.add_space(6.0);
-        ui.label(RichText::new(t("vault.cli")).size(10.5).color(muted));
+        ui.label(kit.muted(t("vault.cli"), TEXT_TINY));
         todo
     }
 
     /// Una fila: nombre, dónde se usa y sus botones (o el aviso de que falta).
     fn key_row(&self, ui: &mut egui::Ui, row: &Row, k: &mut KeysTab, todo: &mut Option<KeyDo>) {
-        let (text, muted, warn) = (self.ui.text, self.ui.muted, self.ui.working);
-        let red = Color32::from_rgb(229, 112, 122);
+        let kit = self.kit();
+        let (text, warn) = (kit.text, kit.warn);
         ui.horizontal(|ui| {
             let icon = if row.stored { "🔑" } else { "⚠" };
             let color = if row.stored { text } else { warn };
-            ui.label(RichText::new(format!("{icon} {}", row.name)).size(12.5).strong().color(color));
+            ui.label(kit.lead(format!("{icon} {}", row.name)).color(color));
             if !row.stored {
-                ui.label(RichText::new(t("vault.missing")).size(10.5).color(warn));
+                kit.chip(ui, t("vault.missing"), warn);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let small = |s: &str| egui::Button::new(RichText::new(s).size(11.0));
+                let small = |s: &str| kit.small_button(s);
                 if !row.stored {
                     let r = ui.add(small(t("vault.add_missing")));
                     let name = row.name.clone();
@@ -190,7 +190,7 @@ impl App {
             });
         });
         if !row.note.is_empty() {
-            ui.label(RichText::new(&row.note).size(10.5).color(muted));
+            ui.label(kit.muted(&row.note, TEXT_TINY));
         }
         let uses = if row.uses.is_empty() {
             t("vault.unused").to_string()
@@ -198,12 +198,12 @@ impl App {
             let places: Vec<String> = row.uses.iter().map(vault::Place::label).collect();
             tf("vault.used_in", &[("places", &places.join(" · "))])
         };
-        ui.label(RichText::new(uses).size(10.5).color(muted));
+        ui.label(kit.muted(uses, TEXT_TINY));
 
         if k.replacing.as_deref() == Some(row.name.as_str()) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t("vault.new_value")).size(11.0).color(muted));
+                ui.label(kit.muted(t("vault.new_value"), TEXT_SMALL));
                 let r = ui.add(
                     egui::TextEdit::singleline(k.replace_value.buffer())
                         .id(Id::unique(REPLACE_VALUE))
@@ -214,12 +214,10 @@ impl App {
                 a11y_view::name_node(ui.ctx(), r.id, None, || tf("vault.new_value_a11y", &[("name", &name)]), None);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let ready = !k.replace_value.is_empty();
-                if ui.add_enabled(ready, egui::Button::new(RichText::new(t("vault.apply")).size(11.0))).clicked()
-                    || (enter && ready)
-                {
+                if ui.add_enabled(ready, kit.small_button(t("vault.apply"))).clicked() || (enter && ready) {
                     *todo = Some(KeyDo::Replace);
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(11.0)).clicked() {
+                if ui.add(kit.small_button(t("common.cancel"))).clicked() {
                     k.replacing = None;
                     k.replace_value.wipe();
                 }
@@ -232,13 +230,16 @@ impl App {
             } else {
                 tf("vault.delete_used", &[("n", &row.uses.len().to_string())])
             };
-            ui.label(RichText::new(body).size(11.0).color(if row.uses.is_empty() { text } else { red }));
+            if row.uses.is_empty() {
+                ui.label(RichText::new(body).size(TEXT_SMALL).color(text));
+            } else {
+                kit.error(ui, body);
+            }
             ui.horizontal(|ui| {
-                let del = egui::Button::new(RichText::new(t("vault.delete_ok")).size(11.0).color(Color32::WHITE)).fill(red);
-                if ui.add(del).clicked() {
+                if ui.add(kit.danger_button(t("vault.delete_ok"))).clicked() {
                     *todo = Some(KeyDo::Delete(row.name.clone()));
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(11.0)).clicked() {
+                if ui.add(kit.small_button(t("common.cancel"))).clicked() {
                     k.deleting = None;
                 }
             });

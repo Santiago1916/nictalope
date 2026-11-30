@@ -49,20 +49,41 @@ impl App {
         // Lo que trae un secreto (difusión, relevo, cola) se retiene con su Enter: un aviso por texto.
         let mut held: Vec<(String, Vec<PaneId>)> = Vec::new();
         for (id, step) in self.orch.outbox.due(now) {
-            if let Step::Paste(text) = &step
+            if let Some(text) = step.text() {
+                // Lo de la cola, un relevo o la verificación solo va a un agente vivo: si salió y quedó
+                // el shell, el pegado y su Enter se ejecutarían como comandos. Vuelve a la cola.
+                if matches!(step, Step::Queued(_)) && !self.is_agent(id) {
+                    self.orch.outbox.drop_latest_enter(id);
+                    self.orch.queues.push_front(id, text.to_string());
+                    self.toast(tf("queue.no_agent", &[("agent", &self.display_name(id))]));
+                    continue;
+                }
+                // El freno se mira de nuevo al pegar: pudo quedar retenido desde que se agendó (el
+                // statusLine que cruza el límite llegó en el medio). Lo que no se pegó vuelve a la cola.
+                if self.budget_hold_queue(id) {
+                    self.orch.outbox.drop_latest_enter(id);
+                    match step {
+                        Step::Queued(_) => self.orch.queues.push_front(id, text.to_string()),
+                        _ => self.orch.queues.push(id, text.to_string()),
+                    }
+                    self.budget_queue_toast(id);
+                    continue;
+                }
+            }
+            if let Some(text) = step.text()
                 && crate::secrets_guard::contains(text)
                 && self.cfg.secrets.warn
             {
                 self.orch.outbox.drop_latest_enter(id);
                 match held.iter_mut().find(|(t, _)| t == text) {
                     Some((_, ids)) => ids.push(id),
-                    None => held.push((text.clone(), vec![id])),
+                    None => held.push((text.to_string(), vec![id])),
                 }
                 continue;
             }
             if let Some(p) = self.panes.get_mut(&id) {
                 match step {
-                    Step::Paste(text) => p.paste(&text),
+                    Step::Paste(text) | Step::Queued(text) => p.paste(&text),
                     Step::Enter => p.write(vec![b'\r']),
                 }
             }
@@ -118,8 +139,28 @@ impl App {
 
     /// Llegó el `Stop` del agente: sale lo siguiente de su cola.
     pub(super) fn on_agent_stop(&mut self, id: PaneId) {
+        // Sin presupuesto, la cola espera a que lo subas o elijas «Seguir»; cerca del límite espera
+        // el costo del turno antes de despachar (ver budget.rs y budget_view.rs).
+        match self.budget_stop_gate(id) {
+            crate::budget::Gate::Go => self.queue_dispatch(id),
+            crate::budget::Gate::Hold => self.budget_queue_toast(id),
+            crate::budget::Gate::Wait => {}
+        }
+    }
+
+    /// Sale lo siguiente de la cola del panel (el freno ya decidió que puede).
+    pub(super) fn queue_dispatch(&mut self, id: PaneId) {
+        if self.queued(id) == 0 {
+            return;
+        }
+        // Sin agente en el panel (salió y quedó el shell) la cola no sale: se ejecutaría como comandos.
+        if !self.is_agent(id) {
+            self.toast(tf("queue.no_agent", &[("agent", &self.display_name(id))]));
+            return;
+        }
         let Some(next) = self.orch.queues.pop(id) else { return };
-        self.orch.outbox.paste_at(id, next, Instant::now() + orchestrate::QUEUE_DELAY);
+        // `Queued`: al pegarse, el outbox vuelve a mirar el freno y que siga el agente.
+        self.orch.outbox.paste_queued_at(id, next, Instant::now() + orchestrate::QUEUE_DELAY);
         let left = self.orch.queues.len(id).to_string();
         self.toast(tf("queue.sent", &[("agent", &self.display_name(id)), ("n", &left)]));
     }
@@ -154,11 +195,13 @@ impl App {
         }
         let prompt = orchestrate::relay_prompt(&tf("relay.header", &[("agent", &from_name)]), &answer, t("relay.cut"));
         let to_name = self.display_name(to);
-        if self.is_busy(to) {
+        // A un panel retenido por el presupuesto el relevo va a su cola, que espera.
+        let held = self.budget_hold_queue(to);
+        if self.is_busy(to) || held {
             self.orch.queues.push(to, prompt);
             self.toast(tf("relay.queued", &[("from", &from_name), ("to", &to_name)]));
         } else {
-            self.orch.outbox.paste_at(to, prompt, Instant::now());
+            self.orch.outbox.paste_queued_at(to, prompt, Instant::now());
             self.toast(tf("relay.sent", &[("from", &from_name), ("to", &to_name)]));
         }
     }
@@ -294,7 +337,10 @@ impl App {
         let now = Instant::now();
         let ids: Vec<PaneId> = self.orch.picked.ids().iter().copied().filter(|id| self.panes.contains_key(id)).collect();
         for id in &ids {
-            self.orch.outbox.paste_at(*id, text.to_string(), now);
+            // Un panel sin presupuesto no recibe la difusión: va a su cola.
+            if !self.budget_gate_send(*id, text) {
+                self.orch.outbox.paste_at(*id, text.to_string(), now);
+            }
         }
         self.prompt_history.push(text);
         self.toast(tf("broadcast.sent", &[("n", &ids.len().to_string())]));

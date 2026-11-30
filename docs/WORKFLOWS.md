@@ -1,13 +1,16 @@
 # Flujos guardados
 
 Un flujo es un comando (o una secuencia de comandos) con parámetros y una descripción, guardado en
-un archivo TOML. Aparecen en la barra de búsqueda (⌘P o Ctrl+Espacio) en la categoría **Flujo**:
-escribe parte del nombre, de la descripción o de una etiqueta y pulsa Enter.
+un archivo TOML. No tienen atajo propio: aparecen en la barra de búsqueda (⌘P o Ctrl+Espacio;
+Ctrl+Shift+P en Linux y Windows) en la categoría **Flujo** (con sus etiquetas como `#git`). Escribe
+parte del nombre, de la descripción o de una etiqueta y pulsa Enter.
 
 - Si el flujo tiene parámetros, se abre un cuadro pequeño que te pide cada valor y te muestra el
   comando tal como va a quedar.
 - Después se escribe en el panel enfocado. Con `confirm = true` (por defecto) queda escrito sin
   ejecutarse, para que lo revises y pulses Enter tú; con `confirm = false` se ejecuta solo.
+- Si el comando final parece traer una clave o un token (`[secrets] warn = true`), la guardia de
+  secretos pregunta antes de pegarlo o ejecutarlo.
 
 ![El cuadro de parámetros de un flujo](img/workflows.png)
 
@@ -65,7 +68,7 @@ steps = ["git add -A", "git commit -m \"{{mensaje}}\"", "git push"]
 
 - Se escriben `{{nombre}}` (los espacios dentro de las llaves no importan: `{{ nombre }}`). El mismo
   parámetro puede aparecer varias veces y se pide una sola vez.
-- El nombre lleva letras, números, `_` y `-`, y no empieza por número. Así las plantillas de Go que
+- El nombre lleva letras, números, `_` y `-`, y empieza por una letra o `_`. Así las plantillas de Go que
   usan docker o kubectl (`{{.State}}`, `{{json .}}`) quedan como están.
 - El valor se pone **tal cual**, sin comillas ni escapes: si puede llevar espacios, pon las comillas
   en la plantilla (`git commit -m "{{mensaje}}"`).
@@ -86,3 +89,7 @@ Un flujo es un comando de shell: los del repo vienen con el código que clonaste
 `confirm = true` es el valor por defecto: el comando queda escrito en el panel y lo ejecutas tú.
 Un flujo con `confirm = false` se ejecuta apenas lo eliges (o apenas confirmas sus parámetros):
 revisa los flujos de un repo ajeno igual que revisarías sus scripts.
+
+> **Para correr algo a una hora fija:** los flujos se lanzan a mano desde ⌘P en el panel enfocado.
+> Los activadores programados van aparte, en `[[schedule]]` de `config.toml` (vista **Horario** en
+> ⌘P o **⚙ Ajustes › Horario**, y `nictalope schedule list | run <nombre>` en la terminal).

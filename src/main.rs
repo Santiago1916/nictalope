@@ -11,17 +11,23 @@ mod app;
 mod attempts;
 mod awake;
 mod bridge;
+mod budget;
 mod cauce;
+mod checkpoints;
 // Solo para activar sus fuentes de emoji (ver Cargo.toml).
 use epaint as _;
 
 mod composer;
 mod config;
 mod context;
+mod cursor;
+mod daemon;
 mod distribution;
 mod finder;
 mod flight;
 mod git_info;
+mod glyphs;
+mod graphics;
 mod i18n;
 mod ide;
 mod image;
@@ -30,6 +36,7 @@ mod layout;
 mod mcp;
 mod metrics;
 mod orchestrate;
+mod osc_notify;
 mod palette;
 mod pane;
 mod pasted_images;
@@ -51,6 +58,8 @@ mod settings;
 mod share;
 mod shell_integration;
 mod shell_marks;
+mod sidebar_rail;
+mod sixel;
 mod state;
 mod stuck;
 mod themes;
@@ -60,6 +69,8 @@ mod ui_kit;
 mod underline;
 mod updates;
 mod vault;
+mod verify;
+mod welcome;
 mod workflows;
 
 fn main() -> eframe::Result {
@@ -101,6 +112,10 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some("schedule") {
         std::process::exit(schedule::cli(&args[2..]));
     }
+    // `nictalope daemon run | list | kill <id> | stop`: el dueño de los PTY (ver daemon.rs).
+    if args.get(1).map(String::as_str) == Some("daemon") {
+        std::process::exit(daemon::cli(&args[2..]));
+    }
     if args.get(1).map(String::as_str) == Some("--version") {
         println!("nictalope {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -110,6 +125,8 @@ fn main() -> eframe::Result {
     // TERM / COLORTERM para los procesos hijos.
     alacritty_terminal::tty::setup_env();
 
+    // Migra tema/mascotas de un state.json viejo antes de leer o crear config.toml.
+    let _ = state::load();
     let cfg = config::load(None).unwrap_or_default();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("nictalope")

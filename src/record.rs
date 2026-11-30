@@ -11,7 +11,7 @@
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -165,7 +165,7 @@ enum Msg {
 
 /// Una grabación en curso: el hilo escritor y por dónde se le manda.
 pub struct Recorder {
-    tx: Option<Sender<Msg>>,
+    tx: Option<SyncSender<Msg>>,
     handle: Option<JoinHandle<io::Result<()>>>,
     pub path: PathBuf,
     pub input: bool,
@@ -186,7 +186,7 @@ impl Recorder {
         writeln!(out, "{}", header.to_json())?;
         out.flush()?;
         let started = Instant::now();
-        let (tx, rx) = mpsc::channel::<Msg>();
+        let (tx, rx) = mpsc::sync_channel::<Msg>(512);
         let handle = std::thread::Builder::new().name("nictalope-rec".into()).spawn(move || {
             let mut text = Utf8Stream::default();
             let mut keys = Utf8Stream::default();
@@ -227,7 +227,7 @@ impl Recorder {
 
     fn send(&self, msg: Msg) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(msg);
+            let _ = tx.try_send(msg);
         }
     }
 
@@ -321,15 +321,22 @@ pub struct RecPty<P> {
     /// Lector de los avisos OSC 7501 de agy (ver agy_osc.rs).
     watch: Option<crate::agy_osc::Watch>,
     marks: Option<crate::shell_marks::Tracker>,
+    /// Lector de los avisos OSC 9, 99 y 777 (ver osc_notify.rs).
+    notify: Option<crate::osc_notify::Watch>,
 }
 
 impl<P> RecPty<P> {
     pub fn new(inner: P, tap: Tap) -> Self {
-        Self { inner, tap, watch: None, marks: None }
+        Self { inner, tap, watch: None, marks: None, notify: None }
     }
 
     pub fn with_watch(mut self, watch: crate::agy_osc::Watch) -> Self {
         self.watch = Some(watch);
+        self
+    }
+
+    pub fn with_notify(mut self, notify: crate::osc_notify::Watch) -> Self {
+        self.notify = Some(notify);
         self
     }
 
@@ -338,20 +345,33 @@ impl<P> RecPty<P> {
         self.marks = Some(crate::shell_marks::Tracker::new(marks));
         self
     }
+
+    /// Con imágenes (graphics.rs): el filtro va en el mismo lector que las marcas (llamar después
+    /// de `with_marks`).
+    pub fn with_images(mut self, filter: crate::graphics::Filter) -> Self {
+        self.marks.get_or_insert_with(Default::default).graphics = Some(filter);
+        self
+    }
 }
 
 impl<P: EventedReadWrite> io::Read for RecPty<P> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Self { inner, tap, watch, marks } = self;
+        let Self { inner, tap, watch, marks, notify } = self;
         // La grabación y el lector de agy reciben los bytes tal como salen del PTY.
         let mut raw_out = |raw: &[u8]| {
             tap.output(raw);
             if let Some(w) = watch {
                 w.output(raw);
             }
+            if let Some(n) = notify {
+                n.output(raw);
+            }
         };
         if let Some(m) = marks {
-            return m.read(inner.reader(), buf, &mut raw_out);
+            let read = m.read(inner.reader(), buf, &mut raw_out);
+            // Las respuestas a las imágenes van directo al PTY, antes que las de alacritty.
+            m.flush_replies(inner.writer());
+            return read;
         }
         let n = inner.reader().read(buf)?;
         if n > 0 {
@@ -381,7 +401,12 @@ impl<P: EventedReadWrite> EventedReadWrite for RecPty<P> {
 
     unsafe fn register(&mut self, poller: &Arc<Poller>, event: Event, mode: PollMode) -> io::Result<()> {
         // SAFETY: mismo contrato que el PTY envuelto, que vive mientras viva este.
-        unsafe { self.inner.register(poller, event, mode) }
+        unsafe { self.inner.register(poller, event, mode)? };
+        if let Some(m) = &mut self.marks {
+            // SAFETY: se borra en `deregister`, como el PTY.
+            unsafe { m.wake.register(poller, event, mode) };
+        }
+        Ok(())
     }
 
     fn reregister(&mut self, poller: &Arc<Poller>, event: Event, mode: PollMode) -> io::Result<()> {
@@ -389,6 +414,9 @@ impl<P: EventedReadWrite> EventedReadWrite for RecPty<P> {
     }
 
     fn deregister(&mut self, poller: &Arc<Poller>) -> io::Result<()> {
+        if let Some(m) = &mut self.marks {
+            m.wake.deregister(poller);
+        }
         self.inner.deregister(poller)
     }
 

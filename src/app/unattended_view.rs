@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use super::*;
 use crate::awake::{Keeper, Mode, Reason};
 use crate::schedule::{self, PaneRequest, Record, Scheduler};
+use crate::ui_kit::{SPACE_M, SPACE_S, TEXT_BODY, TEXT_SMALL, TEXT_TINY};
 
 /// Sin hooks, cuánto se espera a que el agente de un panel nuevo arranque antes de escribirle.
 const PANE_READY_WAIT: Duration = Duration::from_secs(6);
@@ -121,6 +122,10 @@ impl App {
     }
 
     /// En cada cuadro: el clic del ☕, si hay agentes trabajando y los pedidos de los activadores `pane`.
+    pub(super) fn unattended_has_pending(&self) -> bool {
+        !self.unattended.pending.is_empty()
+    }
+
     pub(super) fn unattended_tick(&mut self) {
         if self.unattended.click.take() {
             self.awake_cycle();
@@ -136,7 +141,8 @@ impl App {
         }
         self.schedule_pending();
         if self.unattended.open {
-            self.ctx.request_repaint_after(Duration::from_secs(1));
+            let secs = if self.unattended.pending.is_empty() { 15 } else { 1 };
+            self.ctx.request_repaint_after(Duration::from_secs(secs));
         }
     }
 
@@ -209,10 +215,15 @@ impl App {
         let Some(k) = &self.unattended.keeper else { return };
         let mode = self.awake_mode();
         let active = k.active();
+        // Activo: pastilla con el acento y la palabra, para verlo de un vistazo. Si no, el ☕ solo
+        // (más grande que el texto de la barra, para que se encuentre).
         let (text, color) = match (mode, active) {
-            (Mode::Off, _) => ("☕".to_string(), self.ui.muted.gamma_multiply(0.6)),
-            (Mode::Auto, a) => ("☕ auto".to_string(), if a { self.ui.accent } else { self.ui.muted }),
-            (Mode::On, _) => ("☕".to_string(), self.ui.accent),
+            (_, true) => {
+                let word = t("awake.badge");
+                (if mode == Mode::Auto { format!("☕ {word} · auto") } else { format!("☕ {word}") }, self.ui.accent)
+            }
+            (Mode::Auto, false) => ("☕ auto".to_string(), self.ui.muted),
+            (_, false) => ("☕".to_string(), self.ui.muted.gamma_multiply(0.8)),
         };
         let mut hover = if active {
             let why = k.reason().map(Self::awake_reason_text).unwrap_or("");
@@ -224,10 +235,27 @@ impl App {
             hover = format!("{hover}\n⚠ {e}");
         }
         hover = format!("{hover}\n{}", t("awake.hover_click"));
-        let resp = ui
-            .add(egui::Label::new(RichText::new(text).size(11.5).color(color)).sense(Sense::click()))
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(hover);
+        let size = if active { 12.5 } else { 15.0 };
+        let galley = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(size), color);
+        let pad = if active { vec2(8.0, 2.0) } else { vec2(2.0, 0.0) };
+        let (rect, resp) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::click());
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            if active {
+                p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), color.gamma_multiply(0.2));
+                p.rect_stroke(
+                    rect,
+                    CornerRadius::same((rect.height() / 2.0) as u8),
+                    Stroke::new(1.0, color.gamma_multiply(0.55)),
+                    egui::StrokeKind::Inside,
+                );
+            } else if resp.hovered() {
+                p.rect_filled(rect.expand(2.0), CornerRadius::same(4), self.ui.surface);
+            }
+            p.galley(rect.min + pad, galley, color);
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("awake.title")));
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hover);
         if resp.clicked() {
             self.unattended.click.set(true);
         }
@@ -268,30 +296,24 @@ impl App {
             self.unattended.log = schedule::read_log(12);
             self.unattended.log_version = version;
         }
-        let c = &self.ui;
-        let (text, bg) = (c.text, c.bg);
-        let mut close = false;
+        let k = self.kit();
         let mut run_now: Option<String> = None;
         let mut set_mode: Option<Mode> = None;
         let mut open_config = false;
 
-        egui::Panel::top("schedule-head")
-            .exact_size(40.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 8)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(t("sched.title")).size(14.0).strong().color(text));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(RichText::new("✕").size(13.0)).on_hover_text(t("sched.close")).clicked() {
-                            close = true;
-                        }
-                        if ui.button(RichText::new(t("sched.open_log")).size(11.0)).clicked() {
-                            platform::open_text(&schedule::log_path());
-                        }
-                    });
-                });
-            });
+        let head = k.header(
+            ui,
+            "schedule-head",
+            t("sched.title"),
+            t("sched.close"),
+            |_| {},
+            |ui| {
+                if ui.add(k.small_button(t("sched.open_log"))).clicked() {
+                    platform::open_text(&schedule::log_path());
+                }
+            },
+        );
+        let close = head.close;
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg).inner_margin(Margin::same(16))).show(
             ui,
@@ -327,28 +349,19 @@ impl App {
         }
     }
 
-    fn section_title(&self, ui: &mut egui::Ui, title: &str) {
-        ui.label(RichText::new(title).size(12.5).strong().color(self.ui.text));
-        ui.add_space(6.0);
-    }
-
-    fn card(&self) -> egui::Frame {
-        egui::Frame::new()
-            .fill(self.ui.surface)
-            .corner_radius(CornerRadius::same(self.cfg.ui.corner_radius.max(8)))
-            .inner_margin(Margin::same(12))
-    }
-
     fn awake_section(&self, ui: &mut egui::Ui, set_mode: &mut Option<Mode>) {
         let Some(k) = &self.unattended.keeper else { return };
-        let (text, muted, accent) = (self.ui.text, self.ui.muted, self.ui.accent);
-        self.section_title(ui, t("awake.title"));
-        self.card().show(ui, |ui| {
+        let kit = self.kit();
+        let (text, muted, accent) = (kit.text, kit.muted, kit.accent);
+        kit.section_title(ui, t("awake.title"));
+        kit.card(ui, false, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let mode = self.awake_mode();
                 for m in [Mode::Off, Mode::On, Mode::Auto] {
-                    if ui.selectable_label(mode == m, RichText::new(Self::awake_mode_name(m)).size(12.0)).clicked() && mode != m {
+                    if ui.selectable_label(mode == m, RichText::new(Self::awake_mode_name(m)).size(TEXT_BODY)).clicked()
+                        && mode != m
+                    {
                         *set_mode = Some(m);
                     }
                 }
@@ -360,15 +373,15 @@ impl App {
                 } else {
                     RichText::new(t("awake.inactive")).color(muted)
                 };
-                ui.label(line.size(12.0));
+                ui.label(line.size(TEXT_BODY));
             });
             if let Some(e) = k.error() {
-                ui.label(RichText::new(format!("⚠ {e}")).size(11.0).color(Color32::from_rgb(224, 108, 117)));
+                kit.error(ui, format!("⚠ {e}"));
             }
-            ui.add_space(4.0);
+            ui.add_space(SPACE_S);
             let hours = format!("{}", self.cfg.awake.auto_hours);
-            ui.label(RichText::new(tf("awake.explain", &[("h", &hours)])).size(11.0).color(text));
-            ui.label(RichText::new(t("awake.lid_note")).size(10.5).color(muted));
+            ui.label(RichText::new(tf("awake.explain", &[("h", &hours)])).size(TEXT_SMALL).color(text));
+            ui.label(kit.muted(t("awake.lid_note"), TEXT_TINY));
         });
     }
 
@@ -379,23 +392,23 @@ impl App {
         run_now: &mut Option<String>,
         open_config: &mut bool,
     ) {
-        let (text, muted, accent) = (self.ui.text, self.ui.muted, self.ui.accent);
-        let red = Color32::from_rgb(224, 108, 117);
-        self.section_title(ui, t("sched.triggers"));
+        let kit = self.kit();
+        let (text, muted, accent, red) = (kit.text, kit.muted, kit.accent, kit.danger);
+        kit.section_title(ui, t("sched.triggers"));
         let hours = format!("{}", self.cfg.schedule_view.window_hours);
-        ui.label(RichText::new(tf("sched.explain", &[("h", &hours)])).size(11.0).color(text));
+        ui.label(RichText::new(tf("sched.explain", &[("h", &hours)])).size(TEXT_SMALL).color(text));
         for w in &self.unattended.warned {
-            ui.label(RichText::new(format!("⚠ {w}")).size(11.0).color(red));
+            kit.error(ui, format!("⚠ {w}"));
         }
         if !self.unattended.sched.as_ref().is_none_or(|s| s.is_leader()) {
-            ui.label(RichText::new(t("sched.follower")).size(11.0).color(muted));
+            kit.hint(ui, t("sched.follower"));
         }
-        ui.add_space(8.0);
+        ui.add_space(SPACE_M);
         if entries.is_empty() {
-            self.card().show(ui, |ui| {
+            kit.card(ui, false, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(t("sched.empty")).size(11.5).color(muted));
-                if ui.button(t("sched.open_config")).clicked() {
+                kit.hint(ui, t("sched.empty"));
+                if ui.add(kit.button(t("sched.open_config"))).clicked() {
                     *open_config = true;
                 }
             });
@@ -404,25 +417,22 @@ impl App {
         let now = schedule::now();
         for v in entries {
             let e = &v.entry;
-            self.card().show(ui, |ui| {
+            kit.card(ui, false, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let dot = if e.enabled && v.plan.is_ok() { accent } else { muted };
-                    ui.label(RichText::new("●").size(11.0).color(dot));
-                    ui.label(RichText::new(e.key()).size(12.5).strong().color(text));
+                    ui.label(RichText::new("●").size(TEXT_SMALL).color(dot));
+                    ui.label(kit.lead(e.key()));
                     let mut meta = format!("{} · {} · {} · {}", e.days, e.at, e.who(), e.mode);
                     if !e.profile.trim().is_empty() {
                         meta.push_str(&format!(" · {}", e.profile.trim()));
                     }
-                    ui.label(RichText::new(meta).size(11.0).color(muted));
+                    ui.label(kit.muted(meta, TEXT_SMALL));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if v.running {
                             ui.add(egui::Spinner::new().size(12.0).color(muted));
-                            ui.label(RichText::new(t("sched.running_now")).size(11.0).color(muted));
-                        } else if ui
-                            .add_enabled(v.plan.is_ok(), egui::Button::new(RichText::new(t("sched.run_now")).size(11.5)))
-                            .clicked()
-                        {
+                            ui.label(kit.muted(t("sched.running_now"), TEXT_SMALL));
+                        } else if ui.add_enabled(v.plan.is_ok(), kit.small_button(t("sched.run_now"))).clicked() {
                             *run_now = Some(v.id.clone());
                         }
                     });
@@ -465,9 +475,10 @@ impl App {
         // NICTALOPE_DEMO_SCHEDULE_DAY=0..6: el día que muestra la franja al abrir (para las capturas).
         let demo_day = std::env::var("NICTALOPE_DEMO_SCHEDULE_DAY").ok().and_then(|d| d.parse::<usize>().ok()).filter(|d| *d < 7);
         let day = self.unattended.day.or(demo_day).unwrap_or(today);
-        let (text, muted, accent, working) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.working);
+        let kit = self.kit();
+        let (text, muted, accent, working) = (kit.text, kit.muted, kit.accent, self.ui.working);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("sched.strip_title")).size(12.5).strong().color(text));
+            ui.label(kit.lead(t("sched.strip_title")));
             ui.add_space(10.0);
             for (i, key) in schedule::DAY_KEYS.iter().enumerate() {
                 let label = if i == today { format!("{} ·", t(key)) } else { t(key).to_string() };
@@ -569,7 +580,7 @@ impl App {
             let x = xs(schedule::local_secs(now, &schedule::offset));
             painter.line_segment(
                 [egui::pos2(x, row_work - 4.0), egui::pos2(x, row_win + row_h + 4.0)],
-                Stroke::new(1.5, Color32::from_rgb(224, 108, 117)),
+                Stroke::new(1.5, kit.danger),
             );
         }
         if let Some(i) = hovered {
@@ -604,17 +615,18 @@ impl App {
     /// guardan con «Guardar») y los activadores con su próxima ejecución. Devuelve `true` si se pidió
     /// «Abrir Horario».
     pub(super) fn settings_schedule(&self, ui: &mut egui::Ui, o: &mut crate::settings::ScheduleOpts) -> bool {
-        let (text, muted, accent, warn) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.working);
+        let kit = self.kit();
+        let (text, muted, accent, warn) = (kit.text, kit.muted, kit.accent, kit.warn);
         let head = |ui: &mut egui::Ui, title: &str| {
-            ui.add_space(8.0);
-            ui.label(RichText::new(title).size(12.5).strong().color(text));
+            ui.add_space(SPACE_M);
+            kit.section_title(ui, title);
         };
-        ui.label(RichText::new(t("settings.sched_hint")).size(11.0).color(muted));
+        kit.hint(ui, t("settings.sched_hint"));
 
         head(ui, t("awake.title"));
         ui.horizontal(|ui| {
             for m in [Mode::Off, Mode::On, Mode::Auto] {
-                let r = ui.selectable_label(o.awake == m, RichText::new(Self::awake_mode_name(m)).size(12.0));
+                let r = ui.selectable_label(o.awake == m, RichText::new(Self::awake_mode_name(m)).size(TEXT_BODY));
                 let name = Self::awake_mode_name(m);
                 a11y_view::name_node(
                     ui.ctx(),
@@ -633,32 +645,33 @@ impl App {
             Mode::On => t("settings.awake_on_hint").to_string(),
             Mode::Auto => tf("settings.awake_auto_hint", &[("h", &format!("{}", self.cfg.awake.auto_hours))]),
         };
-        ui.label(RichText::new(hint).size(10.5).color(muted));
+        ui.label(kit.muted(hint, TEXT_TINY));
+        ui.add_space(SPACE_S);
         ui.add_enabled_ui(o.awake != Mode::Off, |ui| {
-            ui.checkbox(&mut o.display, RichText::new(t("settings.awake_display")).size(12.0));
+            kit.toggle(ui, &mut o.display, t("settings.awake_display"), None);
         });
         if let Some(over) = self.unattended.over.filter(|m| *m != o.awake) {
             let line = tf("settings.awake_override", &[("mode", Self::awake_mode_name(over))]);
-            ui.label(RichText::new(format!("☕ {line}")).size(10.5).color(warn));
+            ui.label(RichText::new(format!("☕ {line}")).size(TEXT_TINY).color(warn));
         }
         if let Some(e) = self.unattended.keeper.as_ref().and_then(|k| k.error()) {
-            ui.label(RichText::new(format!("⚠ {e}")).size(10.5).color(Color32::from_rgb(224, 108, 117)));
+            kit.error(ui, format!("⚠ {e}"));
         }
 
         head(ui, t("settings.workday"));
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut o.workday).hint_text("09:00-18:00").desired_width(120.0));
             a11y_view::name_node(ui.ctx(), r.id, None, || t("settings.workday_a11y").into(), None);
-            ui.label(RichText::new(t("settings.workday_hint")).size(10.5).color(muted));
+            ui.label(kit.muted(t("settings.workday_hint"), TEXT_TINY));
         });
         if !crate::settings::workday_ok(&o.workday) {
-            ui.label(RichText::new(tf("settings.workday_bad", &[("v", o.workday.trim())])).size(10.5).color(warn));
+            ui.label(RichText::new(tf("settings.workday_bad", &[("v", o.workday.trim())])).size(TEXT_TINY).color(warn));
         }
 
         head(ui, t("sched.triggers"));
         let entries = self.unattended.sched.as_ref().map(|s| s.entries()).unwrap_or_default();
         if entries.is_empty() {
-            ui.label(RichText::new(t("sched.empty")).size(11.0).color(muted));
+            kit.hint(ui, t("sched.empty"));
         }
         let now = schedule::now();
         for v in &entries {
@@ -666,9 +679,9 @@ impl App {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let on = e.enabled && v.plan.is_ok();
-                ui.label(RichText::new("●").size(10.0).color(if on { accent } else { muted }));
-                ui.label(RichText::new(e.key()).size(12.0).color(text));
-                ui.label(RichText::new(format!("{} · {} · {}", e.days, e.at, e.who())).size(10.5).color(muted));
+                ui.label(RichText::new("●").size(TEXT_TINY).color(if on { accent } else { muted }));
+                ui.label(RichText::new(e.key()).size(TEXT_BODY).color(text));
+                ui.label(kit.muted(format!("{} · {} · {}", e.days, e.at, e.who()), TEXT_TINY));
             });
             let line = match (&v.plan, v.next) {
                 (Err(err), _) => format!("✗ {err}"),
@@ -681,21 +694,22 @@ impl App {
             if !line.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(18.0);
-                    ui.label(RichText::new(line).size(10.5).color(muted));
+                    ui.label(kit.muted(line, TEXT_TINY));
                 });
             }
         }
-        ui.add_space(4.0);
-        ui.label(RichText::new(t("settings.sched_edit")).size(10.5).color(muted));
-        ui.add_space(8.0);
-        ui.button(RichText::new(format!("🕓 {}", t("settings.open_schedule"))).size(12.0)).clicked()
+        ui.add_space(SPACE_S);
+        ui.label(kit.muted(t("settings.sched_edit"), TEXT_TINY));
+        ui.add_space(SPACE_M);
+        ui.add(kit.button(format!("🕓 {}", t("settings.open_schedule")))).clicked()
     }
 
     fn schedule_log_section(&self, ui: &mut egui::Ui) {
-        let (text, muted) = (self.ui.text, self.ui.muted);
-        self.section_title(ui, t("sched.log"));
+        let kit = self.kit();
+        let (text, muted) = (kit.text, kit.muted);
+        kit.section_title(ui, t("sched.log"));
         if self.unattended.log.is_empty() {
-            ui.label(RichText::new(t("sched.log_empty")).size(11.0).color(muted));
+            kit.hint(ui, t("sched.log_empty"));
             return;
         }
         egui::Grid::new("schedule-log").num_columns(3).spacing([14.0, 4.0]).show(ui, |ui| {

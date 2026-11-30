@@ -36,6 +36,9 @@ DELAY=${UI_SMOKE_DELAY_MS:-6000}
 TIMEOUT=${UI_SMOKE_TIMEOUT:-60}
 IS_WINDOWS=0
 [[ "${OS:-}" == "Windows_NT" ]] && IS_WINDOWS=1
+# En macOS `cmd+p` es ⌘P; en Linux y Windows `Combo::physical` lo traduce a Ctrl+Shift+P.
+PALETTE_KEY=cmd+p
+[[ "$(uname -s)" != "Darwin" ]] && PALETTE_KEY=ctrl+shift+p
 
 # Git Bash convierte a su antojo los valores con `/` y `:` que se pasan a programas nativos
 # (p. ej. "review:src/carrito.rs:2:…"): se desactiva y las rutas se pasan ya en formato Windows.
@@ -54,9 +57,10 @@ SHOT_PY=$(native "$ROOT/scripts/ui-shot.py")
 # captura del arranque sirve de referencia: cada escenario tiene que cambiar la pantalla.
 SCENARIOS=(
     "arranque|Arranque con un panel y texto|"
-    "paleta|Paleta de comandos (⌘P)|NICTALOPE_DEMO_INPUT=cmd+p;NICTALOPE_DEMO_INPUT_MS=2500"
+    "paleta|Paleta de comandos (⌘P)|NICTALOPE_DEMO_INPUT=$PALETTE_KEY;NICTALOPE_DEMO_INPUT_MS=2500"
     "ajustes-diseno|Ajustes: Diseño|NICTALOPE_DEMO_SETTINGS=design;NICTALOPE_DEMO_SETTINGS_MS=2500"
     "ajustes-distribucion|Ajustes: Distribución|NICTALOPE_DEMO_SETTINGS=layout;NICTALOPE_DEMO_SETTINGS_MS=2500"
+    "bienvenida|Bienvenida: paso de diseño con vista previa|NICTALOPE_WELCOME=1;NICTALOPE_DEMO_WELCOME=design:hover=paper"
     "lector|Lector de la respuesta|NICTALOPE_DEMO_READER=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=reader;NICTALOPE_DEMO_ACTION_MS=3000"
     "metricas|Métricas de uso|NICTALOPE_DEMO_ACTION=metrics;NICTALOPE_DEMO_ACTION_MS=3000"
     "vuelo|Grabadora de vuelo|NICTALOPE_DEMO_FLIGHT=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=flight;NICTALOPE_DEMO_ACTION_MS=3000"
@@ -91,15 +95,16 @@ rm -f "$OUT"/*.png "$OUT"/*.log "$OUT"/summary.md
 
 # Repo de demo con un cambio sin commitear (para la revisión) y un archivo nuevo.
 REPO="$WORK/carrito"
+REPO_GIT=$(native "$REPO")
 mkdir -p "$REPO/src"
-git -C "$REPO" init -q
-git -C "$REPO" config core.autocrlf false
-git -C "$REPO" config user.name "nictalope demo"
-git -C "$REPO" config user.email "demo@example.invalid"
-git -C "$REPO" config commit.gpgsign false
+git -C "$REPO_GIT" init -q
+git -C "$REPO_GIT" config core.autocrlf false
+git -C "$REPO_GIT" config user.name "nictalope demo"
+git -C "$REPO_GIT" config user.email "demo@example.invalid"
+git -C "$REPO_GIT" config commit.gpgsign false
 printf '# carrito\n\nDemo de nictalope.\n' >"$REPO/README.md"
 printf 'pub fn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n}\n' >"$REPO/src/carrito.rs"
-git -C "$REPO" add -A && git -C "$REPO" commit -qm "carrito inicial"
+git -C "$REPO_GIT" add -A && git -C "$REPO_GIT" commit -qm "carrito inicial"
 printf 'const ENVIO: u32 = 5;\n\npub fn total(items: &[u32]) -> u32 {\n    items.iter().sum::<u32>() + ENVIO\n}\n' >"$REPO/src/carrito.rs"
 printf 'pub fn aplicar_cupon(total: u32, pct: u32) -> u32 {\n    total - total * pct / 100\n}\n' >"$REPO/src/descuentos.rs"
 
@@ -194,7 +199,9 @@ run_case() {
         local args=("$(native "$shot")" --png "$(native "$OUT/$name.png")")
         [[ -n "$BASELINE" ]] && args+=(--baseline "$(native "$BASELINE")")
         detail=$("$PY" "$SHOT_PY" check "${args[@]}")
-        [[ $? == 0 ]] || why=${detail#FALLA }
+        local check_rc=$?
+        detail=${detail%$'\r'}
+        [[ $check_rc == 0 ]] || why=${detail#FALLA }
     fi
     if [[ -z "$why" ]]; then
         printf '  ok     %-22s %3d s  %s\n' "$name" "$secs" "${detail#ok }"

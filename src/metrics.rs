@@ -8,7 +8,8 @@
 //! en `[metrics.prices]`), así que cambiar un precio no obliga a reindexar.
 //!
 //! Aparte se acumula el uso por (proyecto, rama git, modelo) con el `gitBranch` de cada línea: es
-//! lo que muestra el sidebar como «costo de la rama» (ver `branch_cost`).
+//! lo que muestra el sidebar como «costo de la rama» (ver `branch_cost`) y, sumando las ramas y
+//! carpetas de un PR, como «costo del PR» (ver `spend`).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -84,6 +85,7 @@ impl From<PriceConfig> for Price {
 
 /// (prefijo del modelo, entrada, salida, lectura de caché). Las escrituras de caché son 1,25× y 2×
 /// la entrada. Haiku 5.5: el precio de prompts de hasta 100K tokens; su lectura de caché es estimada.
+/// Incluye también los precios públicos de OpenAI (Codex) y Google Gemini (agy / opencode).
 const BUILTIN: &[(&str, f64, f64, f64)] = &[
     ("claude-fable-5-2", 8.0, 40.0, 0.20),
     ("claude-fable-5-1", 10.0, 50.0, 0.25),
@@ -111,6 +113,30 @@ const BUILTIN: &[(&str, f64, f64, f64)] = &[
     ("claude-3-5-haiku", 0.80, 4.0, 0.08),
     ("claude-3-opus", 15.0, 75.0, 1.50),
     ("claude-3-haiku", 0.25, 1.25, 0.03),
+    // OpenAI / Codex
+    ("gpt-5-nano", 0.05, 0.40, 0.005),
+    ("gpt-5-mini", 0.25, 2.00, 0.025),
+    ("gpt-5.4", 2.50, 15.00, 0.25),
+    ("gpt-5.3", 1.75, 14.00, 0.175),
+    ("gpt-5.2", 1.75, 14.00, 0.175),
+    ("gpt-5.1", 1.25, 10.00, 0.125),
+    ("gpt-5", 1.25, 10.00, 0.125),
+    ("gpt-4.1-nano", 0.10, 0.40, 0.025),
+    ("gpt-4.1-mini", 0.40, 1.60, 0.10),
+    ("gpt-4.1", 2.00, 8.00, 0.50),
+    ("gpt-4o-mini", 0.15, 0.60, 0.075),
+    ("gpt-4o", 2.50, 10.00, 1.25),
+    ("codex-mini", 1.50, 6.00, 0.375),
+    ("o4-mini", 1.10, 4.40, 0.275),
+    ("o3-mini", 1.10, 4.40, 0.55),
+    ("o3", 2.00, 8.00, 0.50),
+    ("o1", 15.00, 60.00, 7.50),
+    // Google Gemini
+    ("gemini-3-pro", 2.00, 12.00, 0.20),
+    ("gemini-3-flash", 0.50, 3.00, 0.05),
+    ("gemini-2.5-pro", 1.25, 10.00, 0.125),
+    ("gemini-2.5-flash-lite", 0.10, 0.40, 0.01),
+    ("gemini-2.5-flash", 0.30, 2.50, 0.03),
 ];
 
 /// Sufijo con el que se guardan las respuestas en modo rápido (cuestan el doble).
@@ -128,16 +154,19 @@ pub fn price_for(model: &str, custom: &HashMap<String, PriceConfig>) -> Option<P
         None => (model, false),
     };
     let lower = model.to_lowercase();
-    // Bedrock / Vertex: «us.anthropic.claude-...», «claude-...@fecha».
-    let model = lower.find("claude").map(|i| &lower[i..]).unwrap_or(&lower);
+    // Bedrock / Vertex / OpenCode: «us.anthropic.claude-...», «openai/gpt-5.4», «models/gemini-...».
+    let bare = lower.find("claude").map(|i| &lower[i..]).or_else(|| lower.rsplit_once('/').map(|(_, m)| m)).unwrap_or(&lower);
     let mine = custom
         .iter()
-        .filter(|(p, _)| covers(model, &p.to_lowercase()))
+        .filter(|(p, _)| {
+            let p = p.to_lowercase();
+            covers(&lower, &p) || covers(bare, &p)
+        })
         .max_by_key(|(p, _)| p.len())
         .map(|(_, c)| Price::from(*c));
     let price =
         mine.or_else(|| {
-            BUILTIN.iter().filter(|(p, ..)| covers(model, p)).max_by_key(|(p, ..)| p.len()).map(|&(_, input, output, read)| {
+            BUILTIN.iter().filter(|(p, ..)| covers(bare, p)).max_by_key(|(p, ..)| p.len()).map(|&(_, input, output, read)| {
                 Price { input, output, cache_write: input * 1.25, cache_write_1h: input * 2.0, cache_read: read }
             })
         })?;
@@ -257,7 +286,7 @@ pub(crate) fn fnv(s: &str) -> u64 {
 }
 
 pub fn parse_line(line: &str) -> Option<Usage> {
-    if !line.contains("\"usage\"") {
+    if !crate::sessions::has_usage_field(line.as_bytes()) {
         return None;
     }
     let v: LineJson = serde_json::from_str(line).ok()?;
@@ -489,7 +518,8 @@ impl Index {
         if len == offset || f.seek(SeekFrom::Start(offset)).is_err() {
             return;
         }
-        let mut reader = BufReader::new(f.by_ref().take(len - offset));
+        let start_offset = offset;
+        let mut reader = BufReader::with_capacity(64 * 1024, f.by_ref().take(len - offset));
         let mut buf = Vec::new();
         loop {
             buf.clear();
@@ -498,12 +528,17 @@ impl Index {
                 break; // línea a medio escribir: se relee la próxima vez
             }
             offset += n as u64;
+            if !crate::sessions::has_usage_field(&buf) {
+                continue;
+            }
             if let Some(u) = parse_line(&String::from_utf8_lossy(&buf)) {
                 self.add(&u, ctx);
             }
         }
-        self.files.insert(path.to_path_buf(), offset);
-        self.dirty = true;
+        if offset != start_offset {
+            self.files.insert(path.to_path_buf(), offset);
+            self.dirty = true;
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -593,16 +628,30 @@ pub fn transcripts(root: &Path) -> Vec<(PathBuf, u64)> {
 }
 
 /// Proyecto y agente según la ubicación del archivo (`projects/<proyecto>/…/subagents/agent-x.jsonl`).
+#[cfg(test)]
 fn file_ctx(root: &Path, root_id: u32, path: &Path) -> FileCtx {
+    let mut cache = HashMap::new();
+    file_ctx_cached(root, root_id, path, &mut cache)
+}
+
+fn file_ctx_cached(root: &Path, root_id: u32, path: &Path, meta_cache: &mut HashMap<PathBuf, Option<String>>) -> FileCtx {
     let rel = path.strip_prefix(root.join("projects")).unwrap_or(path);
     let project = rel.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
     let subagent = rel.components().any(|c| c.as_os_str() == "subagents");
-    let agent = subagent
-        .then(|| path.with_extension("meta.json"))
-        .and_then(|m| std::fs::read(m).ok())
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v["agentType"].as_str().map(str::to_string))
-        .filter(|a| !a.is_empty());
+    let agent = if subagent {
+        meta_cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                std::fs::read(path.with_extension("meta.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|v| v["agentType"].as_str().map(str::to_string))
+                    .filter(|a| !a.is_empty())
+            })
+            .clone()
+    } else {
+        None
+    };
     FileCtx { root: root_id, project, agent, subagent }
 }
 
@@ -685,45 +734,62 @@ impl Indexer {
                 };
                 publish(&idx, Some((0, 0)), 0, false);
                 let mut first = true;
+                let mut last_save = Instant::now();
+                let mut meta_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
                 while !st.load(Ordering::Relaxed) {
                     let mut todo = Vec::new();
+                    let mut existing = HashSet::new();
                     let mut count = 0;
                     for root in &list {
                         let id = idx.intern(&root.to_string_lossy());
                         for (path, len) in transcripts(root) {
                             count += 1;
+                            existing.insert(path.clone());
                             if idx.offset(&path) != len {
                                 todo.push((root.clone(), id, path));
                             }
                         }
                     }
+                    let before_files = idx.files.len();
+                    idx.files.retain(|p, _| existing.contains(p));
+                    if idx.files.len() != before_files {
+                        idx.dirty = true;
+                    }
+                    meta_cache.retain(|p, _| existing.contains(p));
                     let n = todo.len();
                     let mut last = Instant::now();
                     for (i, (root, id, path)) in todo.into_iter().enumerate() {
                         if st.load(Ordering::Relaxed) {
                             break;
                         }
-                        let ctx = file_ctx(&root, id, &path);
+                        let ctx = file_ctx_cached(&root, id, &path, &mut meta_cache);
                         idx.read_file(&path, &ctx);
                         if last.elapsed() > Duration::from_millis(400) {
                             last = Instant::now();
                             publish(&idx, Some((i + 1, n)), count, false);
                         }
                     }
-                    if idx.dirty {
+                    if idx.dirty && (first || last_save.elapsed() >= Duration::from_secs(60)) {
                         let _ = idx.save(&index);
+                        last_save = Instant::now();
                     }
                     if n > 0 || first {
                         publish(&idx, None, count, true);
                     }
                     first = false;
                     // Cada 15 s mira si hay transcripts nuevos (solo el tamaño de cada archivo).
-                    for _ in 0..60 {
+                    for _ in 0..30 {
                         if st.load(Ordering::Relaxed) {
+                            if idx.dirty {
+                                let _ = idx.save(&index);
+                            }
                             return;
                         }
-                        std::thread::sleep(Duration::from_millis(250));
+                        std::thread::sleep(Duration::from_millis(500));
                     }
+                }
+                if idx.dirty {
+                    let _ = idx.save(&index);
                 }
             })
             .ok();
@@ -748,29 +814,67 @@ pub fn shared_indexer(cfg: &Config, ctx: &egui::Context) -> Arc<Indexer> {
 
 // ------------------------------------------------------------------ costo por rama
 
-/// `path` es `prefix` o está adentro.
+/// Una ruta para comparar: `/` como separador, sin el prefijo `\\?\` de `canonicalize` en Windows
+/// ni la barra final (y en Windows sin mayúsculas: `C:` y `c:` son la misma unidad). Así la ruta
+/// que escribe git (`C:/x/.git`) y el `cwd` del transcript (`C:\x`) coinciden.
+fn norm(path: &str) -> String {
+    let p = path.replace('\\', "/");
+    let p = p.strip_prefix("//?/").unwrap_or(&p);
+    let p = p.trim_end_matches('/');
+    if cfg!(windows) { p.to_lowercase() } else { p.to_string() }
+}
+
+/// `path` es `prefix` o está adentro (los dos ya pasados por [`norm`]).
 fn under(path: &str, prefix: &str) -> bool {
-    let prefix = prefix.trim_end_matches(['/', '\\']);
-    !prefix.is_empty() && path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+    !prefix.is_empty() && path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Lo gastado en un conjunto de ramas y carpetas.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spend {
+    pub tokens: Tokens,
+    pub cost: f64,
+    /// Ramas que tuvieron sesiones (ordenadas).
+    pub branches: Vec<String>,
+    /// Carpetas (proyectos del índice) que tuvieron sesiones.
+    pub folders: usize,
+}
+
+/// Tokens y costo de las sesiones de Claude en las ramas `branches` dentro de las carpetas
+/// `repos`: una sesión entra si su rama es una de esas y su proyecto está en alguna carpeta (los
+/// worktrees de `.claude/worktrees` ya vienen plegados al repo). Cada modelo se cobra con su precio.
+pub fn spend(snap: &Snapshot, repos: &[String], branches: &[String], custom: &HashMap<String, PriceConfig>) -> Spend {
+    let repos: Vec<String> = repos.iter().map(|r| norm(&project_of(r))).filter(|r| !r.is_empty()).collect();
+    let mut prices: HashMap<u32, Option<Price>> = HashMap::new();
+    let mut out = Spend::default();
+    let (mut names, mut folders) = (HashSet::new(), HashSet::new());
+    for &((project, b, model), t) in &snap.branches {
+        let branch = snap.str(b);
+        if !branches.iter().any(|x| x == branch) {
+            continue;
+        }
+        let path = norm(snap.str(project));
+        if !repos.iter().any(|r| under(&path, r)) {
+            continue;
+        }
+        out.tokens.add(&t);
+        names.insert(branch);
+        folders.insert(project);
+        if let Some(p) = *prices.entry(model).or_insert_with(|| price_for(snap.str(model), custom)) {
+            out.cost += t.cost(&p);
+        }
+    }
+    out.branches = names.into_iter().map(str::to_string).collect();
+    out.branches.sort();
+    out.folders = folders.len();
+    out
 }
 
 /// Tokens y costo de las sesiones de Claude en la rama `branch` de un repo. `repos` son las
-/// carpetas que cuentan como ese repo (la del worktree y la del repo principal): una sesión entra
-/// si su proyecto está en alguna (los worktrees de `.claude/worktrees` ya vienen plegados al repo).
+/// carpetas que cuentan como ese repo (la del worktree y la del repo principal).
 pub fn branch_cost(snap: &Snapshot, repos: &[String], branch: &str, custom: &HashMap<String, PriceConfig>) -> (Tokens, f64) {
-    let repos: Vec<String> = repos.iter().map(|r| project_of(r)).collect();
-    let mut prices: HashMap<u32, Option<Price>> = HashMap::new();
-    let (mut tokens, mut cost) = (Tokens::default(), 0.0);
-    for &((project, b, model), t) in &snap.branches {
-        if snap.str(b) != branch || !repos.iter().any(|r| under(snap.str(project), r)) {
-            continue;
-        }
-        tokens.add(&t);
-        if let Some(p) = *prices.entry(model).or_insert_with(|| price_for(snap.str(model), custom)) {
-            cost += t.cost(&p);
-        }
-    }
-    (tokens, cost)
+    let s = spend(snap, repos, &[branch.to_string()], custom);
+    (s.tokens, s.cost)
 }
 
 // ------------------------------------------------------------------ informe
@@ -1101,6 +1205,44 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Lo que suma el costo del PR: varias ramas, varias carpetas del mismo repo y cada modelo con
+    /// su precio.
+    #[test]
+    fn spends_across_branches_folders_and_models() {
+        let mut idx = Index::default();
+        let root = idx.intern("/c");
+        let ctx = FileCtx { root, project: "-w-app".into(), agent: None, subagent: false };
+        let mut add = |id: &str, cwd: &str, branch: &str, model: &str| {
+            let l = line(id, id, "2026-11-28T10:00:00Z", model, &format!(r#","gitBranch":"{branch}""#));
+            idx.add(&parse_line(&l.replace("\"cwd\":\"/w/app\"", &format!("\"cwd\":\"{cwd}\""))).unwrap(), &ctx);
+        };
+        add("1", "/w/app", "feat/x", "claude-opus-5-5");
+        add("2", "/w/app-wt", "feat/x", "claude-sonnet-4-5");
+        add("3", "/w/app-intentos/x-1", "intento/x-1", "claude-opus-5-5");
+        add("4", "/w/app", "main", "claude-opus-5-5");
+        add("5", "/w/otro", "feat/x", "claude-opus-5-5");
+        let snap = idx.snapshot();
+        let none = HashMap::new();
+        let folders: Vec<String> = ["/w/app", "/w/app-wt/", "/w/app-intentos"].map(String::from).to_vec();
+        let per = |model: &str| {
+            Tokens { input: 10, cache_write: 60, cache_write_1h: 40, cache_read: 1000, output: 20, messages: 1 }
+                .cost(&price_for(model, &none).unwrap())
+        };
+        // Dos carpetas del mismo repo en la misma rama: se suman, cada una con el precio de su modelo.
+        let s = spend(&snap, &folders, &["feat/x".into()], &none);
+        assert_eq!((s.tokens.messages, s.folders, s.branches.clone()), (2, 2, vec!["feat/x".to_string()]));
+        assert!((s.cost - per("claude-opus-5-5") - per("claude-sonnet-4-5")).abs() < 1e-12);
+        assert!(per("claude-opus-5-5") != per("claude-sonnet-4-5"), "los modelos tienen precios distintos");
+        // Una rama fusionada en la del PR suma; la base (main) y otro repo no.
+        let s = spend(&snap, &folders, &["feat/x".into(), "intento/x-1".into()], &none);
+        assert_eq!((s.tokens.messages, s.folders), (3, 3));
+        assert_eq!(s.branches, vec!["feat/x".to_string(), "intento/x-1".to_string()]);
+        assert_eq!(spend(&snap, &folders, &["otra".into()], &none), Spend::default());
+        // Rutas al estilo Windows o canonicalizadas en Windows: se comparan igual.
+        assert_eq!(norm("C:\\w\\app\\"), norm("//?/C:/w/app"));
+        assert!(under(&norm("/w/app/src"), &norm("/w/app/")) && !under(&norm("/w/app-wt"), &norm("/w/app")));
+    }
+
     /// Un ~/.claude sintético: dos sesiones (una repite una respuesta de la otra, como al retomar),
     /// un subagente con su .meta.json y una línea a medio escribir.
     #[test]
@@ -1172,5 +1314,20 @@ mod tests {
         let west = report(&back.snapshot(), Dim::Day, Some(2), now, &HashMap::new(), &|_| -12 * HOUR);
         assert_eq!(west.lines[0].key, "2026-11-28");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn prices_cover_codex_gemini_and_provider_prefixes() {
+        let none = HashMap::new();
+        assert_eq!(price_for("gpt-5.4", &none).unwrap().input, 2.50);
+        assert_eq!(price_for("openai/gpt-5-codex", &none).unwrap().input, 1.25);
+        assert_eq!(price_for("gpt-5-mini-2026-08-01", &none).unwrap().input, 0.25);
+        assert_eq!(price_for("o4-mini", &none).unwrap().output, 4.40);
+        assert_eq!(price_for("models/gemini-2.5-pro", &none).unwrap().input, 1.25);
+        assert_eq!(price_for("google/gemini-2.5-flash-lite", &none).unwrap().input, 0.10);
+        assert!(price_for("gemini-4-argon-high", &none).is_none());
+        let mut custom = HashMap::new();
+        custom.insert("gemini-4".into(), PriceConfig { input: 1.5, output: 8.0, cache_read: Some(0.15), ..Default::default() });
+        assert_eq!(price_for("gemini-4-argon-high", &custom).unwrap().output, 8.0);
     }
 }

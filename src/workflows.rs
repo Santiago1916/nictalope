@@ -280,6 +280,18 @@ pub fn save(dir: &Path, name: &str, description: &str, command: &str) -> Result<
     Ok(path)
 }
 
+/// Lee a lo sumo los últimos `max` bytes de un archivo sin cargar el resto en memoria.
+fn read_tail_bytes(path: &Path, max: u64) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(max);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    f.read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
 /// El último comando del historial del shell (zsh o bash). zsh lo escribe al cerrarse, así que
 /// para un shell abierto puede ser de una sesión anterior: el diálogo lo deja editar.
 pub fn last_history_command() -> Option<String> {
@@ -288,9 +300,8 @@ pub fn last_history_command() -> Option<String> {
     candidates.extend([home.join(".zsh_history"), home.join(".bash_history")]);
     let newest =
         candidates.into_iter().filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p))).max_by_key(|(t, _)| *t)?.1;
-    let bytes = std::fs::read(&newest).ok()?;
-    let tail = &bytes[bytes.len().saturating_sub(64 * 1024)..];
-    last_entry(&unmetafy(tail))
+    let tail = read_tail_bytes(&newest, 64 * 1024)?;
+    last_entry(&unmetafy(&tail))
 }
 
 /// zsh guarda los bytes «raros» como 0x83 seguido del byte xor 32.
@@ -508,5 +519,14 @@ name = "Vacío"
         assert_eq!(last_entry("ls\ncargo test\n\n").as_deref(), Some("cargo test"));
         assert_eq!(last_entry(""), None);
         assert_eq!(unmetafy(&[b'x', 0x83, b'a' ^ 32]), "xa");
+
+        let path = std::env::temp_dir().join(format!("nictalope-hist-{}", uuid::Uuid::new_v4().simple()));
+        let mut big = "echo viejo\n".repeat(10_000);
+        big.push_str(": 1700000099:0;cargo check\n");
+        std::fs::write(&path, &big).unwrap();
+        let tail = read_tail_bytes(&path, 64 * 1024).unwrap();
+        assert_eq!(tail.len(), 64 * 1024);
+        assert_eq!(last_entry(&unmetafy(&tail)).as_deref(), Some("cargo check"));
+        let _ = std::fs::remove_file(&path);
     }
 }

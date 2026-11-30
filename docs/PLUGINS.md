@@ -1,8 +1,8 @@
 # Plugins
 
 Lo opcional no vive en el binario: vive en plugins. Un plugin es una carpeta con un `plugin.toml` dentro de
-`~/.config/nictalope/plugins/<nombre>/` (al lado de `config.toml`; con `NICTALOPE_CONFIG` la carpeta `plugins/`
-queda junto a ese archivo).
+`~/.config/nictalope/plugins/<nombre>/` (`%APPDATA%\nictalope\plugins\<nombre>\` en Windows; con `NICTALOPE_CONFIG`
+la carpeta `plugins/` queda junto a ese archivo).
 
 **No hay motor de scripts.** Un plugin no trae código que nictalope ejecute por dentro: todo lo que hace, lo hace
 corriendo comandos externos (los mismos que escribirías en la terminal). Eso lo mantiene liviano y fácil de revisar.
@@ -13,7 +13,7 @@ Un plugin puede aportar ocho cosas:
 |---|---|
 | **Acciones** | En la barra de búsqueda (⌘P / Ctrl+Espacio): abren un comando en una pestaña nueva o un split |
 | **Pedidos al agente** | También en ⌘P: un texto que se le manda al agente del panel enfocado, como si lo escribieras |
-| **Servidores MCP** | Se suman a los de `mcp.toml` y llegan a Claude Code y Codex al abrirlos desde nictalope |
+| **Servidores MCP** | Se suman a los de `mcp.toml` y llegan a Claude Code y Codex al abrirlos desde nictalope (para agy: ⌘P › «Sincronizar MCP con agy») |
 | **Prompts** | En la biblioteca del compositor (⌘⇧E), bajo «Prompts de plugins» |
 | **Eventos** | Un comando que corre cuando un agente termina, edita un archivo o pide permiso |
 | **Segmentos de estado** | Un texto corto en la barra de abajo, que sale de un comando que se corre cada N segundos |
@@ -30,8 +30,9 @@ apagado otra vez hasta que lo vuelvas a aprobar.
   Al arrancar, un aviso te dice si hay plugins esperando.
 - En la terminal: `nictalope plugin approve <nombre>` (te muestra los comandos y pide confirmar).
 
-Las aprobaciones (nombre → sha256 de la carpeta) se guardan en la carpeta de estado de nictalope
-(`~/Library/Application Support/nictalope/plugins-approved.json` en macOS), solo legibles por tu usuario.
+Las aprobaciones (nombre → sha256 de la carpeta) se guardan en `plugins-approved.json`, en la carpeta de estado de
+nictalope (`~/Library/Application Support/nictalope/` en macOS, `~/.local/share/nictalope/` en Linux,
+`%APPDATA%\nictalope\` en Windows, o `NICTALOPE_DATA_DIR`), solo legible por tu usuario.
 
 **Desactivar** un plugin lo apaga sin borrar su aprobación (no aporta nada hasta que lo actives); **revocar** borra
 la aprobación.
@@ -43,12 +44,12 @@ uno con una línea de descripción y su estado: *disponible*, *pendiente de apro
 *desactivado*, *aprobado y activo* o *con errores*. Los botones:
 
 - **Instalar…** (los que vienen con la app): te muestra lo que va a poder hacer y, al confirmar, lo copia a
-  `plugins/<nombre>` y lo deja aprobado. **Actualizar…** aparece si la versión de la app es distinta a la instalada.
+  `plugins/<nombre>` y lo deja aprobado. **Actualizar…** aparece si la copia que trae esta versión de la app es
+  distinta a la instalada.
 - **Aprobar…**: lo mismo que la ficha de ⌘P, con la lista de lo que va a poder hacer.
 - **Activar / Desactivar** y **Quitar…** (borra su carpeta y su aprobación; lo que haya instalado en tus proyectos
   se queda).
-- **Sus acciones**, a un clic (las mismas de ⌘P): Ajustes se cierra (sin guardar lo que no guardaste en otras
-  pestañas) y la acción corre en el panel enfocado.
+- **Sus acciones**, a un clic (las mismas de ⌘P): si hay cambios sin guardar en otras pestañas pregunta si guardarlos o descartarlos, cierra Ajustes y la acción corre en el panel enfocado.
 
 Todo se aplica al momento: no hace falta «Guardar».
 
@@ -59,17 +60,17 @@ Todo se aplica al momento: no hace falta «Guardar».
 ```sh
 nictalope plugin list                        # instalados y su estado
 nictalope plugin add archify                 # uno de los que vienen con la app (archify, playwright)
-nictalope plugin add plugins/playwright      # desde una carpeta
+nictalope plugin add plugins/playwright      # desde una carpeta (o ruta a su plugin.toml)
 nictalope plugin add https://github.com/tu/plugin-x   # desde git (git clone --depth 1)
-nictalope plugin add <ruta|url> --yes        # sin preguntar (para scripts)
-nictalope plugin approve <nombre>            # aprobar uno que copiaste a mano o que cambió
-nictalope plugin disable <nombre>            # apagarlo sin perder la aprobación (enable lo vuelve a prender)
+nictalope plugin add <ruta|url> --yes        # sin preguntar (-y también vale)
+nictalope plugin approve <nombre> [--yes]    # aprobar uno que copiaste a mano o que cambió
+nictalope plugin enable|disable <nombre>     # prenderlo o apagarlo sin perder la aprobación
 nictalope plugin revoke <nombre>             # apagarlo y olvidar la aprobación
 nictalope plugin remove <nombre>             # borrar su carpeta y su aprobación
 ```
 
 `add` muestra el manifiesto y los comandos, pide confirmar por la entrada estándar, copia la carpeta (sin `.git` ni
-enlaces simbólicos) a `plugins/<name>` y la deja aprobada. Si ya había uno con ese nombre, lo reemplaza.
+enlaces simbólicos) a `plugins/<nombre>` y la deja aprobada. Si ya había uno con ese nombre, lo reemplaza.
 
 ## El manifiesto (`plugin.toml`)
 
@@ -91,11 +92,11 @@ title = "Mi plugin: pedirle algo al agente"
 prompt = "Revisa los cambios de {branch} contra {base}: {input}"   # en vez de `command`
 ask = "¿Qué quieres que revise?"   # opcional: se pregunta antes; la respuesta va en {input}
 
-[[mcp]]                            # mismos campos que en mcp.toml
+[[mcp]]                            # como en mcp.toml, salvo `profiles` y `disabled` (no van aquí)
 name = "mi-servidor"
-command = "npx"                    # o `url = "https://…"` para uno remoto (uno de los dos)
+command = "npx"                    # o `url = "https://…"` (con `headers = { … }` opcional); uno de los dos
 args = ["-y", "mi-servidor-mcp"]
-env = { TOKEN = "secret:mi-token" }   # los secretos salen de la bóveda, como en mcp.toml
+env = { TOKEN = "secret:mi-token" }   # los secretos salen de la bóveda (también en `headers`), como en mcp.toml
 agents = ["claude", "codex"]       # vacío = todos
 
 [[events]]
@@ -127,25 +128,32 @@ y en la ficha del plugin en ⌘P. Un plugin con errores no aporta nada.
   `main` y `master`, la que está a menos commits) e `{input}` (lo que respondiste a `ask`).
 - **Pedidos al agente** (`prompt`): se pegan en el panel enfocado y el Enter va aparte, como el compositor. Pasan
   por la guardia de secretos: si el texto trae una clave, te pregunta antes. Si el panel no tiene un agente, no se
-  manda nada. `ask` abre un cuadro para escribir; Enter manda, Mayús+Enter es otra línea.
-- **Entorno** (`env`): se agrega a los paneles que se abren mientras el plugin está activo (los que ya estaban
-  abiertos no cambian). No se pueden poner `PATH`, `HOME`, `SHELL`, `LD_*`, `DYLD_*` ni `NICTALOPE_*`.
-- **Archivos nuevos** (`[[outputs]]`): un hilo mira cada 2 segundos, en las carpetas de los paneles abiertos, los
-  archivos que encajan con `glob` (`*` y `?` dentro de un nombre, `**` para cualquier cantidad de carpetas). Lo que
+  manda nada. `ask` (vale en `prompt` y en `command`, y exige `{input}`) abre un cuadro para escribir; Enter manda,
+  Mayús+Enter es otra línea, y esa respuesta ya cuenta como confirmación.
+- **Entorno** (`env` arriba del manifiesto): se agrega tal cual (valores literales; aquí no se expande `secret:nombre`,
+  y si dos plugins activos declaran la misma variable gana el primero) a los paneles que se abren mientras el plugin
+  está activo; los que ya estaban abiertos no cambian. Los nombres van en mayúsculas, números y `_` (sin empezar por
+  número), y no se pueden poner `PATH`, `HOME`, `SHELL`, `USER`, `TERM`, `PWD`, `LD_*`, `DYLD_*` ni `NICTALOPE_*`.
+- **Archivos nuevos** (`[[outputs]]`): un hilo mira cada 2 segundos, hasta en 16 carpetas de paneles abiertos, los
+  archivos que encajan con `glob` (`*` y `?` dentro de un nombre, `**` hasta 8 niveles de carpetas). Lo que
   ya estaba al abrir la app no cuenta; un archivo nuevo (o reescrito) se avisa cuando deja de cambiar, con un
   botón que lo abre con el programa del sistema (el navegador, para un `.html`). Es barato: empieza por la parte
   fija del patrón (si `.archify/` no existe, no recorre nada), no entra en carpetas ocultas que el patrón no nombra
   (`.git`, temporales) ni en `node_modules` o `target`, y como mucho mira 4000 entradas por carpeta.
 - **Variables** para eventos y segmentos: `NICTALOPE_PLUGIN` (nombre), `NICTALOPE_PLUGIN_DIR` (carpeta),
   `NICTALOPE_EVENT` (`stop`, `file_edit`, `permission` o `status`) y, en `file_edit`, `NICTALOPE_FILE`.
-- **Eventos**: vienen de los hooks de Claude Code que nictalope agrega al abrirlo (`Stop`, `PostToolUse` con
-  `file_path` y `PermissionRequest`). Corren en la carpeta del agente, cada uno en su hilo, sin bloquear la app ni
-  la respuesta al agente; al pasarse del tiempo se corta el proceso entero. Como mucho corren 8 a la vez. Un evento
-  `permission` solo avisa: no aprueba ni niega nada.
-- **Segmentos**: corren en la carpeta del panel enfocado. Si el comando falla o no imprime nada, el segmento no se
-  muestra.
-- **MCP**: si en `mcp.toml` ya tienes un servidor con el mismo nombre, gana el tuyo. Los agentes que ya estaban
-  abiertos no cambian; los que abras después reciben los servidores nuevos.
+- **Eventos**: vienen del puente de estado de los agentes abiertos desde nictalope — Claude Code, Codex, agy y
+  opencode (`Stop`, `PostToolUse` con `file_path` o `notebook_path`, y `PermissionRequest`). Corren en la carpeta del
+  agente, cada uno en su hilo, sin bloquear la app ni la respuesta al agente; al pasarse del tiempo se corta el
+  proceso entero. Como mucho corren 8 a la vez. Un evento `permission` solo avisa: no aprueba ni niega nada.
+- **Segmentos**: corren en la carpeta del panel enfocado (primera línea con texto, hasta 48 caracteres). Si el comando
+  falla o no imprime nada, el segmento no se muestra.
+- **MCP y bóveda de claves**: si en `mcp.toml` ya tienes un servidor con el mismo nombre, gana el tuyo. Los agentes
+  que ya estaban abiertos no cambian; los que abras después reciben los servidores nuevos. En `env` y `headers` de
+  `[[mcp]]`, `"secret:nombre"` lee el valor del llavero del sistema (**⚙ Ajustes › Claves** o
+  `nictalope secret set <nombre>`) y lo pasa solo al panel del agente (en Claude Code y al sincronizar con agy; Codex
+  salta los servidores con secretos porque `-c` no expande variables; la pestaña Claves rastrea dónde se usan en
+  `mcp.toml` y en los perfiles de `config.toml`, y si falta un secreto al abrir el agente nictalope avisa igual).
 - **Prompts**: archivos `.md` (o `.txt`) con frontmatter opcional (`description:`), como los de tu biblioteca.
 - La app relee los plugins sola cuando cambia algo en la carpeta `plugins/` o en las aprobaciones.
 
@@ -180,7 +188,7 @@ args = ["@playwright/mcp@latest"]
 
 Y `prompts/Valida en el navegador.md`, que aparece en la biblioteca del compositor.
 
-Para instalarlo: `nictalope plugin add plugins/playwright` desde la carpeta del repo.
+Para instalarlo: **⚙ Ajustes › Plugins › Instalar…**, `nictalope plugin add playwright`, o `nictalope plugin add plugins/playwright` desde el repo.
 
 ## Ejemplo: Archify
 

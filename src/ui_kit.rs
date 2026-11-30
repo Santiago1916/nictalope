@@ -58,6 +58,11 @@ pub const MODAL_RADIUS: u8 = 12;
 pub const POPUP_RADIUS: u8 = 14;
 /// Radio mínimo de una tarjeta (con `corner_radius` chico se ven cuadradas).
 pub const CARD_MIN_RADIUS: u8 = 8;
+/// Ancho del riel de un [`Kit::toggle`] y su separación de la etiqueta.
+const TOGGLE_TRACK: egui::Vec2 = vec2(26.0, 15.0);
+const TOGGLE_GAP: f32 = 7.0;
+/// Sangría que alinea algo debajo de un interruptor con su etiqueta ([`Kit::toggle_hint`]).
+pub const TOGGLE_INDENT: f32 = TOGGLE_TRACK.x + TOGGLE_GAP;
 
 // ── Colores intencionales (no salen del tema) ─────────────────────────────────────────────────
 /// El punto de grabación: rojo en cualquier tema, como en toda grabadora.
@@ -322,8 +327,7 @@ impl Kit {
     /// como una casilla, y AccessKit lo ve como casilla marcada o no.
     pub fn toggle(&self, ui: &mut Ui, on: &mut bool, label: &str, help: Option<&str>) -> Response {
         let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(TEXT_BODY), self.text);
-        let track = vec2(26.0, 15.0);
-        let gap = 7.0;
+        let (track, gap) = (TOGGLE_TRACK, TOGGLE_GAP);
         let h = track.y.max(galley.size().y);
         let (rect, mut resp) = ui.allocate_exact_size(vec2(track.x + gap + galley.size().x, h), Sense::click());
         if resp.clicked() {
@@ -353,6 +357,14 @@ impl Kit {
             Some(h) => resp.on_hover_text(h),
             None => resp,
         }
+    }
+
+    /// La explicación de un interruptor: apagada, chica y alineada con su etiqueta.
+    pub fn toggle_hint(&self, ui: &mut Ui, text: impl Into<String>) {
+        // Con un margen (y no un espacio en una fila) el texto largo se parte en renglones.
+        let indent = Margin { left: TOGGLE_INDENT as i8, ..Margin::ZERO };
+        egui::Frame::new().inner_margin(indent).show(ui, |ui| ui.label(self.muted(text, TEXT_TINY)));
+        ui.add_space(SPACE_S);
     }
 
     /// El marco de una tarjeta; con `selected`, borde de acento.
@@ -565,5 +577,72 @@ mod tests {
             assert!(cut.ends_with('…') && cut.chars().count() < 20, "{cut}");
         });
         out.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
+mod clicks {
+    use eframe::egui::{self, Event, PointerButton, Pos2, RawInput};
+
+    /// Corre un cuadro con un botón (con o sin ayuda) y devuelve si hubo clic y dónde quedó.
+    fn frame(ctx: &egui::Context, events: Vec<Event>, time: f64, tip: bool) -> (bool, egui::Rect) {
+        let input = RawInput { events, time: Some(time), ..Default::default() };
+        let mut out = (false, egui::Rect::NOTHING);
+        let mut o = ctx.run_ui(input, |ui| {
+            let r = ui.button("Guardar");
+            out.1 = r.rect;
+            out.0 = if tip { r.on_hover_text("ayuda").clicked() } else { r.clicked() };
+        });
+        o.textures_delta.clear();
+        out
+    }
+
+    fn press(p: Pos2, down: bool) -> Event {
+        Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: Default::default() }
+    }
+
+    fn probe(tip: bool, hover_first: f64, same_frame: bool) -> bool {
+        let ctx = egui::Context::default();
+        let (_, rect) = frame(&ctx, vec![], 0.0, tip);
+        let p = rect.center();
+        let mut t = 0.1;
+        let mut clicked = false;
+        if hover_first > 0.0 {
+            frame(&ctx, vec![Event::PointerMoved(p)], t, tip);
+            while t < hover_first {
+                t += 0.05;
+                clicked |= frame(&ctx, vec![], t, tip).0;
+            }
+            t += 0.016;
+            if same_frame {
+                clicked |= frame(&ctx, vec![press(p, true), press(p, false)], t, tip).0;
+            } else {
+                clicked |= frame(&ctx, vec![press(p, true)], t, tip).0;
+                clicked |= frame(&ctx, vec![press(p, false)], t + 0.016, tip).0;
+            }
+        } else if same_frame {
+            clicked |= frame(&ctx, vec![Event::PointerMoved(p), press(p, true), press(p, false)], t, tip).0;
+        } else {
+            clicked |= frame(&ctx, vec![Event::PointerMoved(p), press(p, true)], t, tip).0;
+            clicked |= frame(&ctx, vec![press(p, false)], t + 0.016, tip).0;
+        }
+        for _ in 0..3 {
+            t += 0.016;
+            clicked |= frame(&ctx, vec![], t, tip).0;
+        }
+        clicked
+    }
+
+    /// `boton.on_hover_text(..).clicked()` no pierde clics: ni el muy rápido (apretar y soltar en el
+    /// mismo cuadro, como llegan de winit o de un clic sintético) ni con la ayuda ya a la vista.
+    #[test]
+    fn la_ayuda_no_se_come_el_clic() {
+        for tip in [false, true] {
+            for hover in [0.0, 1.5] {
+                for same in [true, false] {
+                    assert!(probe(tip, hover, same), "ayuda={tip} quieto={hover}s mismo cuadro={same}");
+                }
+            }
+        }
     }
 }

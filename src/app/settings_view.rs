@@ -1,4 +1,4 @@
-//! Panel de Ajustes (⚙ en el pie del sidebar, ⌘⌥, o la barra ⌘P): diseños con vista previa,
+//! Panel de Ajustes (⚙ en el pie del sidebar, ⌘, o la barra ⌘P): diseños con vista previa,
 //! distribución (distribution_view.rs), colores, mascota, ventana, privacidad, claves (vault_view.rs) y
 //! horario (unattended_view.rs). La lógica (diseños, % de transparencia y cómo se guarda) está en
 //! settings.rs.
@@ -14,6 +14,9 @@ use crate::config::ColorConfig;
 use crate::distribution;
 use crate::settings::{self, DESIGNS, Design, Look, MAX_TRANSPARENCY, Options, QUICK_ALTERNATIVE, ScheduleOpts};
 use crate::translucency;
+use crate::ui_kit::{
+    POPUP_RADIUS, SPACE_M, SPACE_S, TEXT_BODY, TEXT_HEADING, TEXT_LEAD, TEXT_SMALL, TEXT_TINY, TOGGLE_INDENT, bold, bold_font,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
@@ -80,6 +83,26 @@ pub(super) struct SettingsPanel {
     sched: ScheduleOpts,
     sched_file: ScheduleOpts,
     error: Option<String>,
+    /// Lo pedido que cierra el panel, esperando qué hacer con los cambios sin guardar.
+    leave: Option<Leave>,
+    /// Gancho de demo: la respuesta a esa pregunta (`leave=save|discard|back`).
+    demo_answer: Option<Answer>,
+}
+
+/// Lo que se pidió desde Ajustes y para lo que hay que cerrar el panel.
+pub(super) enum Leave {
+    /// «Abrir Horario».
+    Schedule,
+    /// Una acción de un plugin (pestaña Plugins).
+    Plugin(crate::plugins::Pick),
+}
+
+/// La respuesta a «Hay cambios sin guardar».
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Save,
+    Discard,
+    Back,
 }
 
 /// Lo que se pidió en el cuadro (se aplica después de dibujar).
@@ -104,7 +127,8 @@ impl App {
         if self.palette.open {
             self.palette.toggle();
         }
-        let now = Look::current(&self.cfg, self.pet_names());
+        self.preview_theme(None);
+        let now = Look::from_file(&self.cfg);
         self.settings = Some(SettingsPanel {
             section,
             before: now.clone(),
@@ -119,6 +143,8 @@ impl App {
             sched: ScheduleOpts::from_config(&self.cfg),
             sched_file: ScheduleOpts::from_config(&self.cfg),
             error: None,
+            leave: None,
+            demo_answer: None,
         });
     }
 
@@ -127,27 +153,39 @@ impl App {
         s.draft != s.before || s.opts != Options::from_config(&self.cfg) || s.sched != s.sched_file || s.layout.touched()
     }
 
-    /// «Abrir Horario»: sin cambios pendientes cierra el panel; con cambios lo deja abierto encima.
-    fn settings_open_schedule(&mut self) {
+    /// Algo que cierra el panel («Abrir Horario», una acción de un plugin): sin cambios pendientes
+    /// lo cierra y sigue; con cambios pregunta antes (Guardar y seguir / Descartar / Volver).
+    pub(super) fn settings_leave(&mut self, leave: Leave) {
         let dirty = self.settings.as_ref().is_some_and(|s| self.settings_dirty(s));
-        if dirty {
-            self.toast(t("settings.sched_dirty"));
-        } else {
-            self.cancel_settings();
+        if let Some(s) = self.settings.as_mut().filter(|_| dirty) {
+            s.leave = Some(leave);
+            return;
         }
-        if !self.schedule_open() {
-            self.toggle_schedule();
+        self.cancel_settings();
+        self.settings_go(leave);
+    }
+
+    /// Lo pedido, con el panel ya cerrado.
+    fn settings_go(&mut self, leave: Leave) {
+        match leave {
+            Leave::Schedule => {
+                if !self.schedule_open() {
+                    self.toggle_schedule();
+                }
+            }
+            Leave::Plugin(pick) => self.plugin_pick(pick),
         }
     }
 
-    /// Lo que se está mostrando mientras el panel está abierto (va encima de la config al recargar).
+    /// Lo que se está mostrando mientras el panel está abierto (va encima de la config al recargar),
+    /// o el diseño bajo el ratón en la bienvenida.
     pub(super) fn settings_look(&self) -> Option<&Look> {
-        self.settings.as_ref().map(|s| &s.shown)
+        self.settings.as_ref().map(|s| &s.shown).or_else(|| self.welcome_look())
     }
 
-    /// Al recargar la config con el panel abierto: el tema que se muestra gana sobre el elegido antes.
-    pub(super) fn settings_theme(&self) -> Option<String> {
-        self.settings_look().map(|l| l.theme.clone()).or_else(|| self.theme_override.clone())
+    /// Al recargar la config: el tema previsualizado (en Ajustes o al pasar el ratón) gana en memoria.
+    pub(super) fn settings_theme(&self) -> Option<&str> {
+        self.settings_look().map(|l| l.theme.as_str()).or(self.theme_preview.as_deref())
     }
 
     /// Al recargar la config con el panel abierto: lo que se muestra va encima de lo que dice el archivo.
@@ -157,9 +195,29 @@ impl App {
         }
     }
 
-    /// Mascotas con el panel abierto (ganan sobre las elegidas antes en el sidebar).
+    /// Mascotas con el panel abierto (ganan sobre las de `config.toml` antes de guardar).
     pub(super) fn settings_pets(&self) -> Option<Vec<String>> {
         self.settings_look().map(|l| l.pets.clone())
+    }
+
+    /// Si se cambia el tema desde fuera del panel (p. ej. ⌘⌥T), sincroniza el borrador abierto.
+    pub(super) fn settings_sync_theme(&mut self, name: &str) {
+        if let Some(s) = self.settings.as_mut() {
+            s.before.theme = name.to_string();
+            s.draft.theme = name.to_string();
+            s.shown.theme = name.to_string();
+            s.hover = None;
+        }
+    }
+
+    /// Si se cambian las mascotas desde fuera del panel, sincroniza el borrador abierto.
+    pub(super) fn settings_sync_pets(&mut self, pets: &[String]) {
+        if let Some(s) = self.settings.as_mut() {
+            s.before.pets = pets.to_vec();
+            s.draft.pets = pets.to_vec();
+            s.shown.pets = pets.to_vec();
+            s.hover = None;
+        }
     }
 
     fn cancel_settings(&mut self) {
@@ -188,8 +246,8 @@ impl App {
         }
         let path = config::config_path();
         let result = (|| -> Result<bool, String> {
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let file_cfg = config::load(None)?;
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let (file, file_opts) = (Look::from_file(&file_cfg), Options::from_config(&file_cfg));
             let look = settings::write_changes(&text, &s.draft, &file, &s.opts, &file_opts)?;
             // La distribución va sobre lo anterior, con el mismo cuidado por los comentarios.
@@ -212,9 +270,6 @@ impl App {
                 let draft = s.draft.clone();
                 self.settings = None;
                 self.keys_forget();
-                // Lo guardado manda: lo elegido antes en el sidebar o con ⌘⌥T ya está en el archivo.
-                self.theme_override = None;
-                self.pet_override = None;
                 self.theme_preview = None;
                 self.reload_config();
                 self.font_size = draft.font_size;
@@ -253,7 +308,11 @@ impl App {
             return true;
         }
         if events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. })) {
-            self.cancel_settings();
+            // Con la pregunta de los cambios sin guardar a la vista, Esc es «Volver».
+            match self.settings.as_mut() {
+                Some(s) if s.leave.is_some() => s.leave = None,
+                _ => self.cancel_settings(),
+            }
         }
         true
     }
@@ -263,8 +322,7 @@ impl App {
         if s.capturing {
             capture_hotkey(ctx, &mut s);
         }
-        let c = &self.ui;
-        let (text, muted, accent, surface, bg) = (c.text, c.muted, c.accent, c.surface, c.bg);
+        let k = self.kit();
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width() - 24.0);
         let height = (screen.height() - 36.0 - 24.0 - 16.0).max(240.0);
@@ -277,9 +335,9 @@ impl App {
 
         egui::Area::new(Id::unique("settings-panel")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             egui::Frame::new()
-                .fill(bg)
-                .stroke(Stroke::new(1.0, muted.gamma_multiply(0.35)))
-                .corner_radius(CornerRadius::same(14))
+                .fill(k.bg)
+                .stroke(Stroke::new(1.0, k.muted.gamma_multiply(0.35)))
+                .corner_radius(CornerRadius::same(POPUP_RADIUS))
                 .inner_margin(Margin::same(14))
                 .shadow(egui::epaint::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(120) })
                 .show(ui, |ui| {
@@ -287,20 +345,18 @@ impl App {
                     ui.set_height(height - 28.0);
                     a11y_view::name_node(ui.ctx(), ui.unique_id(), Some(Role::Dialog), || t("settings.title").into(), None);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("⚙ {}", t("settings.title"))).size(16.0).strong().color(text));
+                        ui.label(bold(format!("⚙ {}", t("settings.title")), TEXT_HEADING).color(k.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let r = ui.add(egui::Button::new(RichText::new("✕").size(12.0).color(muted)).frame(false));
-                            a11y_view::name_node(ui.ctx(), r.id, None, || t("settings.cancel").into(), None);
-                            if r.on_hover_text(t("settings.cancel_hint")).clicked() {
+                            if k.close_button(ui, t("settings.cancel")) {
                                 todo = Some(Do::Cancel);
                             }
                         });
                     });
-                    ui.label(RichText::new(t("settings.subtitle")).size(11.0).color(muted));
-                    ui.add_space(8.0);
+                    k.hint(ui, t("settings.subtitle"));
+                    ui.add_space(SPACE_M);
                     ui.horizontal_wrapped(|ui| {
                         for sec in Section::ALL {
-                            if ui.selectable_label(s.section == sec, RichText::new(t(sec.key())).size(12.5)).clicked() {
+                            if ui.selectable_label(s.section == sec, RichText::new(t(sec.key())).size(TEXT_LEAD)).clicked() {
                                 s.section = sec;
                             }
                         }
@@ -323,30 +379,63 @@ impl App {
                     );
                     ui.add_space(6.0);
                     if let Some(e) = &s.error {
-                        ui.label(RichText::new(e).size(11.0).color(Color32::from_rgb(229, 112, 122)));
+                        k.error(ui, e);
                     }
                     ui.horizontal(|ui| {
-                        let r = ui
-                            .add(egui::Button::new(RichText::new(t("settings.open_file")).size(11.0).color(muted)).frame(false));
+                        let r = ui.add(k.link_button(t("settings.open_file")));
                         if r.on_hover_text(short_path(&config::config_path())).clicked() {
                             todo = Some(Do::OpenConfig);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let save = egui::Button::new(RichText::new(t("settings.save")).size(12.5).color(bg)).fill(accent);
-                            if ui.add(save).on_hover_text(t("settings.save_hint")).clicked() {
+                            if ui.add(k.primary_button(t("settings.save"))).on_hover_text(t("settings.save_hint")).clicked() {
                                 todo = Some(Do::Save);
                             }
-                            if ui
-                                .add(egui::Button::new(RichText::new(t("settings.cancel")).size(12.5)).fill(surface))
-                                .on_hover_text(t("settings.cancel_hint"))
-                                .clicked()
-                            {
+                            if ui.add(k.button(t("settings.cancel"))).on_hover_text(t("settings.cancel_hint")).clicked() {
                                 todo = Some(Do::Cancel);
                             }
                         });
                     });
                 });
         });
+
+        // Hay que cerrar el panel para seguir y quedan cambios sin guardar: se pregunta.
+        let mut answer = None;
+        if s.leave.is_some() {
+            let resp = k.modal(
+                ctx,
+                Id::unique("settings-leave"),
+                false,
+                380.0,
+                t("settings.leave_title"),
+                t("settings.leave_body"),
+                |ui| {
+                    ui.add_space(SPACE_M);
+                    ui.horizontal(|ui| {
+                        if ui.add(k.primary_button(t("settings.leave_save"))).clicked() {
+                            answer = Some(Answer::Save);
+                        }
+                        if ui.add(k.danger_button(t("settings.leave_discard"))).clicked() {
+                            answer = Some(Answer::Discard);
+                        }
+                        if ui.add(k.button(t("settings.leave_back"))).clicked() {
+                            answer = Some(Answer::Back);
+                        }
+                    });
+                },
+            );
+            if resp.should_close() && answer.is_none() {
+                answer = Some(Answer::Back);
+            }
+            answer = answer.or_else(|| s.demo_answer.take());
+        }
+        let go = match answer {
+            Some(Answer::Back) => {
+                s.leave = None;
+                None
+            }
+            Some(a) => s.leave.take().map(|l| (a, l)),
+            None => None,
+        };
 
         // El gancho de demo sostiene una vista previa sin ratón (ver settings_dev_hooks).
         s.hover = hover.or_else(|| self.dev.settings_hover.clone());
@@ -372,7 +461,19 @@ impl App {
             None => {}
         }
         if open_schedule {
-            self.settings_open_schedule();
+            self.settings_leave(Leave::Schedule);
+        }
+        if let Some((a, leave)) = go {
+            if a == Answer::Save {
+                self.save_settings();
+                // No se pudo guardar: el panel sigue abierto con el error a la vista.
+                if self.settings.is_some() {
+                    return;
+                }
+            } else {
+                self.cancel_settings();
+            }
+            self.settings_go(leave);
         }
     }
 
@@ -380,8 +481,7 @@ impl App {
 
     /// Galería de diseños. Devuelve el que está bajo el ratón (se mantiene entre tarjetas).
     fn settings_designs(&self, ui: &mut egui::Ui, s: &mut SettingsPanel) -> Option<Look> {
-        let muted = self.ui.muted;
-        ui.label(RichText::new(t("settings.design_hint")).size(11.0).color(muted));
+        self.kit().hint(ui, t("settings.design_hint"));
         ui.add_space(6.0);
         let gap = 10.0;
         let w = ((ui.available_width() - gap) / 2.0).floor();
@@ -409,7 +509,7 @@ impl App {
         hovered.or_else(|| if inside { s.hover.clone() } else { None })
     }
 
-    fn design_card(&self, ui: &mut egui::Ui, d: &Design, w: f32, selected: bool) -> egui::Response {
+    pub(super) fn design_card(&self, ui: &mut egui::Ui, d: &Design, w: f32, selected: bool) -> egui::Response {
         let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
         let preview_h = (w * 0.64).round();
         let (rect, resp) = ui.allocate_exact_size(vec2(w, preview_h + 40.0), Sense::click());
@@ -433,15 +533,11 @@ impl App {
         let p = ui.painter();
         let y = preview.bottom() + 6.0;
         let title = if selected { format!("✓ {name}") } else { name.to_string() };
-        p.text(
-            egui::pos2(rect.left() + 2.0, y),
-            Align2::LEFT_TOP,
-            title,
-            FontId::proportional(12.5),
-            if selected { accent } else { text },
-        );
+        let font = bold_font(TEXT_LEAD);
+        let title = crate::ui_kit::fit(ui.ctx(), &title, &font, w - 4.0);
+        p.text(egui::pos2(rect.left() + 2.0, y), Align2::LEFT_TOP, title, font, if selected { accent } else { text });
         let desc = truncate(desc, (w / 5.6) as usize);
-        p.text(egui::pos2(rect.left() + 2.0, y + 17.0), Align2::LEFT_TOP, desc, FontId::proportional(10.5), muted);
+        p.text(egui::pos2(rect.left() + 2.0, y + 17.0), Align2::LEFT_TOP, desc, FontId::proportional(TEXT_TINY), muted);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -450,8 +546,9 @@ impl App {
 
     /// Temas con su muestra de colores (el ratón previsualiza, el clic elige).
     fn settings_colors(&self, ui: &mut egui::Ui, s: &mut SettingsPanel) -> Option<Look> {
-        let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
-        ui.label(RichText::new(t("settings.colors_hint")).size(11.0).color(muted));
+        let k = self.kit();
+        let (text, accent, surface) = (k.text, k.accent, k.surface);
+        k.hint(ui, t("settings.colors_hint"));
         ui.add_space(6.0);
         let mut hovered = None;
         let list = ui.vertical(|ui| {
@@ -486,7 +583,7 @@ impl App {
                     egui::pos2(sw.right() + 12.0, rect.center().y),
                     Align2::LEFT_CENTER,
                     label,
-                    FontId::proportional(12.5),
+                    FontId::proportional(TEXT_LEAD),
                     if selected { accent } else { text },
                 );
                 if resp.hovered() {
@@ -499,15 +596,16 @@ impl App {
             }
         });
         ui.add_space(6.0);
-        ui.label(RichText::new(t("settings.colors_custom")).size(10.5).color(muted));
+        ui.label(k.muted(t("settings.colors_custom"), TEXT_TINY));
         let inside = ui.rect_contains_pointer(list.response.rect);
         hovered.or_else(|| if inside { s.hover.clone() } else { None })
     }
 
     /// Mascotas: clic pone o quita una; «Sin mascota» las apaga.
     fn settings_pet(&self, ui: &mut egui::Ui, s: &mut SettingsPanel) {
-        let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
-        ui.label(RichText::new(t("settings.pet_hint")).size(11.0).color(muted));
+        let k = self.kit();
+        let (text, accent, surface) = (k.text, k.accent, k.surface);
+        k.hint(ui, t("settings.pet_hint"));
         ui.add_space(6.0);
         let custom: Vec<String> = self.cfg.pet.custom.iter().map(|c| c.name.clone()).collect();
         let names: Vec<String> = pet::BUILTIN.iter().map(|s| s.to_string()).chain(custom).collect();
@@ -537,7 +635,7 @@ impl App {
                     egui::pos2(rect.center().x, rect.bottom() - 12.0),
                     Align2::CENTER_CENTER,
                     label,
-                    FontId::proportional(11.5),
+                    FontId::proportional(TEXT_SMALL),
                     if on { accent } else { text },
                 );
                 if resp.clicked() {
@@ -552,19 +650,19 @@ impl App {
         });
         ui.add_space(10.0);
         let none = s.draft.pets.is_empty();
-        if ui.selectable_label(none, RichText::new(t("settings.pet_none")).size(12.0)).clicked() {
+        if ui.selectable_label(none, RichText::new(t("settings.pet_none")).size(TEXT_BODY)).clicked() {
             s.draft.pets.clear();
         }
         ui.add_space(6.0);
-        ui.label(RichText::new(t("settings.pet_custom")).size(10.5).color(muted));
+        ui.label(k.muted(t("settings.pet_custom"), TEXT_TINY));
     }
 
-    /// Transparencia (en %), desenfoque, letra y esquinas.
+    /// Transparencia (en %), desenfoque, letra, esquinas y la vista previa de las imágenes pegadas.
     fn settings_window(&self, ui: &mut egui::Ui, s: &mut SettingsPanel) {
-        let (text, muted) = (self.ui.text, self.ui.muted);
+        let k = self.kit();
         let head = |ui: &mut egui::Ui, key: &'static str| {
-            ui.add_space(8.0);
-            ui.label(RichText::new(t(key)).size(12.5).strong().color(text));
+            ui.add_space(SPACE_M);
+            k.section_title(ui, t(key));
         };
         ui.spacing_mut().slider_width = (ui.available_width() - 170.0).clamp(120.0, 260.0);
         head(ui, "settings.transparency");
@@ -573,13 +671,45 @@ impl App {
         if ui.add(slider).changed() {
             s.draft.set_transparency(pct);
         }
-        ui.label(RichText::new(t("settings.transparency_hint")).size(10.5).color(muted));
-        if IS_MAC {
-            ui.checkbox(&mut s.draft.blur, RichText::new(t("settings.blur")).size(12.0));
-            ui.label(RichText::new(t("settings.blur_hint")).size(10.5).color(muted));
+        ui.label(k.muted(t("settings.transparency_hint"), TEXT_TINY));
+        // macOS y Windows 11 (22H2+); en Windows 10 y Linux solo hay opacidad.
+        let blur = translucency::blur_available();
+        if blur {
+            ui.add_space(SPACE_S);
+            k.toggle(ui, &mut s.draft.blur, t("settings.blur"), None);
+            k.toggle_hint(ui, t("settings.blur_hint"));
         }
-        if !translucency::window_transparent() && s.draft.opacity < 1.0 {
-            ui.label(RichText::new(t("toast.translucency_restart")).size(11.0).color(self.ui.working));
+        if translucency::backdrop_selectable() {
+            ui.add_enabled_ui(s.draft.blur, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(k.muted(t("settings.backdrop"), TEXT_SMALL));
+                    for b in translucency::Backdrop::PICKABLE {
+                        let name = t(backdrop_key(b));
+                        let on = s.opts.backdrop == b;
+                        let r = ui.selectable_label(on, RichText::new(name).size(TEXT_BODY));
+                        a11y_view::name_node(
+                            ui.ctx(),
+                            r.id,
+                            Some(Role::RadioButton),
+                            || tf("settings.backdrop_a11y", &[("name", name)]),
+                            Some(on),
+                        );
+                        if r.clicked() {
+                            s.opts.backdrop = b;
+                        }
+                    }
+                });
+                let hint = if s.opts.backdrop == translucency::Backdrop::Mica {
+                    "settings.backdrop_mica_hint"
+                } else {
+                    "settings.backdrop_acrylic_hint"
+                };
+                k.toggle_hint(ui, t(hint));
+            });
+        }
+        // En Windows y Linux la ventana nace opaca: pedir transparencia o desenfoque la primera vez pide reiniciar.
+        if !translucency::window_transparent() && (s.draft.opacity < 1.0 || (blur && s.draft.blur)) {
+            ui.label(RichText::new(t("toast.translucency_restart")).size(TEXT_SMALL).color(k.warn));
         }
 
         head(ui, "settings.font");
@@ -588,34 +718,40 @@ impl App {
 
         head(ui, "settings.corners");
         ui.add(egui::Slider::new(&mut s.draft.corner_radius, 0..=16).suffix(" px").text(t("settings.corner_radius")));
+
+        // No cambia cómo se ve la ventana: va con las opciones y se aplica al guardar.
+        head(ui, "settings.images");
+        k.toggle(ui, &mut s.opts.image_previews, t("settings.image_previews"), None);
+        k.toggle_hint(ui, t("settings.image_previews_hint"));
+        ui.add_space(SPACE_S);
+        k.toggle(ui, &mut s.opts.image_strip, t("settings.image_strip"), None);
+        k.toggle_hint(ui, t("settings.image_strip_hint"));
     }
 
     /// Terminal rápida, API para agentes y guardia de secretos: cada interruptor con una línea simple.
     fn settings_privacy(&self, ui: &mut egui::Ui, s: &mut SettingsPanel) {
-        let (text, muted, accent, warn) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.working);
-        let note = |ui: &mut egui::Ui, key: &'static str| {
-            ui.horizontal(|ui| {
-                ui.add_space(24.0);
-                ui.label(RichText::new(t(key)).size(10.5).color(muted));
-            });
-            ui.add_space(4.0);
-        };
+        let k = self.kit();
         let head = |ui: &mut egui::Ui, key: &'static str| {
-            ui.add_space(8.0);
-            ui.label(RichText::new(t(key)).size(12.5).strong().color(text));
+            ui.add_space(SPACE_M);
+            k.section_title(ui, t(key));
         };
-        ui.label(RichText::new(t("settings.privacy_hint")).size(11.0).color(muted));
+        let indented = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.horizontal(|ui| {
+                ui.add_space(TOGGLE_INDENT);
+                add(ui);
+            });
+        };
+        k.hint(ui, t("settings.privacy_hint"));
 
         head(ui, "settings.quick");
-        ui.checkbox(&mut s.opts.quick_enabled, RichText::new(t("settings.quick_enabled")).size(12.0));
-        note(ui, "settings.quick_enabled_hint");
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.label(RichText::new(t("settings.quick_hotkey")).size(12.0).color(text));
+        k.toggle(ui, &mut s.opts.quick_enabled, t("settings.quick_enabled"), None);
+        k.toggle_hint(ui, t("settings.quick_enabled_hint"));
+        indented(ui, &mut |ui| {
+            ui.label(RichText::new(t("settings.quick_hotkey")).size(TEXT_BODY).color(k.text));
             let label = if s.capturing {
-                RichText::new(t("settings.quick_press")).size(12.0).color(accent)
+                RichText::new(t("settings.quick_press")).size(TEXT_BODY).color(k.accent)
             } else {
-                RichText::new(settings::pretty_hotkey(&s.opts.quick_hotkey, IS_MAC)).size(12.5).monospace()
+                RichText::new(settings::pretty_hotkey(&s.opts.quick_hotkey, IS_MAC)).size(TEXT_LEAD).monospace()
             };
             let r = ui.add(egui::Button::new(label).selected(s.capturing));
             let hk = s.opts.quick_hotkey.clone();
@@ -625,47 +761,49 @@ impl App {
             }
             let alt = settings::pretty_hotkey(QUICK_ALTERNATIVE, IS_MAC);
             if s.opts.quick_hotkey != QUICK_ALTERNATIVE
-                && ui.button(RichText::new(tf("settings.quick_use", &[("k", &alt)])).size(11.0)).clicked()
+                && ui.add(k.small_button(tf("settings.quick_use", &[("k", &alt)]))).clicked()
             {
                 s.opts.quick_hotkey = QUICK_ALTERNATIVE.into();
                 s.capturing = false;
             }
         });
+        ui.add_space(SPACE_S);
         if s.opts.quick_hotkey.eq_ignore_ascii_case("ctrl+grave") {
-            note(ui, "settings.quick_vscode");
+            k.toggle_hint(ui, t("settings.quick_vscode"));
         }
         if crate::quick::parse(&s.opts.quick_hotkey).is_err() {
-            ui.horizontal(|ui| {
-                ui.add_space(24.0);
-                ui.label(RichText::new(tf("quick.invalid", &[("k", &s.opts.quick_hotkey)])).size(10.5).color(warn));
+            let bad = tf("quick.invalid", &[("k", &s.opts.quick_hotkey)]);
+            indented(ui, &mut |ui| {
+                ui.label(RichText::new(bad.as_str()).size(TEXT_TINY).color(k.warn));
             });
         }
 
         head(ui, "settings.api");
-        ui.checkbox(&mut s.opts.api_enabled, RichText::new(t("settings.api_enabled")).size(12.0));
-        note(ui, "settings.api_enabled_hint");
+        k.toggle(ui, &mut s.opts.api_enabled, t("settings.api_enabled"), None);
+        k.toggle_hint(ui, t("settings.api_enabled_hint"));
         ui.add_enabled_ui(s.opts.api_enabled, |ui| {
-            ui.checkbox(&mut s.opts.api_read_other, RichText::new(t("settings.api_read")).size(12.0));
-            note(ui, "settings.api_read_hint");
-            ui.checkbox(&mut s.opts.api_send_other, RichText::new(t("settings.api_send")).size(12.0));
-            note(ui, "settings.api_send_hint");
+            k.toggle(ui, &mut s.opts.api_read_other, t("settings.api_read"), None);
+            k.toggle_hint(ui, t("settings.api_read_hint"));
+            k.toggle(ui, &mut s.opts.api_send_other, t("settings.api_send"), None);
+            k.toggle_hint(ui, t("settings.api_send_hint"));
         });
 
         head(ui, "settings.secrets");
-        ui.checkbox(&mut s.opts.secrets_mask, RichText::new(t("settings.secrets_mask")).size(12.0));
-        note(ui, "settings.secrets_mask_hint");
-        ui.checkbox(&mut s.opts.secrets_warn, RichText::new(t("settings.secrets_warn")).size(12.0));
-        note(ui, "settings.secrets_warn_hint");
+        k.toggle(ui, &mut s.opts.secrets_mask, t("settings.secrets_mask"), None);
+        k.toggle_hint(ui, t("settings.secrets_mask_hint"));
+        k.toggle(ui, &mut s.opts.secrets_warn, t("settings.secrets_warn"), None);
+        k.toggle_hint(ui, t("settings.secrets_warn_hint"));
     }
 
     /// Ganchos de demo: `NICTALOPE_DEMO_SETTINGS="design|layout|colors|pet|window|privacy|keys|schedule[:hover=<id>|:pick=<id>|:pct=30]"`
     /// abre el panel en esa sección a los NICTALOPE_DEMO_SETTINGS_MS (2500 por defecto) y, opcional,
     /// previsualiza un diseño (`hover`), lo elige (`pick`), pone la transparencia (`pct`), el atajo de la
-    /// terminal rápida (`hotkey=alt+space`) o cambia opciones de privacidad (`quick`, `nosend`, `nowarn`, `capture`).
+    /// terminal rápida (`hotkey=alt+space`) o cambia opciones (`quick`, `nosend`, `nowarn`, `noimages`, `capture`).
     /// En `layout`, `hover` y `pick` son distribuciones (`pick` hace el clic) y `newtabs` marca «Usar en
     /// pestañas nuevas». En `keys`, ver `KeysTab::dev_hook` (`add`, `apply` y `confirm` se aplican a los
     /// NICTALOPE_DEMO_SETTINGS_KEYS_MS, 4000 por defecto). En `schedule`:
-    /// `awake=on|auto|off`, `display`, `workday=08.00-17.00` y `open` (pulsa «Abrir Horario»).
+    /// `awake=on|auto|off`, `display`, `workday=08.00-17.00` y `open` (pulsa «Abrir Horario»). En todas:
+    /// `dirty` deja un cambio sin guardar y `leave=save|discard|back` responde la pregunta al salir.
     /// `NICTALOPE_DEMO_SETTINGS_SAVE_MS` además pulsa «Guardar» a esos milisegundos.
     pub(super) fn settings_dev_hooks(&mut self, t: Duration) {
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
@@ -687,6 +825,21 @@ impl App {
             self.open_settings(section);
             let mut open_schedule = false;
             for p in parts {
+                // Para todas las secciones: un cambio sin guardar y la respuesta a la pregunta al salir.
+                if let Some(s) = self.settings.as_mut() {
+                    if p == "dirty" {
+                        s.opts.secrets_warn = !s.opts.secrets_warn;
+                        continue;
+                    }
+                    if let Some(a) = p.strip_prefix("leave=") {
+                        s.demo_answer = Some(match a {
+                            "save" => Answer::Save,
+                            "discard" => Answer::Discard,
+                            _ => Answer::Back,
+                        });
+                        continue;
+                    }
+                }
                 if section == Section::Plugins {
                     self.settings_plugins_demo(p);
                     continue;
@@ -726,13 +879,14 @@ impl App {
                         "quick" => s.opts.quick_enabled = true,
                         "nosend" => s.opts.api_send_other = false,
                         "nowarn" => s.opts.secrets_warn = false,
+                        "noimages" => s.opts.image_previews = false,
                         "capture" => s.capturing = true,
                         _ => {}
                     }
                 }
             }
             if open_schedule {
-                self.settings_open_schedule();
+                self.settings_leave(Leave::Schedule);
             }
         }
         // Las acciones de «Claves» van un rato después, para que la captura muestre el antes y el después.
@@ -770,21 +924,31 @@ fn capture_hotkey(ctx: &egui::Context, s: &mut SettingsPanel) {
     });
 }
 
+/// Clave de i18n del nombre de un fondo de Windows 11.
+fn backdrop_key(b: translucency::Backdrop) -> &'static str {
+    match b {
+        translucency::Backdrop::Mica => "settings.backdrop_mica",
+        _ => "settings.backdrop_acrylic",
+    }
+}
+
 /// Radio de las esquinas de la mini ventana según `[ui] corner_radius`.
 fn mini_radius(r: u8) -> CornerRadius {
     CornerRadius::same((r as f32 * 0.8).round().clamp(2.0, 14.0) as u8)
 }
+
+/// Las manchas del fondo de escritorio de las tarjetas: fijas, como un fondo de pantalla de verdad
+/// (no dependen del tema que se está mirando).
+const WALL_RED: Color32 = Color32::from_rgb(232, 72, 96);
+const WALL_BLUE: Color32 = Color32::from_rgb(52, 150, 240);
+const WALL_YELLOW: Color32 = Color32::from_rgb(245, 190, 50);
 
 /// Fondo de escritorio de las tarjetas: neutro, con tres manchas de color lejos de las esquinas.
 fn paint_wallpaper(painter: &egui::Painter, rect: Rect, base: Color32) {
     let p = painter.with_clip_rect(rect);
     p.rect_filled(rect, CornerRadius::same(8), base);
     let (w, h) = (rect.width(), rect.height());
-    for (x, y, r, col) in [
-        (0.22, 0.4, 0.3, Color32::from_rgb(232, 72, 96)),
-        (0.62, 0.72, 0.34, Color32::from_rgb(52, 150, 240)),
-        (0.84, 0.24, 0.2, Color32::from_rgb(245, 190, 50)),
-    ] {
+    for (x, y, r, col) in [(0.22, 0.4, 0.3, WALL_RED), (0.62, 0.72, 0.34, WALL_BLUE), (0.84, 0.24, 0.2, WALL_YELLOW)] {
         p.circle_filled(rect.min + vec2(w * x, h * y), h * r, col);
     }
 }

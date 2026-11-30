@@ -1,4 +1,5 @@
-//! Ventana translúcida: el desenfoque de macOS y el aviso de reinicio (la lógica está en translucency.rs).
+//! Ventana translúcida: el desenfoque (macOS y Windows 11) y el aviso de reinicio (la lógica está en
+//! translucency.rs).
 
 use super::*;
 use crate::translucency;
@@ -9,7 +10,8 @@ impl App {
         if !translucency::window_transparent() {
             return;
         }
-        translucency::set_blur(frame, self.cfg.window.blur, luminance(self.theme.bg) <= 0.5);
+        let backdrop = translucency::Backdrop::parse(&self.cfg.window.backdrop);
+        translucency::set_blur(frame, self.cfg.window.blur, backdrop, luminance(self.theme.bg) <= 0.5);
         self.demo_backdrop();
     }
 

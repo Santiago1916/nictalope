@@ -6,6 +6,23 @@
 //! puertos (`lsof` o `netstat`) y el costo (el índice de métricas) cada pocos segundos, y otro hilo
 //! pregunta a `gh` por los PR, con caché por rama. Si `gh` no está o no tiene sesión, simplemente
 //! no hay PR (sin errores en pantalla).
+//!
+//! **Costo del PR.** Con un PR abierto, la tarjeta suma las sesiones de todas las ramas y carpetas
+//! que apuntan a él:
+//! - carpetas: las del mismo repo, es decir la principal, cada worktree enlazado (los que git anota
+//!   en `<repo>/.git/worktrees/*/gitdir`, que comparten el `commondir`) y la carpeta de intentos
+//!   (`<repo>-intentos`), con y sin canonicalizar;
+//! - ramas: la cabeza del PR (`headRefName`) y las ramas locales que se **fusionaron** en ella con
+//!   un commit de merge y todavía no están en la base. Así cuenta un intento `intento/*` con el que
+//!   te quedaste (se fusiona con `--no-ff`) o la rama de un agente fusionada en la del PR.
+//!
+//!   No cuentan: una rama cuya punta está en la línea principal de la cabeza (`git rev-list
+//!   --first-parent`), porque esa no se fusionó sino que la cabeza salió de ella (la rama padre de
+//!   un PR apilado A ← B, o cualquier rama que apunte a un commit anterior de la cabeza: su costo es
+//!   de otro trabajo); la cabeza de otro PR abierto (`gh pr list`), para no cobrar el mismo trabajo
+//!   en dos PR; un intento descartado (no se fusionó o su rama ya no está); la base; y las ramas que
+//!   solo se aplicaron con squash, cherry-pick o fast-forward (git no las ve fusionadas aparte).
+//!   Esos `git` y `gh pr list` corren en el hilo de `gh`, una vez por consulta del PR.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -118,9 +135,18 @@ pub struct Pr {
     /// Checks que pasaron y total.
     pub passed: usize,
     pub total: usize,
+    /// Rama cabeza (`headRefName`) y base (`baseRefName`) del PR.
+    pub head: String,
+    pub base: String,
+    /// Ramas cuyas sesiones cuentan para el costo del PR: la cabeza y las locales fusionadas en ella
+    /// que no están en la base (ver el comentario del módulo).
+    pub branches: Vec<String>,
 }
 
-/// Lee la salida de `gh pr view --json number,state,isDraft,title,url,statusCheckRollup`.
+/// Campos que se le piden a `gh pr view --json`.
+const PR_FIELDS: &str = "number,state,isDraft,title,url,statusCheckRollup,headRefName,baseRefName";
+
+/// Lee la salida de `gh pr view --json` con [`PR_FIELDS`].
 /// Solo cuenta un PR abierto (uno ya fusionado o cerrado de la misma rama no interesa acá).
 pub fn parse_pr(json: &str) -> Option<Pr> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -152,6 +178,7 @@ pub fn parse_pr(json: &str) -> Option<Pr> {
     } else {
         Checks::None
     };
+    let head = v["headRefName"].as_str().unwrap_or("").to_string();
     Some(Pr {
         number: v["number"].as_u64()?,
         title: v["title"].as_str().unwrap_or("").to_string(),
@@ -160,7 +187,115 @@ pub fn parse_pr(json: &str) -> Option<Pr> {
         checks,
         passed,
         total,
+        branches: if head.is_empty() { Vec::new() } else { vec![head.clone()] },
+        head,
+        base: v["baseRefName"].as_str().unwrap_or("").to_string(),
     })
+}
+
+/// Salida de `git branch --format=%(objectname) %(refname:short)`: (punta, rama).
+pub fn parse_tips(out: &str) -> Vec<(String, String)> {
+    out.lines()
+        .filter_map(|l| {
+            let (sha, name) = l.trim().split_once(' ')?;
+            let name = name.trim();
+            (!name.is_empty() && !name.starts_with('(')).then(|| (sha.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
+/// Salida de `gh pr list --json headRefName`: las cabezas de los PR abiertos.
+pub fn parse_pr_heads(json: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v.as_array().into_iter().flatten().filter_map(|p| p["headRefName"].as_str().map(str::to_string)).collect()
+}
+
+/// De las ramas contenidas en la cabeza (y no en la base), las que se fusionaron en ella: fuera la
+/// propia cabeza, las que apuntan a un commit de su línea principal (`first_parent`: la cabeza
+/// salió de ellas, como la rama padre de un PR apilado) y las cabezas de otros PR abiertos.
+pub fn pick_merged(tips: &[(String, String)], head: &str, first_parent: &HashSet<String>, other_prs: &[String]) -> Vec<String> {
+    tips.iter()
+        .filter(|(sha, name)| name != head && !first_parent.contains(sha) && !other_prs.contains(name))
+        .map(|(_, name)| name.clone())
+        .collect()
+}
+
+/// Ramas locales que se fusionaron en `head` y que no están en la base del PR (ver
+/// [`pick_merged`]). Prueba con la base remota (`origin/<base>`, la que está al día) y si no existe
+/// con la local; sin ninguna, nada.
+fn merged_into(dir: &Path, head: &str, base: &str, other_prs: &[String]) -> Vec<String> {
+    if head.is_empty() || base.is_empty() {
+        return Vec::new();
+    }
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(dir).args(args);
+        run(cmd, Duration::from_secs(10)).filter(|(ok, _)| *ok).map(|(_, out)| out)
+    };
+    for base in [format!("origin/{base}"), base.to_string()] {
+        let fmt = "--format=%(objectname) %(refname:short)";
+        let Some(out) = git(&["branch", fmt, "--merged", head, "--no-merged", &base]) else { continue };
+        let tips = parse_tips(&out);
+        if tips.iter().all(|(_, name)| name == head) {
+            return Vec::new();
+        }
+        // La línea principal de la cabeza desde la base. Si falla no se sabe qué se fusionó y no se
+        // suma nada: mejor quedarse corto que cobrar el trabajo de otro PR.
+        let not_base = format!("^{base}");
+        let Some(line) = git(&["rev-list", "--first-parent", head, &not_base]) else { return Vec::new() };
+        let first: HashSet<String> = line.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        return pick_merged(&tips, head, &first, other_prs);
+    }
+    Vec::new()
+}
+
+// ------------------------------------------------------------------ costo del PR
+
+/// Las carpetas que cuentan como el mismo repo que `repo` (ver el comentario del módulo). Solo lee
+/// archivos de `.git`: se puede llamar en cada vuelta del hilo.
+pub fn repo_folders(repo: &Repo) -> Vec<PathBuf> {
+    let mut list = vec![repo.main.clone(), repo.root.clone()];
+    if let Ok(dir) = std::fs::read_dir(repo.main.join(".git").join("worktrees")) {
+        for e in dir.flatten() {
+            let Ok(text) = std::fs::read_to_string(e.path().join("gitdir")) else { continue };
+            // `gitdir` apunta al `.git` del worktree (absoluto, o relativo a esta carpeta).
+            if let Some(root) = e.path().join(text.trim()).parent() {
+                list.push(root.to_path_buf());
+            }
+        }
+    }
+    list.push(crate::attempts::attempts_dir(&repo.main));
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in list {
+        let canon = std::fs::canonicalize(&p).ok();
+        for p in std::iter::once(p).chain(canon) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// El costo del PR del panel: las sesiones de sus ramas (más la rama local, por si se llama
+/// distinto que la cabeza) en todas las carpetas del repo. `None` sin PR o sin sesiones.
+pub fn pr_spend(
+    snap: &metrics::Snapshot,
+    pr: Option<&Pr>,
+    branch: &str,
+    folders: &[PathBuf],
+    prices: &HashMap<String, PriceConfig>,
+) -> Option<metrics::Spend> {
+    let pr = pr?;
+    let mut branches = pr.branches.clone();
+    for b in [pr.head.as_str(), branch] {
+        if !b.is_empty() && !branches.iter().any(|x| x == b) {
+            branches.push(b.to_string());
+        }
+    }
+    let folders: Vec<String> = folders.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let s = metrics::spend(snap, &folders, &branches, prices);
+    (s.tokens.messages > 0).then_some(s)
 }
 
 // ------------------------------------------------------------------ puertos
@@ -281,6 +416,8 @@ pub struct PaneGit {
     pub ports: Vec<u16>,
     /// Costo de la rama en USD y tokens, si hubo sesiones de Claude en ella.
     pub cost: Option<(f64, u64)>,
+    /// Costo del PR abierto: todas sus ramas en todas las carpetas del repo.
+    pub pr_cost: Option<metrics::Spend>,
 }
 
 impl PaneGit {
@@ -379,6 +516,8 @@ fn scan_loop(
     prs: Arc<Mutex<PrCache>>,
     ctx: egui::Context,
 ) {
+    type PortCache = (Vec<u32>, Instant, Vec<(u32, u16)>);
+    let mut cached_ports: Option<PortCache> = None;
     while !stop.load(Ordering::Relaxed) {
         let (reqs, cfg, prices, shared) = match inbox.lock() {
             Ok(mut i) => {
@@ -388,15 +527,46 @@ fn scan_loop(
             Err(_) => return,
         };
         let snap = shared.filter(|_| cfg.cost).and_then(|s| s.lock().ok().map(|s| s.snapshot.clone()));
-        let ports =
-            if cfg.ports { listening(&reqs.iter().flat_map(|r| r.pids.iter().copied()).collect::<Vec<_>>()) } else { Vec::new() };
+        let ports = if cfg.ports {
+            let mut all_pids: Vec<u32> = reqs.iter().flat_map(|r| r.pids.iter().copied()).collect();
+            all_pids.sort_unstable();
+            all_pids.dedup();
+            if all_pids.is_empty() {
+                cached_ports = None;
+                Vec::new()
+            } else if let Some((prev_pids, at, list)) = &cached_ports
+                && *prev_pids == all_pids
+                && at.elapsed() < Duration::from_secs(15)
+            {
+                list.clone()
+            } else {
+                let found = listening(&all_pids);
+                cached_ports = Some((all_pids, Instant::now(), found.clone()));
+                found
+            }
+        } else {
+            cached_ports = None;
+            Vec::new()
+        };
         let mut next = HashMap::new();
         let mut wanted = Vec::new();
         {
             let mut cache = prs.lock().unwrap_or_else(|e| e.into_inner());
             cache.ttl = Duration::from_secs(cfg.pr_cache_secs.max(30));
+            if cache.known.len() > 256 {
+                let cutoff = Duration::from_secs(1800);
+                cache.known.retain(|_, (at, _)| at.elapsed() < cutoff);
+            }
+            // Las carpetas y metadatos git se resuelven una vez por carpeta/rama aunque haya 20 paneles en ella.
+            let mut repos_by_cwd: HashMap<PathBuf, Option<Repo>> = HashMap::new();
+            let mut costs_by_branch: HashMap<(PathBuf, String), Option<(f64, u64)>> = HashMap::new();
+            let mut folders: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
             for r in &reqs {
-                let repo = if cfg.branch || cfg.pr || cfg.cost { r.cwd.as_deref().and_then(find_repo) } else { None };
+                let repo = if cfg.branch || cfg.pr || cfg.cost {
+                    r.cwd.as_ref().and_then(|cwd| repos_by_cwd.entry(cwd.clone()).or_insert_with(|| find_repo(cwd)).clone())
+                } else {
+                    None
+                };
                 let mut g = PaneGit::default();
                 let mut mine: Vec<u16> = ports.iter().filter(|(p, _)| r.pids.contains(p)).map(|(_, port)| *port).collect();
                 mine.sort_unstable();
@@ -421,9 +591,20 @@ fn scan_loop(
                         }
                     }
                     if let Some(snap) = &snap {
-                        let repos = [repo.root.to_string_lossy().into_owned(), repo.main.to_string_lossy().into_owned()];
-                        let (t, c) = metrics::branch_cost(snap, &repos, branch, &prices);
-                        g.cost = (t.messages > 0).then_some((c, t.total()));
+                        let bkey = (repo.root.clone(), branch.clone());
+                        g.cost = *costs_by_branch.entry(bkey).or_insert_with(|| {
+                            let repos = [repo.root.to_string_lossy().into_owned(), repo.main.to_string_lossy().into_owned()];
+                            let (t, c) = metrics::branch_cost(snap, &repos, branch, &prices);
+                            (t.messages > 0).then_some((c, t.total()))
+                        });
+                        if g.pr.is_some() {
+                            let list = folders.entry(repo.main.clone()).or_insert_with(|| repo_folders(repo));
+                            // Otro panel del mismo repo pudo llenar la lista: que esté también esta carpeta.
+                            if !list.contains(&repo.root) {
+                                list.push(repo.root.clone());
+                            }
+                            g.pr_cost = pr_spend(snap, g.pr.as_ref(), branch, list, &prices);
+                        }
                     }
                 }
                 g.repo = repo;
@@ -458,6 +639,8 @@ fn scan_loop(
 
 fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) {
     let mut gh: Option<Option<&'static str>> = None;
+    // Cabezas de los PR abiertos por repo principal, con la misma duración que la caché de PR.
+    let mut heads: HashMap<PathBuf, (Instant, Vec<String>)> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         let job = prs.lock().ok().and_then(|mut c| {
             let job = (!c.wanted.is_empty()).then(|| c.wanted.remove(0));
@@ -465,7 +648,10 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) 
             job
         });
         let Some((key, dir)) = job else {
-            std::thread::sleep(Duration::from_millis(300));
+            if heads.len() > 128 {
+                heads.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(1800));
+            }
+            std::thread::sleep(Duration::from_millis(800));
             continue;
         };
         // Se busca `gh` una vez; sin `gh` no hay PR que mostrar y el hilo se queda quieto.
@@ -474,11 +660,37 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) 
         });
         let pr = bin.and_then(|bin| {
             let mut cmd = Command::new(bin);
-            cmd.args(["pr", "view", &key.1, "--json", "number,state,isDraft,title,url,statusCheckRollup"])
+            cmd.args(["pr", "view", &key.1, "--json", PR_FIELDS])
                 .current_dir(&dir)
                 .env("GH_PROMPT_DISABLED", "1")
                 .env("NO_COLOR", "1");
             run(cmd, Duration::from_secs(20)).filter(|(ok, _)| *ok).and_then(|(_, out)| parse_pr(&out))
+        });
+        // Las ramas que se fusionaron en la del PR (con su rama local, que es la que existe acá),
+        // sin las cabezas de otros PR abiertos.
+        let pr = pr.map(|mut pr| {
+            let ttl = prs.lock().map(|c| c.ttl).unwrap_or(NO_PR_TTL);
+            if heads.get(&key.0).is_none_or(|(at, _)| at.elapsed() > ttl)
+                && let Some(bin) = bin
+            {
+                let mut cmd = Command::new(bin);
+                cmd.args(["pr", "list", "--state", "open", "--limit", "200", "--json", "headRefName"])
+                    .current_dir(&dir)
+                    .env("GH_PROMPT_DISABLED", "1")
+                    .env("NO_COLOR", "1");
+                let list = run(cmd, Duration::from_secs(20)).filter(|(ok, _)| *ok).map(|(_, out)| parse_pr_heads(&out));
+                heads.insert(key.0.clone(), (Instant::now(), list.unwrap_or_default()));
+            }
+            let others: Vec<String> = heads
+                .get(&key.0)
+                .map(|(_, list)| list.iter().filter(|h| **h != pr.head && **h != key.1).cloned().collect())
+                .unwrap_or_default();
+            for b in merged_into(&dir, &key.1, &pr.base, &others) {
+                if !pr.branches.contains(&b) {
+                    pr.branches.push(b);
+                }
+            }
+            pr
         });
         if let Ok(mut c) = prs.lock() {
             let changed = c.known.get(&key).is_none_or(|(_, old)| *old != pr);
@@ -499,7 +711,7 @@ mod tests {
     fn parses_prs_and_their_checks() {
         let pr = |state: &str, checks: &str| {
             parse_pr(&format!(
-                r#"{{"number":42,"state":"{state}","isDraft":false,"title":"feat: algo","url":"https://github.com/o/r/pull/42","statusCheckRollup":[{checks}]}}"#
+                r#"{{"number":42,"state":"{state}","isDraft":false,"title":"feat: algo","url":"https://github.com/o/r/pull/42","headRefName":"feat/x","baseRefName":"develop","statusCheckRollup":[{checks}]}}"#
             ))
         };
         let ok = r#"{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}"#;
@@ -511,6 +723,7 @@ mod tests {
         let p = pr("OPEN", &format!("{ok},{skip},{ctx_ok}")).unwrap();
         assert_eq!((p.number, p.checks, p.passed, p.total), (42, Checks::Pass, 3, 3));
         assert_eq!(p.url, "https://github.com/o/r/pull/42");
+        assert_eq!((p.head.as_str(), p.base.as_str(), p.branches.clone()), ("feat/x", "develop", vec!["feat/x".to_string()]));
         assert_eq!(pr("OPEN", &format!("{ok},{run}")).unwrap().checks, Checks::Pending);
         assert_eq!(pr("OPEN", &format!("{ok},{ctx_wait}")).unwrap().checks, Checks::Pending);
         assert_eq!(pr("OPEN", &format!("{ok},{run},{bad}")).unwrap().checks, Checks::Fail);
@@ -532,6 +745,55 @@ mod tests {
         assert_eq!(parse_netstat(&format!("{es}{es6}")), vec![(4321, 8000), (99, 3000), (77, 5173)]);
         // Alemán, por si acaso: lo mismo.
         assert_eq!(parse_netstat("  TCP    0.0.0.0:445    0.0.0.0:0    ABHÖREN    4\r\n"), vec![(4, 445)]);
+    }
+
+    #[test]
+    fn parses_branch_lists_and_picks_the_merged_ones() {
+        let out = "aaa feat/x\r\nbbb intento/x-1\nccc (HEAD detached at abc1234)\n\nddd feat/a\neee feat/c\n";
+        let tips = parse_tips(out);
+        let names: Vec<&str> = tips.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, ["feat/x", "intento/x-1", "feat/a", "feat/c"]);
+        assert_eq!(tips[1], ("bbb".to_string(), "intento/x-1".to_string()));
+        assert!(parse_tips("").is_empty());
+        assert_eq!(parse_pr_heads(r#"[{"headRefName":"feat/x"},{"headRefName":"feat/c"}]"#), ["feat/x", "feat/c"]);
+        assert!(parse_pr_heads("no es json").is_empty());
+        // feat/a está en la línea principal de la cabeza (la cabeza salió de ella) y feat/c es la
+        // cabeza de otro PR: solo queda el intento fusionado.
+        let first: HashSet<String> = ["aaa", "ddd"].map(String::from).into();
+        assert_eq!(pick_merged(&tips, "feat/x", &first, &["feat/c".into()]), ["intento/x-1"]);
+        assert_eq!(pick_merged(&tips, "feat/x", &HashSet::new(), &[]), ["intento/x-1", "feat/a", "feat/c"]);
+    }
+
+    /// Un PR de mentira con su cabeza y las ramas que cuentan.
+    fn fake_pr(branches: &[&str]) -> Pr {
+        Pr {
+            number: 7,
+            title: "t".into(),
+            url: String::new(),
+            draft: false,
+            checks: Checks::None,
+            passed: 0,
+            total: 0,
+            head: "feat/x".into(),
+            base: "main".into(),
+            branches: branches.iter().map(|b| b.to_string()).collect(),
+        }
+    }
+
+    /// Un índice con sesiones en `(carpeta, rama, modelo)`.
+    fn snapshot(sessions: &[(&Path, &str, &str)]) -> metrics::Snapshot {
+        let mut idx = metrics::Index::default();
+        let root = idx.intern("/c");
+        let ctx = metrics::FileCtx { root, project: "-x".into(), agent: None, subagent: false };
+        for (i, (cwd, branch, model)) in sessions.iter().enumerate() {
+            let line = serde_json::json!({
+                "type": "assistant", "requestId": format!("r{i}"), "timestamp": "2026-11-28T10:00:00Z",
+                "cwd": cwd.to_string_lossy(), "gitBranch": branch,
+                "message": {"id": format!("m{i}"), "model": model, "usage": {"input_tokens": 1000, "output_tokens": 100}},
+            });
+            idx.add(&metrics::parse_line(&line.to_string()).unwrap(), &ctx);
+        }
+        idx.snapshot()
     }
 
     fn git(dir: &Path, args: &[&str]) -> bool {
@@ -576,6 +838,152 @@ mod tests {
         let d = find_repo(&wt).unwrap();
         assert_eq!(d.branch, None);
         assert_eq!(d.head.len(), 7);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// El costo del PR con un repo de verdad: la rama del PR en el repo y en un worktree fuera de
+    /// él (los dos suman), un intento fusionado en ella (suma), otro sin fusionar y la base (no).
+    #[test]
+    fn adds_up_the_pr_across_worktrees() {
+        let base = std::env::temp_dir().join(format!("nictalope-prcost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        if !git(&repo, &["init", "-q", "-b", "main"]) {
+            return; // sin git no hay nada que probar
+        }
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        assert!(git(&repo, &["add", "."]) && git(&repo, &["commit", "-qm", "init"]));
+        assert!(git(&repo, &["switch", "-qc", "feat/x"]));
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        assert!(git(&repo, &["add", "."]) && git(&repo, &["commit", "-qm", "b"]));
+        // Un intento en la carpeta de intentos, que se fusiona en la rama del PR, y otro que no.
+        let kept = crate::attempts::attempts_dir(&repo).join("x-1");
+        let lost = crate::attempts::attempts_dir(&repo).join("x-2");
+        assert!(git(&repo, &["worktree", "add", "-q", "-b", "intento/x-1", kept.to_str().unwrap()]));
+        assert!(git(&repo, &["worktree", "add", "-q", "-b", "intento/x-2", lost.to_str().unwrap()]));
+        std::fs::write(kept.join("c.txt"), "c\n").unwrap();
+        assert!(git(&kept, &["add", "."]) && git(&kept, &["commit", "-qm", "c"]));
+        std::fs::write(lost.join("d.txt"), "d\n").unwrap();
+        assert!(git(&lost, &["add", "."]) && git(&lost, &["commit", "-qm", "d"]));
+        assert!(git(&repo, &["merge", "-q", "--no-ff", "--no-edit", "intento/x-1"]));
+        // Otro worktree del mismo repo, fuera de él, que trabaja la rama del PR después.
+        let wt = base.join("app-wt");
+        assert!(git(&repo, &["switch", "-q", "main"]));
+        assert!(git(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "feat/x"]));
+
+        let merged = merged_into(&wt, "feat/x", "main", &[]);
+        assert_eq!(merged, ["intento/x-1"], "ni la cabeza, ni la base, ni el intento sin fusionar");
+        assert!(merged_into(&wt, "feat/x", "no-existe", &[]).is_empty());
+
+        let r = find_repo(&wt).unwrap();
+        let folders = repo_folders(&r);
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
+        for f in [&repo, &wt, &kept, &lost] {
+            assert!(folders.iter().any(|x| canon(x) == canon(f)), "{f:?} en {folders:?}");
+        }
+        assert!(!folders.iter().any(|x| x.exists() && canon(x) == canon(&base)), "la carpeta de arriba no");
+
+        let (opus, sonnet) = ("claude-opus-5-5", "claude-sonnet-4-5");
+        // El `cwd` de las sesiones con la ruta real (en macOS `/var` es `/private/var`; en Windows,
+        // `\\?\` y nombres largos): `repo_folders` trae también las canonicalizadas.
+        let (repo, wt, kept, lost) = (canon(&repo), canon(&wt), canon(&kept), canon(&lost));
+        let otro = canon(&base).join("otro");
+        let snap = snapshot(&[
+            (&repo, "feat/x", opus),
+            (&wt, "feat/x", sonnet),
+            (&kept, "intento/x-1", opus),
+            (&lost, "intento/x-2", opus),
+            (&repo, "main", opus),
+            (&otro, "feat/x", opus),
+        ]);
+        let prices = HashMap::new();
+        let mut pr = fake_pr(&["feat/x"]);
+        pr.branches.extend(merged.iter().filter(|b| *b != "feat/x").cloned());
+        let s = pr_spend(&snap, Some(&pr), "feat/x", &folders, &prices).unwrap();
+        assert_eq!(s.tokens.messages, 3, "repo + worktree + intento fusionado");
+        assert_eq!(s.folders, 3);
+        let cost = |m: &str| {
+            metrics::Tokens { input: 1000, output: 100, messages: 1, ..Default::default() }
+                .cost(&metrics::price_for(m, &prices).unwrap())
+        };
+        assert!((s.cost - 2.0 * cost(opus) - cost(sonnet)).abs() < 1e-12, "cada modelo con su precio");
+        // Solo la cabeza (sin ramas fusionadas): las dos carpetas de la misma rama.
+        let s = pr_spend(&snap, Some(&fake_pr(&[])), "feat/x", &folders, &prices).unwrap();
+        assert_eq!((s.tokens.messages, s.branches.clone()), (2, vec!["feat/x".to_string()]));
+        // Sin PR no hay costo del PR; con PR pero sin sesiones en sus ramas, tampoco.
+        assert!(pr_spend(&snap, None, "feat/x", &folders, &prices).is_none());
+        let mut nada = fake_pr(&[]);
+        nada.head = "feat/z".into();
+        assert!(pr_spend(&snap, Some(&nada), "feat/z", &folders, &prices).is_none());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// PR apilado A ← B: B sale de feat/a, así que feat/a está contenida en feat/b, pero su costo es
+    /// del PR A. Al de B solo se suman las ramas que se fusionaron en ella: un intento con el que te
+    /// quedaste, no la rama padre, ni una rama que apunte a un commit anterior de B, ni la cabeza de
+    /// otro PR abierto (aunque esté fusionada).
+    #[test]
+    fn a_stacked_pr_does_not_count_its_parent() {
+        let base = std::env::temp_dir().join(format!("nictalope-prstack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        if !git(&repo, &["init", "-q", "-b", "main"]) {
+            return; // sin git no hay nada que probar
+        }
+        let commit = |dir: &Path, file: &str| {
+            std::fs::write(dir.join(file), format!("{file}\n")).unwrap();
+            assert!(git(dir, &["add", "."]) && git(dir, &["commit", "-qm", file]));
+        };
+        commit(&repo, "a.txt");
+        assert!(git(&repo, &["switch", "-qc", "feat/a"]));
+        commit(&repo, "a1.txt");
+        assert!(git(&repo, &["switch", "-qc", "feat/b"]));
+        commit(&repo, "b1.txt");
+        assert!(git(&repo, &["branch", "marca"])); // apunta a un commit anterior de B
+        commit(&repo, "b2.txt");
+        for (branch, file) in [("intento/b-1", "i.txt"), ("feat/c", "c.txt")] {
+            assert!(git(&repo, &["switch", "-qc", branch, "feat/b"]));
+            commit(&repo, file);
+            assert!(git(&repo, &["switch", "-q", "feat/b"]));
+            assert!(git(&repo, &["merge", "-q", "--no-ff", "--no-edit", branch]));
+        }
+
+        let others = ["feat/a".to_string(), "feat/c".to_string()];
+        // Con la base en main (B abierto contra main) y con la base en feat/a (apilado de verdad).
+        for pr_base in ["main", "feat/a"] {
+            assert_eq!(merged_into(&repo, "feat/b", pr_base, &others), ["intento/b-1"], "base {pr_base}");
+            // Aunque `gh` no responda, la rama padre y la marca siguen fuera.
+            let mut alone = merged_into(&repo, "feat/b", pr_base, &[]);
+            alone.sort();
+            assert_eq!(alone, ["feat/c", "intento/b-1"], "base {pr_base}, sin la lista de PR");
+        }
+        // Y A no recibe nada de B.
+        assert!(merged_into(&repo, "feat/a", "main", &["feat/b".into()]).is_empty());
+
+        let opus = "claude-opus-5-5";
+        let here = std::fs::canonicalize(&repo).unwrap();
+        let snap = snapshot(&[
+            (&here, "feat/a", opus),
+            (&here, "feat/a", opus),
+            (&here, "feat/b", opus),
+            (&here, "intento/b-1", opus),
+            (&here, "marca", opus),
+            (&here, "feat/c", opus),
+        ]);
+        let prices = HashMap::new();
+        let folders = vec![here.clone()];
+        let mut b = fake_pr(&["feat/b"]);
+        (b.head, b.base) = ("feat/b".into(), "main".into());
+        b.branches.extend(merged_into(&repo, "feat/b", "main", &others));
+        let s = pr_spend(&snap, Some(&b), "feat/b", &folders, &prices).unwrap();
+        assert_eq!(s.branches, ["feat/b", "intento/b-1"], "el costo de B no incluye el de A");
+        assert_eq!(s.tokens.messages, 2);
+        let mut a = fake_pr(&["feat/a"]);
+        (a.head, a.base) = ("feat/a".into(), "main".into());
+        let s = pr_spend(&snap, Some(&a), "feat/a", &folders, &prices).unwrap();
+        assert_eq!((s.tokens.messages, s.branches.clone()), (2, vec!["feat/a".to_string()]));
         std::fs::remove_dir_all(&base).ok();
     }
 }
