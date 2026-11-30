@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.4.0](https://github.com/Santiago1916/nictalope/compare/v0.3.0...v0.4.0) (2026-11-30)
+
+
+### Añadido
+
+* **agents:** brake a pane when its Claude session runs out of budget ([d3af189](https://github.com/Santiago1916/nictalope/commit/d3af189b2a09fe209a4356be652090c0cd054667))
+* **agents:** run the repo's verification when an agent ends its turn ([d3af189](https://github.com/Santiago1916/nictalope/commit/d3af189b2a09fe209a4356be652090c0cd054667))
+* **agents:** save a checkpoint per agent turn and restore it ([d3af189](https://github.com/Santiago1916/nictalope/commit/d3af189b2a09fe209a4356be652090c0cd054667))
+* **agents:** track session tokens and cost for Codex, agy and OpenCode ([#71](https://github.com/Santiago1916/nictalope/issues/71)) ([a984b6b](https://github.com/Santiago1916/nictalope/commit/a984b6b01155e0e9cb0cc7e7f7ffad2bc2d5332d))
+* **awake:** make the stay-awake indicator easy to spot ([26196d5](https://github.com/Santiago1916/nictalope/commit/26196d5b9e904d4c26778a4534ac3565ee554760))
+* **images:** show bottom thumbnail strip for unsubmitted pastes ([2298109](https://github.com/Santiago1916/nictalope/commit/22981098221b5e6cd542ba0000a23546f4e6c15e))
+* **keys:** bind cmd+, to settings and cmd+alt+, to config.toml ([9d2ed08](https://github.com/Santiago1916/nictalope/commit/9d2ed080fce790cdf5ee12ed8698f467ce8df3ef))
+* **quick:** slide the quick terminal in and out from the top edge ([26196d5](https://github.com/Santiago1916/nictalope/commit/26196d5b9e904d4c26778a4534ac3565ee554760))
+* **quick:** support global shortcuts on Wayland via XDG portal ([#72](https://github.com/Santiago1916/nictalope/issues/72)) ([ef5ccca](https://github.com/Santiago1916/nictalope/commit/ef5cccad5948f13372e9db7e2c15e44fae7da14f))
+* **settings:** image preview toggle and ask before losing changes ([7ef44b8](https://github.com/Santiago1916/nictalope/commit/7ef44b83a87cd45e4854601c7f4744bf54e1f76c))
+* **sidebar:** add icons-only rail mode for the sidebar ([26196d5](https://github.com/Santiago1916/nictalope/commit/26196d5b9e904d4c26778a4534ac3565ee554760))
+* **sidebar:** show the PR cost across all its branches and worktrees ([d3af189](https://github.com/Santiago1916/nictalope/commit/d3af189b2a09fe209a4356be652090c0cd054667))
+* **terminal:** add opt-in ligatures and color emoji to the grid ([3b2d50a](https://github.com/Santiago1916/nictalope/commit/3b2d50a4661b998b867b019e6ed5436a89286d27))
+* **terminal:** keep pane processes alive in an opt-in PTY daemon ([a458e5d](https://github.com/Santiago1916/nictalope/commit/a458e5d995dbbea17d5ddc0934c51b5d1bcd2d23))
+* **terminal:** show kitty graphics protocol and sixel images ([3b2d50a](https://github.com/Santiago1916/nictalope/commit/3b2d50a4661b998b867b019e6ed5436a89286d27))
+* **terminal:** show OSC 9, 99 and 777 notifications ([d3af189](https://github.com/Santiago1916/nictalope/commit/d3af189b2a09fe209a4356be652090c0cd054667))
+* **welcome:** a four-step tour of what nictalope does today ([26196d5](https://github.com/Santiago1916/nictalope/commit/26196d5b9e904d4c26778a4534ac3565ee554760))
+* **window:** system backdrop blur on Windows 11 ([26196d5](https://github.com/Santiago1916/nictalope/commit/26196d5b9e904d4c26778a4534ac3565ee554760))
+
+
+### Corregido
+
+* **agy:** read permission options by structure in en/es/pt ([26196d5](https://github.com/Santiago1916/nictalope/commit/26196d5b9e904d4c26778a4534ac3565ee554760))
+* **api:** hide secrets in the in-app notify toast ([5ad3242](https://github.com/Santiago1916/nictalope/commit/5ad3242ad0e9949917b3115a354a1caa187ccf41))
+* **flight:** respect secrets.mask in view while redacting on disk ([9d2ed08](https://github.com/Santiago1916/nictalope/commit/9d2ed080fce790cdf5ee12ed8698f467ce8df3ef))
+* **i18n:** unify glossary and idiomatic copy in English and pt-BR ([#64](https://github.com/Santiago1916/nictalope/issues/64)) ([b05ef7b](https://github.com/Santiago1916/nictalope/commit/b05ef7bdc430c21b1516f27153867d12da376b98))
+* **i18n:** unify Spanish UI terminology and punctuation ([#68](https://github.com/Santiago1916/nictalope/issues/68)) ([fc72f05](https://github.com/Santiago1916/nictalope/commit/fc72f055fdf5c56b6ee72e4a50f97a776d08fff4))
+* **install:** install the macOS app where Spotlight finds it ([#74](https://github.com/Santiago1916/nictalope/issues/74)) ([0932b59](https://github.com/Santiago1916/nictalope/commit/0932b59e52e27be8390a1117cb2706e36d507806))
+* **layout:** preserve sidebar side and width in pane shapes ([9d2ed08](https://github.com/Santiago1916/nictalope/commit/9d2ed080fce790cdf5ee12ed8698f467ce8df3ef))
+* **pane:** bound PTY side buffers and recording queue ([8df4575](https://github.com/Santiago1916/nictalope/commit/8df457539b2c610d43b1d3f82ea1ccafe5f685e7))
+* **pane:** stop the cursor flickering between filled and hollow ([26196d5](https://github.com/Santiago1916/nictalope/commit/26196d5b9e904d4c26778a4534ac3565ee554760))
+* **pet:** shrink or wrap pets that do not fit in the strip ([7ef44b8](https://github.com/Santiago1916/nictalope/commit/7ef44b83a87cd45e4854601c7f4744bf54e1f76c))
+
+
+### Rendimiento
+
+* **flight:** stream incremental JSONL updates and cache timeline ([8df4575](https://github.com/Santiago1916/nictalope/commit/8df457539b2c610d43b1d3f82ea1ccafe5f685e7))
+* **images:** bound pasted image thumbnails with LRU eviction ([2298109](https://github.com/Santiago1916/nictalope/commit/22981098221b5e6cd542ba0000a23546f4e6c15e))
+* **pane:** batch monospace unicode glyphs into text runs ([2298109](https://github.com/Santiago1916/nictalope/commit/22981098221b5e6cd542ba0000a23546f4e6c15e))
+* **render:** stop idle repaints, cache secret scans and free closed panes ([8df4575](https://github.com/Santiago1916/nictalope/commit/8df457539b2c610d43b1d3f82ea1ccafe5f685e7))
+* **sessions:** deduplicate background polling and bound caches ([8df4575](https://github.com/Santiago1916/nictalope/commit/8df457539b2c610d43b1d3f82ea1ccafe5f685e7))
+
+
+### Documentación
+
+* add English README and language switcher ([#66](https://github.com/Santiago1916/nictalope/issues/66)) ([6aea90e](https://github.com/Santiago1916/nictalope/commit/6aea90ee875c5b321a9304fbed0757e45c7bbf10))
+* add performance benchmarks and reproduction guide ([8df4575](https://github.com/Santiago1916/nictalope/commit/8df457539b2c610d43b1d3f82ea1ccafe5f685e7))
+* audit and update all documentation for v0.4.0 ([5ad3242](https://github.com/Santiago1916/nictalope/commit/5ad3242ad0e9949917b3115a354a1caa187ccf41))
+* refresh documentation after v0.3.0 ([#59](https://github.com/Santiago1916/nictalope/issues/59)) ([c22ecd3](https://github.com/Santiago1916/nictalope/commit/c22ecd39e4fa0a59aedde81be9665458718b7377))
+* update roadmap and docs for agent usage and Wayland hotkey ([#73](https://github.com/Santiago1916/nictalope/issues/73)) ([45c315e](https://github.com/Santiago1916/nictalope/commit/45c315e8496b3628ed027c0726eff811a2a587a4))
+
 ## [0.3.0](https://github.com/Santiago1916/nictalope/compare/v0.2.0...v0.3.0) (2026-11-29)
 
 
