@@ -215,10 +215,15 @@ impl App {
         let Some(k) = &self.unattended.keeper else { return };
         let mode = self.awake_mode();
         let active = k.active();
+        // Activo: pastilla con el acento y la palabra, para verlo de un vistazo. Si no, el ☕ solo
+        // (más grande que el texto de la barra, para que se encuentre).
         let (text, color) = match (mode, active) {
-            (Mode::Off, _) => ("☕".to_string(), self.ui.muted.gamma_multiply(0.6)),
-            (Mode::Auto, a) => ("☕ auto".to_string(), if a { self.ui.accent } else { self.ui.muted }),
-            (Mode::On, _) => ("☕".to_string(), self.ui.accent),
+            (_, true) => {
+                let word = t("awake.badge");
+                (if mode == Mode::Auto { format!("☕ {word} · auto") } else { format!("☕ {word}") }, self.ui.accent)
+            }
+            (Mode::Auto, false) => ("☕ auto".to_string(), self.ui.muted),
+            (_, false) => ("☕".to_string(), self.ui.muted.gamma_multiply(0.8)),
         };
         let mut hover = if active {
             let why = k.reason().map(Self::awake_reason_text).unwrap_or("");
@@ -230,10 +235,27 @@ impl App {
             hover = format!("{hover}\n⚠ {e}");
         }
         hover = format!("{hover}\n{}", t("awake.hover_click"));
-        let resp = ui
-            .add(egui::Label::new(RichText::new(text).size(11.5).color(color)).sense(Sense::click()))
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(hover);
+        let size = if active { 12.5 } else { 15.0 };
+        let galley = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(size), color);
+        let pad = if active { vec2(8.0, 2.0) } else { vec2(2.0, 0.0) };
+        let (rect, resp) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::click());
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            if active {
+                p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), color.gamma_multiply(0.2));
+                p.rect_stroke(
+                    rect,
+                    CornerRadius::same((rect.height() / 2.0) as u8),
+                    Stroke::new(1.0, color.gamma_multiply(0.55)),
+                    egui::StrokeKind::Inside,
+                );
+            } else if resp.hovered() {
+                p.rect_filled(rect.expand(2.0), CornerRadius::same(4), self.ui.surface);
+            }
+            p.galley(rect.min + pad, galley, color);
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("awake.title")));
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hover);
         if resp.clicked() {
             self.unattended.click.set(true);
         }

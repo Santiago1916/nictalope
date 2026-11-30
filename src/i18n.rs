@@ -1124,6 +1124,7 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("act.schedule", "Horario: activadores programados y modo despierto", "Schedule: scheduled triggers and Stay awake", "Horário: gatilhos programados e manter acordado"),
     ("act.awake", "Modo despierto (apagado → siempre → auto)", "Stay awake (off → always → auto)", "Manter acordado (desligado → sempre → auto)"),
     ("awake.title", "Modo despierto", "Stay awake", "Manter acordado"),
+    ("awake.badge", "despierto", "awake", "acordado"),
     ("awake.off", "Apagado", "Off", "Desligado"),
     ("awake.on", "Siempre", "Always", "Sempre"),
     ("awake.auto", "Auto", "Auto", "Auto"),
