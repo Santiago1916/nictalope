@@ -166,7 +166,7 @@ nictalope plugin list             # also: approve | enable | disable | revoke | 
 ![Playwright actions in the command palette](docs/img/plugins.png)
 
 ### Quick terminal on a global shortcut
-A system-wide shortcut (`⌃\`` by default; `Ctrl+\`` on Linux/Windows) drops a terminal down from the top edge of the screen over any app, and pressing it again returns focus to where you were (`Esc` also hides it when the shell is idle at its prompt). Disabled by default so it won't shadow other apps' shortcuts: enable it and record a custom shortcut (e.g. `⌥Space`) in **⚙ Settings › Privacy** or `[quick_terminal]`. Even while disabled, you can open it from `⌘P`. Requires no Accessibility permissions on macOS; on Linux it works on both X11 and Wayland (via the XDG `GlobalShortcuts` portal).
+A system-wide shortcut (`⌃\`` by default; `Ctrl+\`` on Linux/Windows) drops a terminal down from the top edge of the screen over any app, and pressing it again returns focus to where you were (`Esc` also hides it when the shell is idle at its prompt). Disabled by default so it won't shadow other apps' shortcuts: enable it and record a custom shortcut (e.g. `⌥Space`) in **⚙ Settings › Privacy** or `[quick_terminal]`. Even while disabled, you can open it from `⌘P`. Requires no Accessibility permissions on macOS; on Linux it works on both X11 and Wayland (via the XDG `GlobalShortcuts` portal). It slides in and out in 180 ms (honors macOS «Reduce motion»; `[quick_terminal] animate = false` makes it instant).
 
 ![Quick terminal dropping down from the top of the screen](docs/img/quick-terminal.png)
 
@@ -177,6 +177,10 @@ A system-wide shortcut (`⌃\`` by default; `Ctrl+\`` on Linux/Windows) drops a 
 
 ![Featured layout with three panes and the layout gallery](docs/img/layouts.png)
 
+**Compact** turns the sidebar into an icons-only rail (`[sidebar] style = "rail"`, `⌘⌥B` toggles it with the full one): one row per pane with the agent icon in its status color (working, waiting on you, done, stuck, high context, needs permission), a dot when it needs you, and the full card in the tooltip; it honors `side` and translucency.
+
+![Icons-only rail with seven panes in different states: idle, working, needs permission, done, high context, stuck, and waiting](docs/img/sidebar-rail.png)
+
 ### Schedule and Stay awake
 Model 5-hour usage windows start with your first message. With `[[schedule]]`, nictalope sends a short prompt at a scheduled time: in `mode = "oneshot"` it runs a lightweight headless call without tools or MCP (`claude -p` with haiku, honoring the profile); in `mode = "pane"` it opens a new pane in that folder without touching existing panes. If the app was closed or the computer was asleep past `grace_mins`, the run is marked “skipped” (never fires late), and if multiple windows are open, only one fires triggers. The **Schedule** view (`⌘P` or Settings › Schedule) shows your workday, the 5-hour windows, the next run, and “Run now”; via CLI: `nictalope schedule list | run <name or id>`.
 
@@ -185,10 +189,11 @@ Model 5-hour usage windows start with your first message. With `[[schedule]]`, n
 ![Schedule view showing your workday and 5-hour windows](docs/img/schedule.png)
 
 ### Transparency, themes, pets, languages, and screen readers
-- **Translucent background:** `[window] opacity` from `0.3` to `1.0` (0–70% transparency in Settings › Window) while keeping text opaque; on macOS `blur = true` blurs the background live, and on Linux/Windows lowering opacity below `1.0` for the first time prompts for a restart.
+- **Translucent background:** `[window] opacity` from `0.3` to `1.0` (0–70% transparency in Settings › Window) while keeping text opaque; `blur = true` blurs the background on macOS and on Windows 11 22H2+ (Acrylic or Mica via `[window] backdrop`; Windows 10 and Linux get opacity only), and on Linux/Windows enabling it or lowering opacity below `1.0` for the first time prompts for a restart.
 - **8 live themes (`⌘⌥T`):** `nictalope` (default), `grafito`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord`, and `github-light`, overridable via `[colors]`.
 - **13 pixel-art pets:** `buho`, `gato`, `zorro`, `fantasma`, `robot`, `perro`, `pinguino`, `rana`, `pulpo`, `capibara`, `ajolote`, `mapache`, and `dragon`. They react to agent activity, speak in their own voice when clicked, and support custom sprites via `[[pet.custom]]`.
-- **Welcome screen and languages:** Spanish, English, and Portuguese (`[ui] language`).
+- **Four-step welcome and languages:** language (Spanish, English, or Portuguese, `[ui] language`) and what the app does with your platform's shortcuts, a design with live preview, a pet, and a button for each installed agent (Claude Code, Codex, `agy`, opencode, Gemini). Bring it back with `⌘P` › *Show welcome screen*.
+- **Steady cursor:** the cursor does not blink or flicker even when a program keeps hiding and showing it (a spinner); `[terminal] cursor_blink = true` makes it blink gently every 530 ms, staying solid while you type.
 - **Accessibility:** exposes every pane and control to VoiceOver, Narrator, and Orca via AccessKit (`[ui] accessibility = "auto" | "on" | "off"`), honoring masked secrets.
 
 ![Translucent window showing the desktop behind it](docs/img/translucent.png)
@@ -197,7 +202,7 @@ Model 5-hour usage windows start with your first message. With `[[schedule]]`, n
 
 <p align="center"><img src="docs/img/pets.png" width="520" alt="All thirteen pixel-art pets sleeping at the bottom of the sidebar"></p>
 
-![Welcome screen](docs/img/welcome.png)
+![First step of the welcome: language and what nictalope does, with its shortcuts](docs/img/welcome.png)
 
 ## What it does today
 
@@ -261,7 +266,7 @@ Installs to `%LOCALAPPDATA%\Programs\nictalope` and the Start Menu. When cloning
 
 ### First launch, updating, and uninstalling
 
-1. Open **nictalope** (Spotlight/Launchpad, your app menu, or the Start Menu), pick your language, theme, and pet on the welcome screen, and pin it to your Dock or taskbar.
+1. Open **nictalope** (Spotlight/Launchpad, your app menu, or the Start Menu), pick your language, design, and pet on the welcome screen, open your agent from the last step, and pin it to your Dock or taskbar.
 2. Customize everything from **⚙ Settings** (`⌘,` / `Ctrl+Shift+,`) or by editing `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` on Windows) with `⌘⌥,` / `Ctrl+Shift+Alt+,`.
 3. **Updating:** the app notifies you when a new release is out. If you built from source: `cd nictalope && git pull && ./scripts/install.sh` (Windows: `git pull; .\scripts\install.ps1`).
 4. **Uninstalling** (agent conversations live in `~/.claude` and similar folders and are never touched):
@@ -294,6 +299,7 @@ Installs to `%LOCALAPPDATA%\Programs\nictalope` and the Start Menu. When cloning
 | Next / previous tab | `⌃Tab` / `⌃⇧Tab` (or `⌘⇧]` / `⌘⇧[`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` (or `Ctrl+Shift+Alt+]` / `[`) |
 | Switch to tab 1–9 | `⌘1` … `⌘9` | `Alt+1` … `Alt+9` |
 | Toggle sidebar | `⌘B` | `Ctrl+Shift+B` |
+| Icons-only or full sidebar | `⌘⌥B` | `Ctrl+Shift+Alt+B` |
 | Command palette | `Ctrl+Space` or `⌘P` | `Ctrl+Space` or `Ctrl+Shift+P` |
 | Search history | `⌘F` | `Ctrl+Shift+F` |
 | Quick select | `⌘E` | `Ctrl+Shift+E` |

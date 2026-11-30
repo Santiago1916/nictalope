@@ -78,19 +78,24 @@ struct Arranged {
 impl App {
     /// El sidebar tal como se ve.
     fn live_chrome(&self) -> Chrome {
-        Chrome { visible: self.sidebar_visible, side: self.sidebar_place.side, width: self.sidebar_place.width }
+        let p = self.sidebar_place;
+        Chrome { visible: self.sidebar_visible, side: p.side, width: p.width, rail: p.rail }
     }
 
     fn set_chrome(&mut self, c: Chrome) {
         self.sidebar_visible = c.visible;
         self.sidebar_place.set(c.side, c.width);
+        self.sidebar_place.set_rail(c.rail);
     }
 
-    /// Al recargar la config: el lado o el ancho nuevos del archivo se ponen en la ventana.
+    /// Al recargar la config: el lado, el ancho o el estilo nuevos del archivo se ponen en la ventana.
     pub(super) fn sidebar_place_reload(&mut self, new: &Config) {
+        let c = Chrome::from_config(new);
         if new.sidebar.side != self.cfg.sidebar.side || (new.sidebar.width - self.cfg.sidebar.width).abs() > 0.1 {
-            let c = Chrome::from_config(new);
             self.sidebar_place.set(c.side, c.width);
+        }
+        if distribution::parse_rail(&new.sidebar.style) != distribution::parse_rail(&self.cfg.sidebar.style) {
+            self.sidebar_place.set_rail(c.rail);
         }
     }
 
@@ -353,20 +358,28 @@ fn paint_scheme(p: &egui::Painter, rect: Rect, d: &Distribution, base: Chrome, i
     let chrome = d.chrome(&base);
     let mut body = win;
     if chrome.visible {
-        let narrow = chrome.narrow();
-        let sw = (win.width() * if narrow { 0.13 } else { 0.27 }).round();
+        let rail = chrome.rail;
+        let sw = (win.width() * if rail { 0.09 } else { 0.27 }).round();
         let side = match chrome.side {
             Side::Left => Rect::from_min_size(win.min, vec2(sw, win.height())),
             Side::Right => Rect::from_min_max(egui::pos2(win.right() - sw, win.top()), win.max),
         };
         p.rect_filled(side, r(4.0), soft);
-        // Dos tarjetas de agente (en la compacta, solo el punto de estado).
-        for i in 0..2 {
-            let top = side.top() + 5.0 + i as f32 * 12.0;
-            let card = Rect::from_min_size(egui::pos2(side.left() + 3.0, top), vec2(side.width() - 6.0, 9.0));
-            if narrow {
-                p.circle_filled(card.center(), 2.5, solid);
-            } else {
+        // Dos tarjetas de agente; en el riel, una columna de íconos (el primero con su punto de
+        // aviso) y el engranaje abajo.
+        if rail {
+            let x = side.center().x;
+            let d = (side.width() * 0.32).clamp(2.0, 4.0);
+            for i in 0..4 {
+                let c = egui::pos2(x, side.top() + 7.0 + i as f32 * (2.0 * d + 4.0));
+                p.circle_filled(c, d, if i == 0 { solid } else { ink.gamma_multiply(0.6) });
+            }
+            p.circle_filled(egui::pos2(x + d * 0.8, side.top() + 7.0 - d * 0.8), 1.4, bg);
+            p.circle_filled(egui::pos2(x, side.bottom() - 5.0), d * 0.7, solid);
+        } else {
+            for i in 0..2 {
+                let top = side.top() + 5.0 + i as f32 * 12.0;
+                let card = Rect::from_min_size(egui::pos2(side.left() + 3.0, top), vec2(side.width() - 6.0, 9.0));
                 p.rect_filled(card, r(2.5), solid);
             }
         }

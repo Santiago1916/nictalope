@@ -177,9 +177,10 @@ impl App {
         }
     }
 
-    /// Lo que se está mostrando mientras el panel está abierto (va encima de la config al recargar).
+    /// Lo que se está mostrando mientras el panel está abierto (va encima de la config al recargar),
+    /// o el diseño bajo el ratón en la bienvenida.
     pub(super) fn settings_look(&self) -> Option<&Look> {
-        self.settings.as_ref().map(|s| &s.shown)
+        self.settings.as_ref().map(|s| &s.shown).or_else(|| self.welcome_look())
     }
 
     /// Al recargar la config: el tema previsualizado (en Ajustes o al pasar el ratón) gana en memoria.
@@ -508,7 +509,7 @@ impl App {
         hovered.or_else(|| if inside { s.hover.clone() } else { None })
     }
 
-    fn design_card(&self, ui: &mut egui::Ui, d: &Design, w: f32, selected: bool) -> egui::Response {
+    pub(super) fn design_card(&self, ui: &mut egui::Ui, d: &Design, w: f32, selected: bool) -> egui::Response {
         let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
         let preview_h = (w * 0.64).round();
         let (rect, resp) = ui.allocate_exact_size(vec2(w, preview_h + 40.0), Sense::click());
@@ -671,12 +672,43 @@ impl App {
             s.draft.set_transparency(pct);
         }
         ui.label(k.muted(t("settings.transparency_hint"), TEXT_TINY));
-        if IS_MAC {
+        // macOS y Windows 11 (22H2+); en Windows 10 y Linux solo hay opacidad.
+        let blur = translucency::blur_available();
+        if blur {
             ui.add_space(SPACE_S);
             k.toggle(ui, &mut s.draft.blur, t("settings.blur"), None);
             k.toggle_hint(ui, t("settings.blur_hint"));
         }
-        if !translucency::window_transparent() && s.draft.opacity < 1.0 {
+        if translucency::backdrop_selectable() {
+            ui.add_enabled_ui(s.draft.blur, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(k.muted(t("settings.backdrop"), TEXT_SMALL));
+                    for b in translucency::Backdrop::PICKABLE {
+                        let name = t(backdrop_key(b));
+                        let on = s.opts.backdrop == b;
+                        let r = ui.selectable_label(on, RichText::new(name).size(TEXT_BODY));
+                        a11y_view::name_node(
+                            ui.ctx(),
+                            r.id,
+                            Some(Role::RadioButton),
+                            || tf("settings.backdrop_a11y", &[("name", name)]),
+                            Some(on),
+                        );
+                        if r.clicked() {
+                            s.opts.backdrop = b;
+                        }
+                    }
+                });
+                let hint = if s.opts.backdrop == translucency::Backdrop::Mica {
+                    "settings.backdrop_mica_hint"
+                } else {
+                    "settings.backdrop_acrylic_hint"
+                };
+                k.toggle_hint(ui, t(hint));
+            });
+        }
+        // En Windows y Linux la ventana nace opaca: pedir transparencia o desenfoque la primera vez pide reiniciar.
+        if !translucency::window_transparent() && (s.draft.opacity < 1.0 || (blur && s.draft.blur)) {
             ui.label(RichText::new(t("toast.translucency_restart")).size(TEXT_SMALL).color(k.warn));
         }
 
@@ -890,6 +922,14 @@ fn capture_hotkey(ctx: &egui::Context, s: &mut SettingsPanel) {
         }
         i.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
     });
+}
+
+/// Clave de i18n del nombre de un fondo de Windows 11.
+fn backdrop_key(b: translucency::Backdrop) -> &'static str {
+    match b {
+        translucency::Backdrop::Mica => "settings.backdrop_mica",
+        _ => "settings.backdrop_acrylic",
+    }
 }
 
 /// Radio de las esquinas de la mini ventana según `[ui] corner_radius`.

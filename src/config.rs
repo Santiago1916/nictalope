@@ -297,8 +297,10 @@ pub struct WindowConfig {
     pub height: f32,
     /// Opacidad del fondo (0.3–1.0); el texto queda opaco. Ver translucency.rs.
     pub opacity: f32,
-    /// Desenfocar lo que hay detrás de la ventana (macOS).
+    /// Desenfocar lo que hay detrás de la ventana (macOS y Windows 11).
     pub blur: bool,
+    /// Fondo del sistema en Windows 11 con `blur`: "acrylic" (por defecto), "mica" o "none".
+    pub backdrop: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -308,6 +310,8 @@ pub struct SidebarConfig {
     /// "left" o "right": de qué lado de la ventana va.
     pub side: String,
     pub width: f32,
+    /// "full" (tarjetas) o "rail" (riel de solo íconos, el de la distribución «Compacto»).
+    pub style: String,
     /// Porcentaje de la ventana de contexto desde el que la tarjeta avisa y ofrece `/compact` (0 = nunca).
     pub context_warn: u8,
     /// Rama, PR, puertos y costo de la rama en cada tarjeta. Ver git_info.rs.
@@ -326,6 +330,8 @@ pub struct TerminalConfig {
     pub idle_after_ms: u64,
     /// Cerrar el panel cuando el shell termina.
     pub close_on_exit: bool,
+    /// Cursor que parpadea (cada 530 ms, fijo mientras escribes). Apagado: cursor quieto.
+    pub cursor_blink: bool,
     /// Al abrir nictalope, recrear las pestañas y retomar las conversaciones de los agentes.
     pub restore_sessions: bool,
     /// Comando para abrir `archivo:línea` con ⌘ + clic, con `{file}`, `{line}` y `{col}`.
@@ -438,7 +444,7 @@ impl Default for ColorConfig {
 
 impl Default for WindowConfig {
     fn default() -> Self {
-        Self { padding: 8.0, width: 1280.0, height: 800.0, opacity: 1.0, blur: false }
+        Self { padding: 8.0, width: 1280.0, height: 800.0, opacity: 1.0, blur: false, backdrop: "acrylic".into() }
     }
 }
 
@@ -448,6 +454,7 @@ impl Default for SidebarConfig {
             visible: true,
             side: "left".into(),
             width: 250.0,
+            style: "full".into(),
             context_warn: crate::context::DEFAULT_THRESHOLD,
             git: Default::default(),
         }
@@ -462,6 +469,7 @@ impl Default for TerminalConfig {
             option_as_alt: false,
             idle_after_ms: 1500,
             close_on_exit: true,
+            cursor_blink: false,
             restore_sessions: true,
             editor: None,
             kitty_keyboard: true,
@@ -529,6 +537,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘⌥, abre config.toml).
     ("settings", "cmd+,"),
     ("toggle_sidebar", "cmd+b"),
+    // El sidebar como riel de solo íconos o normal (`[sidebar] style`).
+    ("toggle_sidebar_rail", "cmd+alt+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
     ("font_reset", "cmd+0"),
@@ -732,12 +742,14 @@ padding = 8.0
 width = 1280.0
 height = 800.0
 opacity = 1.0                   # fondo translúcido de 0.3 a 1.0 (el texto queda opaco); en Linux y Windows, bajarlo de 1.0 la primera vez pide reiniciar
-blur = false                    # desenfoca lo que hay detrás (macOS; se nota con opacity < 1)
+blur = false                    # desenfoca lo que hay detrás (macOS y Windows 11; se nota con opacity < 1)
+backdrop = "acrylic"            # Windows 11 con blur: acrylic | mica | none (en Windows 10, solo opacidad)
 
 [sidebar]
 visible = true
 side = "left"                   # left | right (también desde ⚙ Ajustes → Distribución)
 width = 250.0
+style = "full"                  # full | rail (solo íconos; ⌘⌥B alterna, o ⚙ Ajustes → Distribución → Compacto)
 context_warn = 80               # % de la ventana de contexto desde el que la tarjeta avisa y ofrece /compact (0 = nunca)
 # Cada tarjeta muestra la rama git, el PR abierto con su CI (gh), los puertos que escuchan y el costo de la rama.
 # [sidebar.git]
@@ -754,6 +766,7 @@ scrollback = 5000
 option_as_alt = false           # true = ⌥+letra manda Meta (rompe @ # | en teclado español). ⌥←/⌥→ siempre saltan palabras
 idle_after_ms = 1500            # sin salida durante esto => la sesión pasa a "Waiting"
 close_on_exit = true
+cursor_blink = false            # true = el cursor parpadea (cada 530 ms; fijo mientras escribes)
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
 kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
 image_previews = true           # miniatura de las imágenes pegadas junto a su [Image #1]; pasar el ratón la agranda
@@ -835,6 +848,7 @@ hotkey = "ctrl+grave"           # ctrl, alt (opt), shift, cmd + tecla; grave es 
 height = 40                     # alto en % de la pantalla (10 a 100)
 hide_on_escape = true           # Esc la esconde si el panel está en el prompt (sin programa corriendo)
 autohide = true                 # se esconde sola al pasar a otra ventana
+animate = true                  # baja y sube deslizándose (nunca si el sistema pide reducir el movimiento)
 
 # Distribución con que nacen las pestañas nuevas (⌘T): destacado, columnas, mosaico o pila abren los
 # shells que hagan falta en la misma carpeta. Vacío = un panel. Se elige en ⚙ Ajustes → Distribución.
@@ -933,6 +947,7 @@ enabled = true
 # schedule = ""                  # sin atajo de fábrica: vista Horario (activadores y modo despierto)
 # awake = ""                     # sin atajo de fábrica: cambiar el modo despierto (apagado → siempre → auto)
 # toggle_sidebar = "cmd+b"
+# toggle_sidebar_rail = "cmd+alt+b"   # sidebar de solo íconos (riel) o normal
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
 # font_reset = "cmd+0"
@@ -1031,9 +1046,11 @@ mod tests {
         assert_eq!(cfg.shell.notify_after_secs, d.shell.notify_after_secs);
         assert_eq!(cfg.window.opacity, d.window.opacity);
         assert_eq!(cfg.window.blur, d.window.blur);
+        assert_eq!(cfg.window.backdrop, d.window.backdrop);
         assert_eq!(cfg.quick_terminal, d.quick_terminal);
         assert_eq!(cfg.layout, d.layout);
         assert_eq!(cfg.sidebar.side, d.sidebar.side);
+        assert_eq!(cfg.sidebar.style, d.sidebar.style);
         assert_eq!(cfg.awake, d.awake);
         assert_eq!(cfg.schedule_view, d.schedule_view);
         assert_eq!(cfg.notify, d.notify);

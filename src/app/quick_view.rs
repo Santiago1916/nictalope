@@ -1,6 +1,12 @@
 //! La terminal rápida: una ventana propia sin bordes, siempre encima, que baja desde el borde
 //! superior con el atajo global (ver `quick.rs`). Su panel no está en ninguna pestaña: vive
 //! mientras la app corre y se reusa cada vez que aparece.
+//!
+//! Al aparecer baja deslizándose desde el borde superior y al esconderse sube (ver `quick::Slide`).
+//! macOS no deja mover una ventana por encima de la barra de menú, así que no se la mueve: crece
+//! (o se achica) hacia abajo con el borde de arriba fijo, y el panel, con su tamaño final, va pegado
+//! al borde de abajo: se ve bajar la terminal y la de adentro no se redimensiona en cada cuadro.
+//! El teclado va al panel desde el primer cuadro; mientras sube para esconderse, ya no recibe nada.
 
 use super::*;
 use crate::quick::{self, HotkeyError, Toggle};
@@ -30,6 +36,11 @@ pub(super) struct Quick {
     /// Ya se avisó por qué el atajo no quedó activo (para no repetirlo en cada recarga).
     warned: Option<String>,
     demo_done: bool,
+    demo_hide_done: bool,
+    /// Cuadros que faltan para que la ventana recién creada empiece a deslizarse.
+    fresh: u8,
+    /// El deslizamiento en curso y cuándo empezó (`None`: quieta, a la vista o escondida).
+    slide: Option<(quick::Slide, Instant)>,
 }
 
 impl Quick {
@@ -49,12 +60,44 @@ impl Quick {
             held: Default::default(),
             warned: None,
             demo_done: false,
+            demo_hide_done: false,
+            fresh: 0,
+            slide: None,
         }
     }
 }
 
 fn viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("nictalope-quick-terminal")
+}
+
+/// Lo que dura el deslizamiento. NICTALOPE_QUICK_ANIM_MS=<ms> lo cambia (para capturarlo a mitad).
+fn slide_length() -> Duration {
+    std::env::var("NICTALOPE_QUICK_ANIM_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(quick::SLIDE, |ms| Duration::from_millis(ms.min(5000)))
+}
+
+impl Quick {
+    /// Cuánto se ve ahora la ventana (0 escondida, 1 en su lugar).
+    fn shown(&self) -> f32 {
+        match self.slide {
+            Some((s, at)) => s.at(at.elapsed()),
+            None if self.visible => 1.0,
+            None => 0.0,
+        }
+    }
+
+    /// Está subiendo para esconderse (su ventana sigue abierta hasta que termine).
+    fn hiding(&self) -> bool {
+        self.slide.is_some_and(|(s, at)| !s.showing && !s.done(at.elapsed()))
+    }
+
+    fn start_slide(&mut self, showing: bool, from: f32, animate: bool) {
+        let slide = quick::Slide::new(showing, from, slide_length());
+        self.slide = (animate && !slide.done(Duration::ZERO)).then(|| (slide, Instant::now()));
+    }
 }
 
 impl App {
@@ -100,12 +143,18 @@ impl App {
         if self.quick.pane.is_none() {
             return;
         }
-        let area = quick::screen_area().unwrap_or_else(|| {
-            let monitor = self.ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1440.0, 900.0));
-            (egui::Pos2::ZERO, monitor)
-        });
-        self.quick.frame = quick::frame(area, self.cfg.quick_terminal.height);
-        self.quick.prev_app = quick::frontmost_other_app();
+        // Si todavía estaba subiendo, vuelve a bajar desde ahí, en el mismo lugar.
+        let reopen = self.quick.open && self.quick.hiding();
+        let from = if reopen { self.quick.shown() } else { 0.0 };
+        if !reopen {
+            let area = quick::screen_area().unwrap_or_else(|| {
+                let monitor = self.ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1440.0, 900.0));
+                (egui::Pos2::ZERO, monitor)
+            });
+            self.quick.frame = quick::frame(area, self.cfg.quick_terminal.height);
+            self.quick.prev_app = quick::frontmost_other_app();
+        }
+        self.quick.start_slide(true, from, quick::animates(&self.cfg.quick_terminal));
         self.quick.visible = true;
         self.quick.shown_at = Some(Instant::now());
         self.quick.focus_asked = 0;
@@ -117,6 +166,10 @@ impl App {
 
     /// Esconde la ventana (el panel sigue vivo). Con `restore`, el foco vuelve a la app de antes.
     fn quick_hide(&mut self, restore: bool) {
+        // Sube desde lo que se veía; sin animación (o si no llegó a abrirse), se cierra de una.
+        let from = self.quick.shown();
+        let animate = self.quick.open && quick::animates(&self.cfg.quick_terminal);
+        self.quick.start_slide(false, from, animate);
         self.quick.visible = false;
         self.quick.focused = false;
         if let Some(pid) = self.quick.prev_app.take()
@@ -149,6 +202,10 @@ impl App {
             self.quick_toggle();
         }
         if !self.quick.visible {
+            // Mientras sube para esconderse sigue haciendo falta el cuadro completo.
+            if self.quick.hiding() && ctx.input(|i| i.viewport().visible() == Some(false)) {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+            }
             return;
         }
         // Escondida o minimizada, su ventana no se puede crear (ver `quick::can_open_window`): vuelve la principal.
@@ -171,8 +228,12 @@ impl App {
         if self.quick_forget_dead_pane() && self.quick.visible {
             self.quick_hide(true);
         }
-        if !self.quick.visible {
+        if self.quick.slide.is_some_and(|(s, at)| s.done(at.elapsed())) {
+            self.quick.slide = None;
+        }
+        if !self.quick.visible && !self.quick.hiding() {
             self.quick.open = false;
+            self.quick.slide = None;
             return;
         }
         let minimized = ui.input(|i| i.viewport().minimized == Some(true));
@@ -185,7 +246,23 @@ impl App {
             }
             return;
         }
-        let (pos, size) = self.quick.frame;
+        // Crear la ventana lleva un par de cuadros largos (y pudo esperar a la principal): el
+        // deslizamiento empieza recién en su segundo cuadro, así no se come el comienzo.
+        if !self.quick.open {
+            self.quick.fresh = 2;
+        }
+        if self.quick.fresh > 0 {
+            self.quick.fresh -= 1;
+            if let Some((_, at)) = self.quick.slide.as_mut() {
+                *at = Instant::now();
+            }
+        }
+        let (pos, full) = self.quick.frame;
+        let size = vec2(full.x, quick::slide_height(full.y, self.quick.shown()));
+        let sliding = self.quick.slide.is_some();
+        if sliding {
+            ui.ctx().request_repaint();
+        }
         let builder = egui::ViewportBuilder::default()
             .with_title("nictalope")
             .with_decorations(false)
@@ -196,6 +273,10 @@ impl App {
             .with_taskbar(false)
             .with_active(true);
         let ctx = ui.ctx().clone();
+        // macOS cambia el alto dejando fijo el borde de abajo: el de arriba se vuelve a pegar en el mismo cuadro.
+        if sliding && self.quick.open {
+            ctx.send_viewport_cmd_to(viewport_id(), ViewportCommand::OuterPosition(pos));
+        }
         ctx.show_viewport_immediate(viewport_id(), builder, |ui, _class| self.quick_ui(ui));
         self.quick.open = true;
     }
@@ -204,11 +285,23 @@ impl App {
     fn quick_ui(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.quick.pane else { return };
         let ctx = ui.ctx().clone();
+        if !self.quick.visible {
+            // Subiendo para esconderse: solo se dibuja, sin teclado ni foco.
+            if ui.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+            egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(self.theme.bg)).show(ui, |ui| {
+                self.quick_pane_ui(ui, id, false);
+            });
+            return;
+        }
         let focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
         // macOS ancla las ventanas por abajo: si se achicó al crearse, quedó corrida hacia abajo.
         // Se vuelve a pegar arriba unas pocas veces (si el sistema no la deja, no se insiste).
+        // Mientras se desliza, el borde de arriba lo vuelve a pegar `quick_frame` en cada cuadro.
         let want = self.quick.frame.0;
-        if let Some(r) = ui.input(|i| i.viewport().outer_rect)
+        if self.quick.slide.is_none()
+            && let Some(r) = ui.input(|i| i.viewport().outer_rect)
             && r.min.distance(want) > 1.0
             && self.quick.moved < 4
         {
@@ -257,7 +350,13 @@ impl App {
 
     /// Dibuja el panel y le pasa el teclado y el ratón. Devuelve si Esc pidió esconderla.
     fn quick_pane_ui(&mut self, ui: &mut egui::Ui, id: PaneId, focused: bool) -> bool {
-        let rect = ui.max_rect();
+        let mut rect = ui.max_rect();
+        // Mientras se desliza, el panel conserva su tamaño final pegado al borde de abajo de la
+        // ventana (así no se redimensiona la terminal en cada cuadro): lo de arriba queda fuera.
+        if self.quick.slide.is_some() {
+            let full = self.quick.frame.1.y;
+            rect = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - full), rect.max);
+        }
         let pad = self.cfg.window.padding;
         let inner = rect.shrink(pad);
         let font = FontId::monospace(self.font_size);
@@ -363,9 +462,11 @@ impl App {
         self.term_input(id, &events, term_input::TermInput { hide_on_esc, track_images: false })
     }
 
-    /// Gancho de demo: NICTALOPE_QUICK_DEMO_MS=<ms> la muestra a esos ms del arranque, sin el atajo.
+    /// Gancho de demo: NICTALOPE_QUICK_DEMO_MS=<ms> la muestra a esos ms del arranque, sin el atajo, y
+    /// NICTALOPE_QUICK_DEMO_HIDE_MS=<ms> la vuelve a esconder a esos otros ms.
     fn quick_demo(&mut self) {
         if self.quick.demo_done {
+            self.quick_demo_hide();
             return;
         }
         let Some(at) = std::env::var("NICTALOPE_QUICK_DEMO_MS").ok().and_then(|v| v.parse::<u64>().ok()) else {
@@ -376,6 +477,25 @@ impl App {
         if started.elapsed() >= Duration::from_millis(at) {
             self.quick.demo_done = true;
             self.quick_show();
+        } else {
+            self.ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    fn quick_demo_hide(&mut self) {
+        if self.quick.demo_hide_done {
+            return;
+        }
+        let Some(at) = std::env::var("NICTALOPE_QUICK_DEMO_HIDE_MS").ok().and_then(|v| v.parse::<u64>().ok()) else {
+            self.quick.demo_hide_done = true;
+            return;
+        };
+        let Some(started) = self.dev.started else { return };
+        if started.elapsed() >= Duration::from_millis(at) {
+            self.quick.demo_hide_done = true;
+            if self.quick.visible {
+                self.quick_hide(true);
+            }
         } else {
             self.ctx.request_repaint_after(Duration::from_millis(50));
         }

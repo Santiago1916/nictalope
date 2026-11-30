@@ -61,6 +61,7 @@ mod settings_view;
 mod share_view;
 mod shell_marks_view;
 mod sidebar_context_view;
+mod sidebar_rail_view;
 mod stuck_view;
 mod term_input;
 mod translucency_view;
@@ -68,6 +69,7 @@ mod ui_kit_view;
 mod unattended_view;
 mod vault_view;
 mod verify_view;
+mod welcome_view;
 mod workflow_view;
 
 pub struct Tab {
@@ -222,6 +224,8 @@ pub struct App {
     tip_since: Instant,
     tips_hidden: bool,
     welcomed: bool,
+    /// El recorrido de bienvenida mientras está abierto (welcome_view.rs).
+    tour: Option<welcome_view::Tour>,
     update_rx: Option<Receiver<Release>>,
     update: Option<Release>,
     /// Seguridad de pegado y secretos: lo retenido hasta confirmar y lo que se tapa en pantalla.
@@ -410,6 +414,7 @@ impl App {
             } else {
                 saved.as_ref().is_some_and(|s| s.welcomed) || std::env::var_os("NICTALOPE_SCREENSHOT").is_some()
             },
+            tour: None,
             update_rx: None,
             update: None,
             guard: Default::default(),
@@ -461,6 +466,7 @@ impl App {
         app.unattended_apply_config();
         // El daemon arranca en segundo plano (y retira uno ajeno): la interfaz no lo espera.
         app.daemon_start(saved.as_ref());
+        app.restore_rail(saved.as_ref().and_then(|s| s.sidebar_rail));
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
         // El daemon arranca en segundo plano: el primer panel no lo espera.
 
@@ -568,6 +574,7 @@ impl App {
         State {
             version: state::VERSION,
             sidebar_visible: Some(self.sidebar_visible),
+            sidebar_rail: Some(self.sidebar_place.rail),
             font_size: Some(self.font_size),
             active: self.active,
             tabs: self.tabs.iter().map(|t| self.save_node(&t.root, t.focused)).collect(),
@@ -820,7 +827,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 26] = [
+        let actions: [(Action, &'static str); 27] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -836,6 +843,7 @@ impl App {
             (Action::SplitDown, "act.split_down"),
             (Action::ClosePane, "act.close_pane"),
             (Action::ToggleSidebar, "act.toggle_sidebar"),
+            (Action::ToggleRail, "act.toggle_rail"),
             (Action::NextTheme, "act.next_theme"),
             (Action::FontBigger, "act.font_bigger"),
             (Action::FontSmaller, "act.font_smaller"),
@@ -1122,97 +1130,6 @@ impl App {
         }
         self.theme_preview = name;
         self.reload_config();
-    }
-
-    fn welcome(&mut self, ui: &mut egui::Ui) {
-        if self.welcomed {
-            return;
-        }
-        let mut done = false;
-        let mut action = None;
-        let mut hovered_theme = None;
-        let mut lang_pick = None;
-        let frame = egui::Frame::new()
-            .fill(self.ui.bg)
-            .stroke(Stroke::new(1.0, self.ui.accent.gamma_multiply(0.5)))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(22));
-        let resp = egui::Modal::new(Id::unique("welcome")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(440.0);
-            ui.label(ui_kit::bold(t("welcome.title"), 20.0).color(self.ui.accent));
-            ui.label(RichText::new(t("welcome.subtitle")).size(12.5).color(self.ui.muted));
-            ui.add_space(12.0);
-            for (title, body) in [
-                ("welcome.f1.title", "welcome.f1.body"),
-                ("welcome.f2.title", "welcome.f2.body"),
-                ("welcome.f3.title", "welcome.f3.body"),
-            ] {
-                ui.label(ui_kit::bold(format!("✦ {}", t(title)), 12.5).color(self.ui.text));
-                ui.label(RichText::new(t(body)).size(11.5).color(self.ui.muted));
-                ui.add_space(4.0);
-            }
-            ui.add_space(8.0);
-            ui.label(RichText::new(t("welcome.lang")).size(12.0).color(self.ui.text));
-            ui.horizontal_wrapped(|ui| {
-                for l in Lang::ALL {
-                    if ui.selectable_label(i18n::current() == l, RichText::new(l.native_name()).size(11.0)).clicked() {
-                        lang_pick = Some(l);
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(RichText::new(t("welcome.theme")).size(12.0).color(self.ui.text));
-            ui.horizontal_wrapped(|ui| {
-                for t in themes::PRESETS {
-                    let r =
-                        ui.selectable_label(self.cfg.theme.as_deref().unwrap_or("nictalope") == *t, RichText::new(*t).size(11.0));
-                    if r.hovered() {
-                        hovered_theme = Some(t.to_string());
-                    }
-                    if r.clicked() {
-                        action = Some(TipAction::Theme(t));
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(RichText::new(t("welcome.pet")).size(12.0).color(self.ui.text));
-            ui.horizontal_wrapped(|ui| {
-                for p in pet::BUILTIN {
-                    let on = self.pet_names().iter().any(|n| n == p);
-                    if ui.selectable_label(on, RichText::new(*p).size(11.0)).clicked() {
-                        action = Some(TipAction::Pet(p));
-                    }
-                }
-            });
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new(RichText::new(t("welcome.claude")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
-                    .clicked()
-                {
-                    action = Some(TipAction::Launch("claude"));
-                    done = true;
-                }
-                if ui.button(RichText::new(t("welcome.start")).size(12.0)).clicked() {
-                    done = true;
-                }
-            });
-        });
-        self.preview_theme(hovered_theme);
-        if let Some(l) = lang_pick {
-            self.set_language(l);
-        }
-        if let Some(TipAction::Pet(p)) = action {
-            let _ = self.toggle_pet(p);
-        } else if let Some(a) = action {
-            self.theme_preview = None;
-            self.run_tip(a);
-        }
-        if done || resp.should_close() {
-            self.welcomed = true;
-            self.preview_theme(None);
-            self.save_state(true);
-        }
     }
 
     fn save_node(&self, node: &Node, focused: PaneId) -> SavedNode {
@@ -1600,6 +1517,9 @@ impl App {
         }
         self.apply_visuals();
         self.rebuild_pets();
+        for p in self.panes.values() {
+            p.set_cursor_blink(self.cfg.terminal.cursor_blink);
+        }
         self.quick_apply_config();
         self.unattended_apply_config();
     }
@@ -2194,6 +2114,7 @@ impl App {
             Action::PrevTab if !self.tabs.is_empty() => self.active = (self.active + self.tabs.len() - 1) % self.tabs.len(),
             Action::NextTab | Action::PrevTab => {}
             Action::ToggleSidebar => self.sidebar_visible = !self.sidebar_visible,
+            Action::ToggleRail => self.toggle_rail(),
             Action::FontBigger => self.font_size = (self.font_size + 1.0).min(40.0),
             Action::FontSmaller => self.font_size = (self.font_size - 1.0).max(7.0),
             Action::FontReset => self.font_size = self.cfg.font.size,
@@ -2361,31 +2282,21 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
+        if self.sidebar_place.rail {
+            return self.sidebar_rail(ui);
+        }
         self.git_sync();
         // En macOS el contenido va debajo de los botones de la ventana.
         ui.add_space(if IS_MAC { 30.0 } else { 6.0 });
         let mut launch: Option<(String, Option<String>)> = None;
+        let mut to_rail = false;
         ui.horizontal(|ui| {
-            ui.menu_button(RichText::new(t("side.new")).color(self.ui.text), |ui| {
-                for l in &self.cfg.launchers {
-                    if self.cfg.profiles.is_empty() {
-                        if ui.button(&l.name).clicked() {
-                            launch = Some((l.command.clone(), None));
-                        }
-                    } else {
-                        // Con perfiles, cada lanzador pregunta con qué cuenta abrir.
-                        ui.menu_button(&l.name, |ui| {
-                            for p in &self.cfg.profiles {
-                                let color = p.color.as_deref().map(hex).unwrap_or(self.ui.accent);
-                                if ui.button(RichText::new(format!("● {}", p.name)).color(color)).clicked() {
-                                    launch = Some((l.command.clone(), Some(p.name.clone())));
-                                }
-                            }
-                        });
-                    }
-                }
-            });
+            launch = self.new_session_menu(ui, RichText::new(t("side.new")).color(self.ui.text)).1;
+            to_rail = self.rail_collapse_button(ui);
         });
+        if to_rail {
+            self.toggle_rail();
+        }
         // Si el panel enfocado está en un repo con cauce, sus recorridos se abren en la raíz del repo.
         let cauce_here = self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.clone());
         if let Some(c) = cauce_here {
@@ -2433,65 +2344,10 @@ impl App {
                 let Some(p) = self.panes.get(&id) else { continue };
                 let proc = self.procs.get(&id);
                 // Con cauce se agrupa por el repo de la instancia, no por la subcarpeta del panel.
-                let group = proc
-                    .and_then(|x| x.cauce.as_ref())
-                    .and_then(|c| c.repo.file_name())
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| {
-                        proc.and_then(|x| x.cwd.as_ref())
-                            .and_then(|c| c.file_name())
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "~".into())
-                    });
+                let group = self.pane_group(id);
                 let dir = proc.and_then(|x| x.cauce.as_ref().map(|c| c.repo.clone()).or_else(|| x.cwd.clone()));
                 let agent = proc.and_then(|x| x.agent);
-                let sub = match (p.status, agent) {
-                    (Status::Working, _) => t("status.working").to_string(),
-                    (Status::Done, _) => t("status.done").to_string(),
-                    (Status::Waiting, _) => t("status.waiting").to_string(),
-                    (Status::Idle, _) => proc
-                        .and_then(|x| x.foreground.clone())
-                        .filter(|f| !is_shell(f))
-                        .unwrap_or_else(|| t("status.idle").into()),
-                };
-                // Con cauce, la tarea que tiene tomada el runner de este agente.
-                let task =
-                    agent.and_then(|a| proc.and_then(|x| x.cauce.as_ref()).and_then(|c| c.task_for(a)).map(str::to_string));
-                let sub = match &p.hook {
-                    Some(h) if h.needs_permission => t("status.permission").to_string(),
-                    Some(h) => {
-                        let mut s = sub;
-                        let done = h.tasks.iter().filter(|x| x.2).count();
-                        if !h.tasks.is_empty() {
-                            s = format!(
-                                "{s} · {}",
-                                tf("status.tasks", &[("done", &done.to_string()), ("all", &h.tasks.len().to_string())])
-                            );
-                        }
-                        if !h.subagents.is_empty() {
-                            s = format!("{s} · {}", tf("status.subagents", &[("n", &h.subagents.len().to_string())]));
-                        }
-                        if h.compacting {
-                            s = format!("{s} · {}", t("status.compacting"));
-                        }
-                        s
-                    }
-                    None => sub,
-                };
-                let sub = match self.queued(id) {
-                    0 => sub,
-                    n => format!("{sub} · {}", tf("queue.count", &[("n", &n.to_string())])),
-                };
-                let sub = match self.verify_badge(id) {
-                    Some(b) => format!("{sub} · {b}"),
-                    None => sub,
-                };
-                let sub = if self.ide_pending(id) { t("ide.pending_sub").to_string() } else { sub };
-                let sub = match (agent, &task) {
-                    (Some(a), Some(t)) => format!("{a} · {sub} · {t}"),
-                    (Some(a), None) => format!("{a} · {sub}"),
-                    (None, _) => sub,
-                };
+                let sub = self.card_sub(id);
                 let profile = p.profile.as_ref().map(|name| {
                     let color =
                         profiles::by_name(&self.cfg, name).and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.muted);
@@ -2560,18 +2416,9 @@ impl App {
 
         let focused = self.focused_id();
         let mut clicked = None;
-        let mut side_action: Option<Arrange> = None;
-        let mut review_pane = None;
-        let mut reader_pane = None;
-        let mut flight_pane = None;
-        let mut checkpoints_pane = None;
+        let mut acts = sidebar_rail_view::CardActs::default();
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
-        let mut orch_act = None;
-        let mut extra = None;
-        let mut compact = None;
         let mut new_here = None;
-        let mut stuck_act = None;
-        let mut budget_act = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved(ui.available_width()))
@@ -2679,48 +2526,7 @@ impl App {
                         let role = Some(Role::Button);
                         a11y_view::name_node(ui.ctx(), resp.id, role, || format!("{}, {}", e.name, e.sub), Some(selected));
                         resp.dnd_set_drag_payload(DragItem::Pane(e.id));
-                        let eid = e.id;
-                        resp.context_menu(|ui| {
-                            self.stuck_menu(ui, eid, &mut stuck_act);
-                            ui.label(RichText::new(t("menu.split_view")).size(11.0).color(self.ui.muted));
-                            for (label, z) in [("a la derecha", Zone::Right), ("abajo", Zone::Bottom)] {
-                                if ui.button(label).clicked() {
-                                    side_action = Some(Arrange::Attach(DragItem::Pane(eid), z));
-                                    ui.close();
-                                }
-                            }
-                            ui.separator();
-                            if ui.button(t("menu.to_new_tab")).clicked() {
-                                side_action = Some(Arrange::Detach(eid));
-                                ui.close();
-                            }
-                            if ui.button(t("menu.review")).clicked() {
-                                review_pane = Some(eid);
-                                ui.close();
-                            }
-                            if ui.button(t("menu.reader")).clicked() {
-                                reader_pane = Some(eid);
-                                ui.close();
-                            }
-                            if ui.button(t("menu.flight")).clicked() {
-                                flight_pane = Some(eid);
-                                ui.close();
-                            }
-                            if ui.button(t("menu.checkpoints")).clicked() {
-                                checkpoints_pane = Some(eid);
-                                ui.close();
-                            }
-                            if let Some(a) = self.orch_menu(ui, eid) {
-                                orch_act = Some(a);
-                            }
-                            self.pane_menu_extras(ui, eid, &mut extra);
-                            if let Some(b) = self.budget_menu(ui, eid) {
-                                budget_act = Some(b);
-                            }
-                            if self.context_menu_compact(ui, eid) {
-                                compact = Some(eid);
-                            }
-                        });
+                        resp.context_menu(|ui| self.card_menu(ui, e.id, &mut acts));
                         let hover = ui.ctx().animate_bool(Id::unique(("entry-hover", e.id)), resp.hovered() || selected);
                         let painter = ui.painter();
                         if hover > 0.0 {
@@ -2806,12 +2612,12 @@ impl App {
                         if let Some(pct) = ctx_warn
                             && self.paint_context_row(ui, rect, e.id, pct)
                         {
-                            compact = Some(e.id);
+                            acts.compact = Some(e.id);
                         }
                         if budget_row > 0.0
                             && let Some(b) = self.paint_budget_row(ui, rect, e.id, ctx_row)
                         {
-                            budget_act = Some(b);
+                            acts.budget = Some(b);
                         }
                         let resp = match &e.stuck {
                             Some((label, detail)) => resp.on_hover_text(format!("{label}\n{detail}")),
@@ -2820,7 +2626,7 @@ impl App {
                         // ⌘ + clic (Ctrl + clic fuera de macOS) elige el panel para la difusión.
                         if resp.clicked() {
                             if ui.input(|i| i.modifiers.command) {
-                                orch_act = Some(orchestrate_view::OrchAct::Toggle(e.id));
+                                acts.orch = Some(orchestrate_view::OrchAct::Toggle(e.id));
                             } else {
                                 clicked = Some(e.id);
                             }
@@ -2832,41 +2638,12 @@ impl App {
         if let Some(id) = clicked {
             self.focus_pane(id);
         }
-        if let Some(a) = side_action {
-            self.apply_arrange(a);
-        }
-        if let Some(id) = review_pane {
-            self.open_review(id);
-        }
-        if let Some(id) = reader_pane {
-            self.open_reader(id);
-        }
-        if let Some(id) = flight_pane {
-            self.open_flight(id);
-        }
-        if let Some(id) = checkpoints_pane {
-            self.open_checkpoints(id);
-        }
         if let Some((root, op, task, runner)) = cauce_req {
             self.open_cauce(root, op, task, runner);
         }
-        if let Some(a) = orch_act {
-            self.apply_orch(a);
-        }
-        if let Some(e) = extra {
-            self.apply_pane_extra(e);
-        }
-        if let Some(id) = compact {
-            self.send_compact(id);
-        }
+        self.apply_card_acts(acts);
         if let Some(dir) = new_here {
             self.new_claude_here(dir);
-        }
-        if let Some(a) = stuck_act {
-            self.apply_stuck(a);
-        }
-        if let Some(b) = budget_act {
-            self.budget_apply(b);
         }
 
         let mut open_settings = false;
@@ -2941,8 +2718,8 @@ impl App {
         let mut arrange: Option<Arrange> = None;
         ui.horizontal_centered(|ui| {
             a11y_view::name_node(ui.ctx(), ui.unique_id(), Some(Role::TabList), || t("a11y.tabs").into(), None);
-            if !self.sidebar_visible || self.sidebar_on_right() {
-                ui.add_space(if IS_MAC { 72.0 } else { 0.0 });
+            if let Some(lead) = self.tabs_lead() {
+                ui.add_space(lead);
             }
             for (i, tab) in self.tabs.iter().enumerate() {
                 let name = truncate(&self.display_name(tab.focused), 26);
@@ -3504,6 +3281,14 @@ impl App {
                 })
             });
         }
+        // El foco de la terminal tiene que ser de un widget de este cuadro: si no, egui lo suelta en
+        // el siguiente (y `input` lo vuelve a pedir), y el cursor alternaba lleno/hueco en cada cuadro.
+        // Con la accesibilidad prendida lo registra el nodo del panel enfocado (`a11y_panes`).
+        if !a11y_view::a11y_active(ui.ctx())
+            && let Some((_, rect)) = rects.iter().find(|(id, _)| *id == focused)
+        {
+            ui.interact(*rect, term_id, Sense::focusable_noninteractive());
+        }
         let kb = ui.memory(|m| m.has_focus(term_id)).then_some(self.tabs[self.active].focused);
         self.a11y_panes(ui, &a11y_panes, kb);
     }
@@ -3592,6 +3377,7 @@ impl App {
         self.dev_orchestrate(t);
         self.dev_attempts(t);
         self.dev_sidebar(t);
+        self.dev_rail(t);
         self.dev_cauce();
         self.dev_stuck(t);
         self.dev_budget(t);
@@ -3608,6 +3394,7 @@ impl App {
         self.ide_dev_hooks(t);
         self.secrets_dev_hooks(t);
         self.settings_dev_hooks(t);
+        self.welcome_dev_hooks(t);
         // NICTALOPE_DEMO_PALETTE="texto": abre la barra de búsqueda con esa consulta.
         if !self.dev.palette && t > Duration::from_millis(1200) {
             self.dev.palette = true;
@@ -4213,16 +4000,7 @@ impl eframe::App for App {
         self.sync_targets();
 
         let ui_bg = self.ui.chrome;
-        // El id lleva el lado y la época: así un ancho elegido en Distribución se ve (egui recuerda el anterior).
-        let place = self.sidebar_place;
-        let id = ("sidebar", place.side, place.epoch);
-        let sidebar = if self.sidebar_on_right() { egui::Panel::right(id) } else { egui::Panel::left(id) };
-        let sidebar = sidebar
-            .resizable(true)
-            .default_size(place.width)
-            .size_range(crate::distribution::MIN_WIDTH..=crate::distribution::MAX_WIDTH)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 6)));
+        let sidebar = self.sidebar_panel(ui_bg);
         if self.cfg.ui.animations {
             let mut open = self.sidebar_visible;
             sidebar.show_collapsible(ui, &mut open, |ui| self.sidebar(ui));

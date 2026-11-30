@@ -20,6 +20,7 @@ use epaint as _;
 mod composer;
 mod config;
 mod context;
+mod cursor;
 mod daemon;
 mod distribution;
 mod finder;
@@ -57,6 +58,7 @@ mod settings;
 mod share;
 mod shell_integration;
 mod shell_marks;
+mod sidebar_rail;
 mod sixel;
 mod state;
 mod stuck;
@@ -68,6 +70,7 @@ mod underline;
 mod updates;
 mod vault;
 mod verify;
+mod welcome;
 mod workflows;
 
 fn main() -> eframe::Result {

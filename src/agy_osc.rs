@@ -43,7 +43,7 @@ impl Report {
     pub fn asks_permission(&self) -> bool {
         self.state == "blocked"
             && self.kind.as_deref() == Some("permission")
-            && !self.msg.as_deref().is_some_and(|m| m.starts_with("Trust "))
+            && !self.msg.as_deref().is_some_and(|m| ["Trust ", "Confiar "].iter().any(|p| m.starts_with(p)))
     }
 }
 
@@ -203,49 +203,160 @@ pub struct Choice {
     pub label: String,
 }
 
-/// La opción numerada de una línea (`> 1. Yes, run command`, `  4. No, cancel`).
+/// La opción numerada de una línea (`> 1. Yes, run command`, `  4. No, cancel`, `2) Sí`).
 fn choice(line: &str) -> Option<Choice> {
-    let s = line.trim_start().trim_start_matches(['>', '❯', '›', '▸']).trim_start();
+    let s = line.trim_start().trim_start_matches(['>', '❯', '›', '▸', '→']).trim_start();
     let mut chars = s.chars();
     let key = chars.next().filter(|c| ('1'..='9').contains(c))?;
-    let label = chars.as_str().strip_prefix(". ")?.trim();
+    let rest = chars.as_str();
+    let label = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))?.trim();
     (!label.is_empty()).then(|| Choice { key, label: label.to_string() })
 }
 
-/// Las opciones del prompt de permiso visible: el último bloque de líneas numeradas (desde abajo)
-/// que tenga un «Yes». Vacío si no hay prompt en pantalla.
+/// El encabezado del pedido en inglés, español y portugués (agy 1.5 solo trae inglés, pero su TUI
+/// puede traducirse). Se compara en minúsculas, al comienzo de la línea.
+const HEADERS: &[&str] = &[
+    "requesting permission for",
+    "solicitando permiso para",
+    "pidiendo permiso para",
+    "solicitud de permiso para",
+    "solicitando permissão para",
+    "pedindo permissão para",
+    "solicitação de permissão para",
+];
+
+/// La línea del encabezado del último pedido en pantalla.
+fn header(screen: &[String]) -> Option<usize> {
+    screen.iter().rposition(|l| {
+        let l = l.trim().to_lowercase();
+        HEADERS.iter().any(|h| l.starts_with(h))
+    })
+}
+
+/// La primera palabra de una opción que acepta o que rechaza (en/es/pt).
+const YES: &[&str] = &[
+    "yes",
+    "allow",
+    "approve",
+    "accept",
+    "grant",
+    "proceed",
+    "sí",
+    "si",
+    "permitir",
+    "aprobar",
+    "aceptar",
+    "autorizar",
+    "conceder",
+    "sim",
+    "aprovar",
+    "aceitar",
+];
+const NO: &[&str] = &[
+    "no", "cancel", "deny", "reject", "decline", "cancelar", "denegar", "rechazar", "negar", "não", "nao", "recusar", "rejeitar",
+];
+/// «En esta conversación»: el permiso dura lo que la conversación.
+const CONVERSATION: &[&str] = &[
+    "this conversation",
+    "this session",
+    "esta conversación",
+    "esta conversacion",
+    "esta sesión",
+    "esta sesion",
+    "esta conversa",
+    "nesta conversa",
+    "esta sessão",
+    "nesta sessão",
+    "esta sessao",
+];
+/// Lo que queda guardado en la config (esa opción nunca se elige desde la bandeja).
+const PERSIST: &[&str] = &["persist", "settings", "configuración", "configuracion", "configuração", "configuracao"];
+const ALWAYS: &[&str] = &["always", "never", "siempre", "sempre", "nunca"];
+/// Un agregado a la respuesta («Yes, and tell agy…», «Sí, y …», «Sim, e …»): no es la opción simple.
+const AND: &[&str] = &["and ", "but ", "y ", "pero ", "e ", "mas "];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sense {
+    Yes,
+    No,
+    Unknown,
+}
+
+/// Qué es una opción, solo por su texto.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Kind {
+    sense: Sense,
+    /// Sin agregados: «Yes, run command», «No, cancel», «Sí», «Cancelar».
+    plain: bool,
+    /// Vale por la conversación y no se guarda en la config.
+    conversation: bool,
+}
+
+fn kind(label: &str) -> Kind {
+    let l = label.to_lowercase();
+    let first: String = l.chars().take_while(|c| c.is_alphabetic()).collect();
+    let sense = if YES.contains(&first.as_str()) {
+        Sense::Yes
+    } else if NO.contains(&first.as_str()) {
+        Sense::No
+    } else {
+        Sense::Unknown
+    };
+    let rest = l[first.len()..].trim_start_matches([',', ' ', '-', '—', ':']);
+    let has = |words: &[&str]| words.iter().any(|w| l.contains(w));
+    let persist = has(PERSIST);
+    let conversation = has(CONVERSATION) && !persist;
+    let plain = !persist && !conversation && !has(ALWAYS) && !AND.iter().any(|a| rest.starts_with(a));
+    Kind { sense, plain, conversation }
+}
+
+/// Las opciones del prompt de permiso visible: el último bloque de líneas numeradas debajo del
+/// encabezado del pedido. Solo vale si va numerado 1, 2, 3… sin saltos y tiene al menos una opción
+/// que acepta y una que rechaza; si no (otro idioma, otra pantalla), vacío: no se manda nada.
 pub fn choices(screen: &[String]) -> Vec<Choice> {
+    let Some(start) = header(screen) else { return Vec::new() };
     let mut block: Vec<Choice> = Vec::new();
-    for line in screen.iter().rev() {
+    for line in screen[start + 1..].iter().rev() {
         match choice(line) {
             Some(c) => block.push(c),
-            None if !block.is_empty() => {
-                if block.iter().any(|c| c.label.starts_with("Yes")) {
-                    break;
-                }
-                block.clear();
-            }
+            None if !block.is_empty() => break,
             None => {}
         }
     }
     block.reverse();
-    if block.iter().any(|c| c.label.starts_with("Yes")) { block } else { Vec::new() }
+    let numbered = block.len() >= 2 && block.iter().zip('1'..='9').all(|(c, k)| c.key == k);
+    let kinds: Vec<Kind> = block.iter().map(|c| kind(&c.label)).collect();
+    let both = kinds.iter().any(|k| k.sense == Sense::Yes) && kinds.iter().any(|k| k.sense == Sense::No);
+    if numbered && both { block } else { Vec::new() }
+}
+
+/// La única opción que cumple `f`; `None` si no hay ninguna o hay varias (no hay certeza).
+fn only(choices: &[Choice], f: impl Fn(&Kind) -> bool) -> Option<&Choice> {
+    let mut found = choices.iter().filter(|c| f(&kind(&c.label)));
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
 }
 
 /// La tecla para la decisión de la bandeja (`allow`, `session` o `deny`). `None` si el prompt no
-/// tiene esa opción (entonces no se manda nada y se responde en la TUI).
+/// tiene esa opción o no se sabe cuál es: entonces no se manda nada y se responde en la TUI.
 pub fn key_for(decision: &str, choices: &[Choice]) -> Option<char> {
-    let yes = || choices.iter().find(|c| c.label.starts_with("Yes"));
+    let allow = || only(choices, |k| k.sense == Sense::Yes && k.plain);
     let pick = match decision {
-        "allow" => yes(),
-        "session" => choices
-            .iter()
-            .find(|c| {
-                let l = c.label.to_lowercase();
-                l.starts_with("yes") && (l.contains("this conversation") || l.contains("this session"))
-            })
-            .or_else(yes),
-        _ => choices.iter().find(|c| c.label.starts_with("No")),
+        "allow" => allow(),
+        "session" => {
+            let yes_here = |k: &Kind| k.sense == Sense::Yes && k.conversation;
+            if choices.iter().any(|c| yes_here(&kind(&c.label))) {
+                only(choices, yes_here)
+            } else {
+                // Sin «en esta conversación», la sesión es un permitir.
+                allow()
+            }
+        }
+        _ => {
+            let plain_no = |k: &Kind| k.sense == Sense::No && k.plain;
+            // Con varias que rechazan sin agregados, la de rechazo es la última.
+            only(choices, plain_no).or_else(|| choices.last().filter(|c| plain_no(&kind(&c.label))))
+        }
     };
     pick.map(|c| c.key)
 }
@@ -253,7 +364,7 @@ pub fn key_for(decision: &str, choices: &[Choice]) -> Option<char> {
 /// Herramienta y pedido del detalle del aviso («Approve Bash: wc -c README.md» → `Bash`, `wc -c …`).
 fn split_msg(msg: &str) -> (String, String) {
     let m = msg.trim();
-    let m = m.strip_prefix("Approve ").unwrap_or(m);
+    let m = ["Approve ", "Aprobar ", "Aprovar "].iter().find_map(|p| m.strip_prefix(p)).unwrap_or(m);
     match m.split_once(": ") {
         Some((tool, what)) if !tool.is_empty() && tool.len() <= 32 => (tool.to_string(), what.trim().to_string()),
         _ => ("agy".to_string(), m.to_string()),
@@ -261,9 +372,9 @@ fn split_msg(msg: &str) -> (String, String) {
 }
 
 /// Lo que el prompt visible de agy pide aprobar: las líneas que siguen a «Requesting permission
-/// for:» hasta la primera vacía (un comando largo ocupa varias). `None` si no está en pantalla.
+/// for:» (o su traducción) hasta la primera vacía (un comando largo ocupa varias). `None` si no está en pantalla.
 pub fn requested(screen: &[String]) -> Option<String> {
-    let start = screen.iter().rposition(|l| l.trim().starts_with("Requesting permission for"))?;
+    let start = header(screen)?;
     let lines: Vec<&str> =
         screen[start + 1..].iter().map(|l| l.trim()).take_while(|l| !l.is_empty() && choice(l).is_none()).collect();
     let what = lines.join(" ");
@@ -447,5 +558,103 @@ mod tests {
         assert!(still_asks("wc -c README.md", &prompt_screen()));
         assert!(!still_asks("wc -c README.md", &screen));
         assert!(!still_asks("wc -c README.md", &prompt_screen()[..3]));
+    }
+
+    fn lines(s: &[&str]) -> Vec<String> {
+        s.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// El prompt de un comando traducido al español.
+    fn spanish_screen() -> Vec<String> {
+        lines(&[
+            "Solicitando permiso para:",
+            "   wc -c README.md",
+            "",
+            "¿Ejecutar este comando?",
+            "❯ 1. Sí, ejecutar el comando",
+            "  2. Sí, y permitir siempre en esta conversación los comandos que empiecen con 'wc'",
+            "  3. Sí, y permitir siempre los comandos que empiecen con 'wc' (Persistir en settings.json)",
+            "  4. No, y decirle a agy qué hacer",
+            "  5. No, cancelar",
+            "",
+            "esc para cancelar",
+        ])
+    }
+
+    /// El mismo prompt en portugués, con el rechazo como «Cancelar» y numerado con paréntesis.
+    fn portuguese_screen() -> Vec<String> {
+        lines(&[
+            "Solicitando permissão para:",
+            "   wc -c README.md",
+            "",
+            "Executar este comando?",
+            "> 1) Sim, executar o comando",
+            "  2) Sim, e sempre permitir nesta conversa comandos que começam com 'wc'",
+            "  3) Sim, e sempre permitir comandos que começam com 'wc' (Persistir em settings.json)",
+            "  4) Cancelar",
+        ])
+    }
+
+    #[test]
+    fn reads_the_prompt_in_spanish_english_and_portuguese() {
+        let cases =
+            [(prompt_screen(), ['1', '2', '4']), (spanish_screen(), ['1', '2', '5']), (portuguese_screen(), ['1', '2', '4'])];
+        for (screen, [allow, session, deny]) in cases {
+            let c = choices(&screen);
+            assert!(!c.is_empty(), "{screen:?}");
+            assert_eq!(key_for("allow", &c), Some(allow), "{screen:?}");
+            assert_eq!(key_for("session", &c), Some(session), "{screen:?}");
+            assert_eq!(key_for("deny", &c), Some(deny), "{screen:?}");
+            assert_eq!(requested(&screen).as_deref(), Some("wc -c README.md"));
+            assert!(still_asks("wc -c README.md", &screen));
+        }
+        // El rechazo con varias opciones «No» de agy («No, and always deny…»): la simple.
+        let mut screen = prompt_screen();
+        screen[10] = "  4. No, and always deny for commands that start with 'wc'".into();
+        screen.insert(11, "  5. No, cancel".into());
+        assert_eq!(key_for("deny", &choices(&screen)), Some('5'));
+        // Aviso traducido: se quita «Aprobar» y la confianza en la carpeta sigue sin entrar.
+        assert_eq!(split_msg("Aprobar Bash: wc -c README.md"), ("Bash".into(), "wc -c README.md".into()));
+        let trust = Report {
+            state: "blocked".into(),
+            kind: Some("permission".into()),
+            app: None,
+            msg: Some("Confiar nesta pasta?".into()),
+        };
+        assert!(!trust.asks_permission());
+    }
+
+    #[test]
+    fn an_ambiguous_prompt_sends_nothing() {
+        let none = |screen: &[String]| ["allow", "session", "deny"].map(|d| key_for(d, &choices(screen)));
+        // Otro idioma: no se sabe qué número es cada opción.
+        let german = lines(&["Requesting permission for:", "   ls", "", "> 1. Ja, ausführen", "  2. Nein, abbrechen"]);
+        assert_eq!(none(&german), [None; 3]);
+        // Dos opciones que aceptan sin agregados: ¿cuál es «permitir»? Ninguna; el rechazo sí es claro.
+        let twice =
+            lines(&["Solicitando permiso para:", "   ls", "", "> 1. Sí, ejecutar", "  2. Sí, ejecutar otra vez", "  3. No"]);
+        assert_eq!(key_for("allow", &choices(&twice)), None);
+        assert_eq!(key_for("session", &choices(&twice)), None);
+        assert_eq!(key_for("deny", &choices(&twice)), Some('3'));
+        // Numeración con saltos (se cortó la pantalla) o sin rechazo: nada.
+        let gap = lines(&["Requesting permission for:", "   ls", "", "> 1. Yes", "  3. No"]);
+        assert_eq!(none(&gap), [None; 3]);
+        let no_deny = lines(&["Requesting permission for:", "   ls", "", "> 1. Yes", "  2. Yes, and always allow"]);
+        assert_eq!(none(&no_deny), [None; 3]);
+        // Las opciones sin el encabezado del pedido (otra lista en pantalla): nada.
+        let no_header = lines(&["> 1. Yes, run command", "  2. No, cancel"]);
+        assert_eq!(none(&no_header), [None; 3]);
+        // Dos opciones «en esta conversación»: la sesión no se elige.
+        let two_sessions = lines(&[
+            "Pidiendo permiso para:",
+            "   ls",
+            "",
+            "> 1. Sí",
+            "  2. Sí, y permitir siempre 'ls' en esta conversación",
+            "  3. Sí, y permitir siempre la herramienta en esta sesión",
+            "  4. No",
+        ]);
+        assert_eq!(key_for("session", &choices(&two_sessions)), None);
+        assert_eq!(key_for("allow", &choices(&two_sessions)), Some('1'));
     }
 }

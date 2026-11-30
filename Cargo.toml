@@ -62,7 +62,12 @@ rustix-openpty = "0.2.0"
 # app de antes y pantalla del ratón), con las versiones que ya trae eframe.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAppearance", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSVisualEffectView", "NSWorkspace", "libc", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSAppearance", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSVisualEffectView", "NSWorkspace", "libc", "objc2-core-foundation"] }
+
+# Windows 11: fondo del sistema (Acrylic o Mica) detrás de la ventana translúcida y la build de Windows.
+# La misma versión y las mismas features que ya activan eframe, arboard y compañía: no suma compilaciones.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
 
 # Linux: ventana nativa en X11 y Wayland, y el portal GlobalShortcuts por D-Bus (zbus ya venía en el árbol).
 [target.'cfg(target_os = "linux")'.dependencies]

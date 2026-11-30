@@ -168,7 +168,7 @@ nictalope plugin list             # también: approve | enable | disable | revok
 ![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
 
 ### Terminal rápida con un atajo global
-Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux funciona en X11 y en Wayland (mediante el portal XDG `GlobalShortcuts`).
+Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux funciona en X11 y en Wayland (mediante el portal XDG `GlobalShortcuts`). Baja y sube deslizándose en 180 ms (respeta «Reducir movimiento» de macOS; `[quick_terminal] animate = false` la saca de una).
 
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
@@ -179,6 +179,10 @@ Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una 
 
 ![Distribución Destacado con tres paneles y la galería de distribuciones](docs/img/layouts.png)
 
+**Compacto** deja el sidebar como un riel de solo íconos (`[sidebar] style = "rail"`, `⌘⌥B` alterna con el normal): una fila por panel con el ícono del agente en el color de su estado (trabajando, esperándote, listo, atascado, contexto alto, pide permiso), un punto si te necesita y la tarjeta completa en el tooltip; respeta el lado (`side`) y la transparencia.
+
+![Riel de solo íconos con siete paneles en estados distintos: inactivo, trabajando, pide permiso, listo, contexto alto, atascado y esperando](docs/img/sidebar-rail.png)
+
 ### Horario y modo despierto
 Las ventanas de 5 h del modelo empiezan con tu primer mensaje. Con `[[schedule]]`, nictalope manda uno corto a la hora programada: en `mode = "oneshot"` lanza un proceso barato sin herramientas ni MCP (`claude -p` con haiku, respetando el perfil); en `mode = "pane"` abre un panel nuevo en esa carpeta sin tocar paneles existentes. Si la app estaba cerrada o el equipo dormido y pasó `grace_mins`, queda «saltado» (no dispara tarde), y con varias ventanas abiertas solo una ejecuta. La vista **Horario** (`⌘P` o Ajustes › Horario) muestra tu jornada, las ventanas de 5 h, la próxima corrida y «Probar ahora»; en CLI: `nictalope schedule list | run <nombre o id>`.
 
@@ -187,10 +191,11 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 ![Horario con la jornada y las ventanas de 5 h](docs/img/schedule.png)
 
 ### Transparencia, temas, mascotas, idiomas y lector de pantalla
-- **Fondo translúcido:** `[window] opacity` de `0.3` a `1.0` (0–70 % de transparencia en Ajustes › Ventana) manteniendo el texto opaco; en macOS `blur = true` desenfoca el fondo en vivo, y en Linux/Windows bajar de `1.0` la primera vez pide reiniciar.
+- **Fondo translúcido:** `[window] opacity` de `0.3` a `1.0` (0–70 % de transparencia en Ajustes › Ventana) manteniendo el texto opaco; `blur = true` desenfoca el fondo en macOS y en Windows 11 22H2+ (Acrylic o Mica con `[window] backdrop`; en Windows 10 y Linux solo hay opacidad), y en Linux/Windows activarlo o bajar de `1.0` la primera vez pide reiniciar.
 - **8 temas en vivo (`⌘⌥T`):** `nictalope` (por defecto), `grafito`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord` y `github-light`, combinables con `[colors]`.
 - **13 mascotas en pixel art:** `buho`, `gato`, `zorro`, `fantasma`, `robot`, `perro`, `pinguino`, `rana`, `pulpo`, `capibara`, `ajolote`, `mapache` y `dragon`. Reaccionan al estado de los agentes, tienen voz propia al hacerles clic y admiten diseños propios en `[[pet.custom]]`.
-- **Bienvenida e idiomas:** español, inglés y portugués (`[ui] language`).
+- **Bienvenida en cuatro pasos e idiomas:** idioma (español, inglés o portugués, `[ui] language`) y lo que hace la app con el atajo de tu plataforma, diseño con vista previa en vivo, mascota y un botón por cada agente instalado (Claude Code, Codex, `agy`, opencode, Gemini). Vuelve con `⌘P` › *Ver la bienvenida otra vez*.
+- **Cursor quieto:** el cursor no parpadea ni titila aunque el programa lo esconda y lo muestre a cada rato (un spinner); `[terminal] cursor_blink = true` lo hace parpadear suave, cada 530 ms, y se queda fijo mientras escribes.
 - **Accesibilidad:** expone cada panel y control a VoiceOver, Narrador y Orca mediante AccessKit (`[ui] accessibility = "auto" | "on" | "off"`), respetando los secretos tapados.
 
 ![Ventana translúcida que deja ver lo que hay detrás](docs/img/translucent.png)
@@ -199,7 +204,7 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 
 <p align="center"><img src="docs/img/pets.png" width="520" alt="Las trece mascotas en pixel art, dormidas en el pie del sidebar"></p>
 
-![Pantalla de bienvenida](docs/img/welcome.png)
+![Primer paso de la bienvenida: idioma y lo que hace nictalope, con sus atajos](docs/img/welcome.png)
 
 ## Qué hace hoy
 
@@ -264,7 +269,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 
 ### Primer uso, actualizar y desinstalar
 
-1. Abre **nictalope** (Spotlight/Launchpad, menú de aplicaciones o Menú Inicio), elige idioma, tema y mascota en la bienvenida y fíjala en el Dock o la barra de tareas.
+1. Abre **nictalope** (Spotlight/Launchpad, menú de aplicaciones o Menú Inicio), elige idioma, diseño y mascota en la bienvenida, abre tu agente desde el último paso y fíjala en el Dock o la barra de tareas.
 2. Ajusta todo desde **⚙ Ajustes** (`⌘,` / `Ctrl+Shift+,`) o editando `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` en Windows) con `⌘⌥,` / `Ctrl+Shift+Alt+,`.
 3. **Actualizar:** la app avisa cuando sale un release nuevo. Si compilaste: `cd nictalope && git pull && ./scripts/install.sh` (Windows: `git pull; .\scripts\install.ps1`).
 4. **Desinstalar** (las conversaciones viven en `~/.claude` y similares, no se tocan):
@@ -297,6 +302,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 | Pestaña siguiente / anterior | `⌃Tab` / `⌃⇧Tab` (o `⌘⇧]` / `⌘⇧[`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` (o `Ctrl+Shift+Alt+]` / `[`) |
 | Ir a la pestaña 1–9 | `⌘1` … `⌘9` | `Alt+1` … `Alt+9` |
 | Mostrar u ocultar sidebar | `⌘B` | `Ctrl+Shift+B` |
+| Sidebar de solo íconos o normal | `⌘⌥B` | `Ctrl+Shift+Alt+B` |
 | Barra de búsqueda | `Ctrl+Espacio` o `⌘P` | `Ctrl+Espacio` o `Ctrl+Shift+P` |
 | Buscar en el historial | `⌘F` | `Ctrl+Shift+F` |
 | Selección rápida | `⌘E` | `Ctrl+Shift+E` |

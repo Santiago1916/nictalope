@@ -291,6 +291,8 @@ pub struct Pane {
     ctx: egui::Context,
     /// Celda en píxeles de pantalla con que se informó el último tamaño al PTY.
     cell_px: Vec2,
+    /// Cursor con histéresis y parpadeo (ver cursor.rs); `paint` toma `&self`.
+    cursor: std::sync::Mutex<crate::cursor::Cursor>,
 }
 
 /// Lo que mueve el `EventLoop` de un panel: un PTY propio o uno que vive en el daemon.
@@ -468,6 +470,7 @@ impl Pane {
             mono_glyphs: Default::default(),
             ctx,
             cell_px: Vec2::ZERO,
+            cursor: std::sync::Mutex::new(crate::cursor::Cursor::new(cfg.terminal.cursor_blink)),
         })
     }
 
@@ -675,6 +678,11 @@ impl Pane {
         self.term.lock().scroll_to_point(point);
     }
 
+    /// `[terminal] cursor_blink` al recargar la config.
+    pub fn set_cursor_blink(&self, blink: bool) {
+        self.cursor.lock().unwrap_or_else(|e| e.into_inner()).blink = blink;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, view: View) {
         // Translúcido: el fondo ya lo pintó el panel central una sola vez (si se apilara, sería más opaco).
@@ -683,7 +691,26 @@ impl Pane {
         }
         let term = self.term.lock();
         let mut mono_cache = self.mono_glyphs.lock().unwrap_or_else(|e| e.into_inner());
-        paint_term(&term, painter, rect, cell, font, glyph_h, theme, view, &mut mono_cache, || {
+        // El cursor que se dibuja sale de lo que pide el programa con histéresis (ver cursor.rs).
+        let mut cursor_filter = |raw: crate::cursor::Raw| {
+            let now = Instant::now();
+            let (look, wake) = self.cursor.lock().unwrap_or_else(|e| e.into_inner()).update(raw, now, self.last_input);
+            if let Some(w) = wake {
+                painter.ctx().request_repaint_after(w);
+            }
+            if crate::cursor::debug_enabled() {
+                static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+                let t = now.saturating_duration_since(*T0.get_or_init(|| now)).as_millis();
+                let drawn =
+                    look.map_or("none".to_string(), |l| format!("{:?}/{}", l.shape, if l.focused { "lleno" } else { "hueco" }));
+                eprintln!(
+                    "cursor-debug t={t} pane={} focused={} show={} shape={:?} drawn={drawn}",
+                    self.id, raw.focused, raw.visible, raw.shape
+                );
+            }
+            look
+        };
+        paint_term(&term, painter, rect, cell, font, glyph_h, theme, view, &mut mono_cache, Some(&mut cursor_filter), || {
             // Las imágenes van encima del texto (sus celdas son espacios) y debajo del cursor.
             self.paint_images(painter, rect, cell, &term);
         });
@@ -838,6 +865,8 @@ fn paint_term<T: EventListener>(
     theme: &Theme,
     view: View,
     mono_cache: &mut MonoGlyphCache,
+    // Lo que pide el programa → lo que se dibuja (histéresis por panel). `None` = tal cual (tests).
+    cursor_filter: Option<&mut dyn FnMut(crate::cursor::Raw) -> Option<crate::cursor::Look>>,
     paint_overlays: impl FnOnce(),
 ) {
     let View { focused, marks, hidden } = view;
@@ -846,10 +875,19 @@ fn paint_term<T: EventListener>(
     let text_dy = ((cell.y - glyph_h) / 2.0).max(0.0);
     let cell_pos = |line: i32, col: usize| pos2(rect.left() + col as f32 * cell.x, rect.top() + line as f32 * cell.y);
 
-    let cursor = content.cursor;
-    let cursor_line = cursor.point.line.0 + offset;
-    let cursor_col = cursor.point.column.0;
-    let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR) && cursor.shape != CursorShape::Hidden;
+    let raw = crate::cursor::Raw {
+        visible: content.mode.contains(TermMode::SHOW_CURSOR) && content.cursor.shape != CursorShape::Hidden,
+        shape: content.cursor.shape,
+        point: content.cursor.point,
+        focused,
+    };
+    let look = match cursor_filter {
+        Some(f) => f(raw),
+        None => raw.visible.then_some(crate::cursor::Look { shape: raw.shape, point: raw.point, focused: raw.focused }),
+    };
+    let show_cursor = look.is_some();
+    let cursor_line = look.map_or(-1, |l| l.point.line.0 + offset);
+    let cursor_col = look.map_or(0, |l| l.point.column.0);
     let mut cursor_char = (' ', theme.bg);
     // Emoji a color (`None` si está apagado): la fuente ya del tamaño que cabe en dos celdas.
     let emoji = crate::glyphs::emoji_font(painter.ctx(), font, cell);
@@ -935,10 +973,13 @@ fn paint_term<T: EventListener>(
     grouper.flush(&mut emit);
     paint_overlays();
 
-    if show_cursor && cursor_line >= 0 && (cursor_line as usize) < term.screen_lines() {
+    if let Some(look) = look
+        && cursor_line >= 0
+        && (cursor_line as usize) < term.screen_lines()
+    {
         let p = cell_pos(cursor_line, cursor_col);
         let r = Rect::from_min_size(p, cell);
-        match (focused, cursor.shape) {
+        match (look.focused, look.shape) {
             (true, CursorShape::Block) => {
                 painter.rect_filled(r, 1.0, theme.cursor);
                 if cursor_char.0 != ' ' {
@@ -1494,6 +1535,7 @@ mod tests {
                 &theme,
                 View { focused: false, marks: &[], hidden: &[] },
                 &mut cache,
+                None,
                 || {},
             );
         });
