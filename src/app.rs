@@ -611,7 +611,19 @@ impl App {
     fn pet_summary(&self) -> String {
         let count = |s: Status| self.panes.values().filter(|p| p.status == s).count();
         let (w, d, q) = (count(Status::Working), count(Status::Done), count(Status::Waiting));
-        let tokens: u64 = self.procs.values().filter_map(|p| p.claude.as_ref()).map(|c| c.total_tokens).sum();
+        let tokens: u64 = self
+            .panes
+            .keys()
+            .map(|id| {
+                self.procs
+                    .get(id)
+                    .and_then(|p| p.claude.as_ref())
+                    .map(|c| c.total_tokens)
+                    .filter(|&n| n > 0)
+                    .or_else(|| self.panes.get(id).and_then(|p| p.hook.as_ref()).and_then(|h| h.quota.total_tokens))
+                    .unwrap_or(0)
+            })
+            .sum();
         let mut parts = Vec::new();
         if w > 0 {
             parts.push(tf("pet.working", &[("n", &w.to_string())]));
@@ -1759,23 +1771,78 @@ impl App {
                 };
                 q.five_hour = window("five_hour");
                 q.seven_day = window("seven_day");
-                // Aviso una vez por ventana al pasar el 80 %.
-                let now_s = crate::flight::now_ms() / 1000;
-                self.quota_warned.retain(|&(_, r)| r == 0 || r >= now_s);
-                for (key, label, value) in [("5h", "quota.window5", q.five_hour), ("7d", "quota.window7", q.seven_day)] {
-                    if let Some((pct, reset)) = value
-                        && pct >= 80.0
-                        && !self.quota_warned.contains(&(key, reset))
-                    {
-                        self.quota_warned.push((key, reset));
-                        let msg = tf("quota.warn", &[("p", &format!("{pct:.0}")), ("w", t(label)), ("t", &until(reset))]);
-                        self.toast(msg.clone());
-                        if !window_focused {
-                            platform::notify("nictalope", &msg);
+                let (five, seven) = (q.five_hour, q.seven_day);
+                self.warn_rate_limits(window_focused, five, seven);
+                self.budget_observe(ev.pane, pay["session_id"].as_str(), cost, window_focused);
+            }
+            "AgentUsage" => {
+                let sid = pay["session_id"].as_str();
+                if h.usage.ensure_session(sid) {
+                    h.quota = crate::pane::Quota::default();
+                    if let Some(s) = sid {
+                        p.session_id = Some(s.to_string());
+                    }
+                }
+                let parse_tok = |v: &serde_json::Value| crate::metrics::Tokens {
+                    input: v["input"].as_u64().unwrap_or(0),
+                    cache_read: v["cache_read"].as_u64().unwrap_or(0),
+                    cache_write: v["cache_write"].as_u64().unwrap_or(0),
+                    cache_write_1h: 0,
+                    output: v["output"].as_u64().unwrap_or(0),
+                    messages: 1,
+                };
+                match pay["mode"].as_str() {
+                    Some("delta") => {
+                        let key = pay["key"].as_str().unwrap_or("");
+                        if key.is_empty() || (h.usage.seen.len() < 4096 && h.usage.seen.insert(key.to_string())) {
+                            h.usage.deltas.add(&parse_tok(&pay["tokens"]));
+                        }
+                    }
+                    _ => {
+                        if pay["tokens"].is_object() {
+                            let snap = parse_tok(&pay["tokens"]);
+                            if h.usage.seen.is_empty() && h.usage.base.total() == 0 {
+                                h.usage.base = snap;
+                            }
+                            h.usage.snapshot = snap;
                         }
                     }
                 }
-                self.budget_observe(ev.pane, pay["session_id"].as_str(), cost, window_focused);
+                let q = &mut h.quota;
+                if let Some(m) = pay["model"].as_str().filter(|m| !m.is_empty()) {
+                    q.model = Some(m.to_string());
+                }
+                let eff = h.usage.effective();
+                if let Some(tot) =
+                    pay["total_tokens"].as_u64().map(|t| t.max(eff.total())).or_else(|| (eff.total() > 0).then_some(eff.total()))
+                {
+                    q.total_tokens = Some(q.total_tokens.unwrap_or(0).max(tot));
+                }
+                if let Some(ctx) = pay["context_tokens"].as_u64() {
+                    q.context_tokens = Some(ctx);
+                    if let Some(win) = pay["context_window"].as_u64().filter(|&w| w > 0) {
+                        q.context_pct = Some(ctx as f64 / win as f64 * 100.0);
+                    }
+                }
+                if let Some(c) = pay["cost_usd"].as_f64() {
+                    q.cost_usd = Some(c);
+                } else if eff.total() > 0
+                    && let Some(price) = q.model.as_deref().and_then(|m| crate::metrics::price_for(m, &self.cfg.metrics.prices))
+                {
+                    q.cost_usd = Some(eff.cost(&price));
+                }
+                let window = |w: &str| -> Option<(f64, i64)> {
+                    Some((pay[w]["used_percentage"].as_f64()?, pay[w]["resets_at"].as_i64().unwrap_or(0)))
+                };
+                if let Some(w) = window("five_hour") {
+                    q.five_hour = Some(w);
+                }
+                if let Some(w) = window("seven_day") {
+                    q.seven_day = Some(w);
+                }
+                let (cost, five, seven) = (q.cost_usd, q.five_hour, q.seven_day);
+                self.warn_rate_limits(window_focused, five, seven);
+                self.budget_observe(ev.pane, sid, cost, window_focused);
             }
             _ => {}
         }
@@ -1788,6 +1855,25 @@ impl App {
             self.on_agent_stop(ev.pane);
             self.attempts_on_stop(ev.pane);
             self.verify_on_stop(ev.pane, stop_cwd);
+        }
+    }
+
+    fn warn_rate_limits(&mut self, window_focused: bool, five: Option<(f64, i64)>, seven: Option<(f64, i64)>) {
+        // Aviso una vez por ventana al pasar el 80 %.
+        let now_s = crate::flight::now_ms() / 1000;
+        self.quota_warned.retain(|&(_, r)| r == 0 || r >= now_s);
+        for (key, label, value) in [("5h", "quota.window5", five), ("7d", "quota.window7", seven)] {
+            if let Some((pct, reset)) = value
+                && pct >= 80.0
+                && !self.quota_warned.contains(&(key, reset))
+            {
+                self.quota_warned.push((key, reset));
+                let msg = tf("quota.warn", &[("p", &format!("{pct:.0}")), ("w", t(label)), ("t", &until(reset))]);
+                self.toast(msg.clone());
+                if !window_focused {
+                    platform::notify("nictalope", &msg);
+                }
+            }
         }
     }
 
@@ -2962,16 +3048,22 @@ impl App {
                         ui.label(self.budget_cost_text(id, c));
                     }
                 }
-                if let Some(c) = proc.and_then(|x| x.claude.as_ref()) {
-                    if c.total_tokens > 0 {
-                        ui.label(small(format!("Σ {} tokens ·", fmt_tokens(c.total_tokens))));
-                    }
-                    if let Some(t) = c.context_tokens {
-                        ui.label(RichText::new(tf("status.context", &[("n", &fmt_tokens(t))])).size(11.0).color(self.ui.accent));
-                    }
-                    if let Some(m) = &c.model {
-                        ui.label(small(format!("{m} ·")));
-                    }
+                let claude = proc.and_then(|x| x.claude.as_ref());
+                let q = p.hook.as_ref().map(|h| &h.quota);
+                let total_tokens = claude
+                    .map(|c| c.total_tokens)
+                    .filter(|&n| n > 0)
+                    .or_else(|| q.and_then(|q| q.total_tokens).filter(|&n| n > 0));
+                let context_tokens = claude.and_then(|c| c.context_tokens).or_else(|| q.and_then(|q| q.context_tokens));
+                let model = claude.and_then(|c| c.model.as_deref()).or_else(|| q.and_then(|q| q.model.as_deref()));
+                if let Some(n) = total_tokens {
+                    ui.label(small(format!("Σ {} tokens ·", fmt_tokens(n))));
+                }
+                if let Some(t) = context_tokens {
+                    ui.label(RichText::new(tf("status.context", &[("n", &fmt_tokens(t))])).size(11.0).color(self.ui.accent));
+                }
+                if let Some(m) = model {
+                    ui.label(small(format!("{m} ·")));
                 }
                 if let Some(e) = &self.error {
                     kit.error(ui, e);

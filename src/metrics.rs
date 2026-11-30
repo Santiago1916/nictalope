@@ -85,6 +85,7 @@ impl From<PriceConfig> for Price {
 
 /// (prefijo del modelo, entrada, salida, lectura de caché). Las escrituras de caché son 1,25× y 2×
 /// la entrada. Haiku 5.5: el precio de prompts de hasta 100K tokens; su lectura de caché es estimada.
+/// Incluye también los precios públicos de OpenAI (Codex) y Google Gemini (agy / opencode).
 const BUILTIN: &[(&str, f64, f64, f64)] = &[
     ("claude-fable-5-2", 8.0, 40.0, 0.20),
     ("claude-fable-5-1", 10.0, 50.0, 0.25),
@@ -112,6 +113,30 @@ const BUILTIN: &[(&str, f64, f64, f64)] = &[
     ("claude-3-5-haiku", 0.80, 4.0, 0.08),
     ("claude-3-opus", 15.0, 75.0, 1.50),
     ("claude-3-haiku", 0.25, 1.25, 0.03),
+    // OpenAI / Codex
+    ("gpt-5-nano", 0.05, 0.40, 0.005),
+    ("gpt-5-mini", 0.25, 2.00, 0.025),
+    ("gpt-5.4", 2.50, 15.00, 0.25),
+    ("gpt-5.3", 1.75, 14.00, 0.175),
+    ("gpt-5.2", 1.75, 14.00, 0.175),
+    ("gpt-5.1", 1.25, 10.00, 0.125),
+    ("gpt-5", 1.25, 10.00, 0.125),
+    ("gpt-4.1-nano", 0.10, 0.40, 0.025),
+    ("gpt-4.1-mini", 0.40, 1.60, 0.10),
+    ("gpt-4.1", 2.00, 8.00, 0.50),
+    ("gpt-4o-mini", 0.15, 0.60, 0.075),
+    ("gpt-4o", 2.50, 10.00, 1.25),
+    ("codex-mini", 1.50, 6.00, 0.375),
+    ("o4-mini", 1.10, 4.40, 0.275),
+    ("o3-mini", 1.10, 4.40, 0.55),
+    ("o3", 2.00, 8.00, 0.50),
+    ("o1", 15.00, 60.00, 7.50),
+    // Google Gemini
+    ("gemini-3-pro", 2.00, 12.00, 0.20),
+    ("gemini-3-flash", 0.50, 3.00, 0.05),
+    ("gemini-2.5-pro", 1.25, 10.00, 0.125),
+    ("gemini-2.5-flash-lite", 0.10, 0.40, 0.01),
+    ("gemini-2.5-flash", 0.30, 2.50, 0.03),
 ];
 
 /// Sufijo con el que se guardan las respuestas en modo rápido (cuestan el doble).
@@ -129,16 +154,19 @@ pub fn price_for(model: &str, custom: &HashMap<String, PriceConfig>) -> Option<P
         None => (model, false),
     };
     let lower = model.to_lowercase();
-    // Bedrock / Vertex: «us.anthropic.claude-...», «claude-...@fecha».
-    let model = lower.find("claude").map(|i| &lower[i..]).unwrap_or(&lower);
+    // Bedrock / Vertex / OpenCode: «us.anthropic.claude-...», «openai/gpt-5.4», «models/gemini-...».
+    let bare = lower.find("claude").map(|i| &lower[i..]).or_else(|| lower.rsplit_once('/').map(|(_, m)| m)).unwrap_or(&lower);
     let mine = custom
         .iter()
-        .filter(|(p, _)| covers(model, &p.to_lowercase()))
+        .filter(|(p, _)| {
+            let p = p.to_lowercase();
+            covers(&lower, &p) || covers(bare, &p)
+        })
         .max_by_key(|(p, _)| p.len())
         .map(|(_, c)| Price::from(*c));
     let price =
         mine.or_else(|| {
-            BUILTIN.iter().filter(|(p, ..)| covers(model, p)).max_by_key(|(p, ..)| p.len()).map(|&(_, input, output, read)| {
+            BUILTIN.iter().filter(|(p, ..)| covers(bare, p)).max_by_key(|(p, ..)| p.len()).map(|&(_, input, output, read)| {
                 Price { input, output, cache_write: input * 1.25, cache_write_1h: input * 2.0, cache_read: read }
             })
         })?;
@@ -1286,5 +1314,20 @@ mod tests {
         let west = report(&back.snapshot(), Dim::Day, Some(2), now, &HashMap::new(), &|_| -12 * HOUR);
         assert_eq!(west.lines[0].key, "2026-11-28");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn prices_cover_codex_gemini_and_provider_prefixes() {
+        let none = HashMap::new();
+        assert_eq!(price_for("gpt-5.4", &none).unwrap().input, 2.50);
+        assert_eq!(price_for("openai/gpt-5-codex", &none).unwrap().input, 1.25);
+        assert_eq!(price_for("gpt-5-mini-2026-08-01", &none).unwrap().input, 0.25);
+        assert_eq!(price_for("o4-mini", &none).unwrap().output, 4.40);
+        assert_eq!(price_for("models/gemini-2.5-pro", &none).unwrap().input, 1.25);
+        assert_eq!(price_for("google/gemini-2.5-flash-lite", &none).unwrap().input, 0.10);
+        assert!(price_for("gemini-4-argon-high", &none).is_none());
+        let mut custom = HashMap::new();
+        custom.insert("gemini-4".into(), PriceConfig { input: 1.5, output: 8.0, cache_read: Some(0.15), ..Default::default() });
+        assert_eq!(price_for("gemini-4-argon-high", &custom).unwrap().output, 8.0);
     }
 }
