@@ -335,6 +335,8 @@ pub struct TerminalConfig {
     pub kitty_keyboard: bool,
     /// Miniatura de las imágenes pegadas junto a su marcador (`[Image #1]`). Ver pasted_images.rs.
     pub image_previews: bool,
+    /// Tira inferior con las miniaturas de las imágenes pegadas mientras el prompt sigue sin enviar.
+    pub image_strip: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -464,6 +466,7 @@ impl Default for TerminalConfig {
             editor: None,
             kitty_keyboard: true,
             image_previews: true,
+            image_strip: true,
         }
     }
 }
@@ -754,6 +757,7 @@ close_on_exit = true
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
 kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
 image_previews = true           # miniatura de las imágenes pegadas junto a su [Image #1]; pasar el ratón la agranda
+image_strip = true              # tira inferior con las imágenes pegadas mientras el prompt sigue sin enviar
 # editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
 
 # Daemon: los procesos de los paneles siguen vivos al cerrar la ventana (macOS y Linux; en Windows
@@ -1013,6 +1017,13 @@ mod tests {
         assert_eq!(cfg.font.ligatures, d.font.ligatures);
         assert_eq!(cfg.font.color_emoji, d.font.color_emoji);
         assert_eq!(cfg.terminal.option_as_alt, d.terminal.option_as_alt);
+        assert_eq!(cfg.terminal.image_previews, d.terminal.image_previews);
+        assert_eq!(cfg.terminal.image_strip, d.terminal.image_strip);
+        assert!(d.terminal.image_strip);
+        let partial: super::Config = toml::from_str("[terminal]\nscrollback = 1000\n").unwrap();
+        assert!(partial.terminal.image_strip);
+        let off: super::Config = toml::from_str("[terminal]\nimage_strip = false\n").unwrap();
+        assert!(!off.terminal.image_strip);
         assert_eq!(cfg.launchers.len(), d.launchers.len());
         assert_eq!(cfg.recording.input, d.recording.input);
         assert_eq!(cfg.sidebar.context_warn, d.sidebar.context_warn);

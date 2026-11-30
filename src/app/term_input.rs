@@ -41,6 +41,7 @@ enum Op {
     Copy(String),
     ClearSelection,
     Image(ImageClip),
+    SubmitImages,
 }
 
 /// Ctrl + letra para el programa: `^C` de siempre o `CSI 99;5u` si pidió el protocolo kitty.
@@ -89,9 +90,22 @@ fn translate(events: &[egui::Event], ctx: &InputCtx<'_>, mut clipboard_text: imp
                 suppress_text = false;
                 if let Some(bytes) = key_to_bytes(*key, modifiers, ctx.mode, ctx.option_as_alt) {
                     ops.push(Op::Write(bytes));
-                    // ⌃V: el agente lee la imagen del portapapeles; nictalope guarda su copia.
-                    if ctx.track_images && *key == Key::V && modifiers.ctrl && !modifiers.shift && !modifiers.alt {
-                        ops.push(Op::Image(ImageClip::Clipboard));
+                    if ctx.track_images {
+                        // ⌃V: el agente lee la imagen del portapapeles; nictalope guarda su copia.
+                        if *key == Key::V && modifiers.ctrl && !modifiers.shift && !modifiers.alt {
+                            ops.push(Op::Image(ImageClip::Clipboard));
+                        }
+                        // Enter sin modificadores envía el turno y Ctrl+C lo cancela (⇧⏎ y ⌥⏎ insertan salto de línea).
+                        let plain_enter = *key == Key::Enter
+                            && !modifiers.shift
+                            && !modifiers.alt
+                            && !modifiers.ctrl
+                            && !modifiers.mac_cmd
+                            && !modifiers.command;
+                        let ctrl_c = *key == Key::C && modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.mac_cmd;
+                        if plain_enter || ctrl_c {
+                            ops.push(Op::SubmitImages);
+                        }
                     }
                     // Con el protocolo kitty en «todas las teclas», la letra ya fue como escape.
                     let all_keys = ctx.mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
@@ -126,7 +140,12 @@ fn translate(events: &[egui::Event], ctx: &InputCtx<'_>, mut clipboard_text: imp
                     ops.push(Op::ClearSelection);
                     ops.push(Op::Copy(s.to_string()));
                 }
-                (false, None) => ops.push(Op::Write(ctrl_letter(ctx.mode, b'c'))),
+                (false, None) => {
+                    ops.push(Op::Write(ctrl_letter(ctx.mode, b'c')));
+                    if ctx.track_images {
+                        ops.push(Op::SubmitImages);
+                    }
+                }
             },
             egui::Event::Cut => {
                 if ctx.is_mac {
@@ -190,6 +209,7 @@ impl App {
                     };
                     self.image_pasted(id, src);
                 }
+                Op::SubmitImages => self.images_submitted(id),
             }
         }
         // Si lo pegado o copiado antes del Esc pide confirmación, la ventana se queda para mostrar el cuadro.
@@ -395,5 +415,34 @@ mod tests {
                 Op::Image(ImageClip::Pasted(img)),
             ]
         );
+    }
+
+    #[test]
+    fn enter_and_ctrl_c_submit_images_but_newline_modifiers_do_not() {
+        let mut ctx = base_ctx();
+        ctx.track_images = true;
+        let none = Modifiers::NONE;
+        let shift = Modifiers { shift: true, ..none };
+        let alt = Modifiers { alt: true, ..none };
+        let ctrl = Modifiers { ctrl: true, ..none };
+
+        // Shift+Enter y Alt+Enter insertan salto de línea: no limpian la tira.
+        let (ops, _) = translate(&[key_down(Key::Enter, shift), key_down(Key::Enter, alt)], &ctx, || None);
+        assert!(!ops.contains(&Op::SubmitImages));
+
+        // Enter limpio y Ctrl+C sí limpian las imágenes sin enviar.
+        let (ops, _) = translate(&[key_down(Key::Enter, none)], &ctx, || None);
+        assert_eq!(ops, vec![Op::Write(b"\r".to_vec()), Op::SubmitImages]);
+
+        let (ops, _) = translate(&[key_down(Key::C, ctrl)], &ctx, || None);
+        assert_eq!(ops, vec![Op::Write(vec![0x03]), Op::SubmitImages]);
+
+        // En Linux/Windows, Event::Copy sin selección es Ctrl+C (^C): también limpia. Con selección solo copia.
+        ctx.is_mac = false;
+        let (ops, _) = translate(&[egui::Event::Copy], &ctx, || None);
+        assert_eq!(ops, vec![Op::Write(vec![0x03]), Op::SubmitImages]);
+        ctx.selection = Some("texto");
+        let (ops, _) = translate(&[egui::Event::Copy], &ctx, || None);
+        assert!(!ops.contains(&Op::SubmitImages));
     }
 }

@@ -1659,6 +1659,8 @@ impl App {
         let pay = &ev.payload;
         if ev.event == "SessionStart" {
             self.images_session(ev.pane, pay["session_id"].as_str(), pay["source"].as_str());
+        } else if ev.event == "UserPromptSubmit" {
+            self.images_submitted(ev.pane);
         }
         let name = if self.panes.contains_key(&ev.pane) { self.display_name(ev.pane) } else { String::new() };
         let Some(p) = self.panes.get_mut(&ev.pane) else {
@@ -3155,10 +3157,18 @@ impl App {
         let mut menus = Vec::new();
         let mut reveal = false;
         let mut a11y_panes = Vec::new();
+        self.images_drain();
 
         // Paneles.
         for (id, rect) in &rects {
             let inner = rect.shrink(pad);
+            let strip_h = self.image_strip_height(*id);
+            let inner = if strip_h > 0.0 {
+                Rect::from_min_max(inner.min, egui::pos2(inner.max.x, (inner.max.y - strip_h).max(inner.min.y + self.cell.y)))
+            } else {
+                inner
+            };
+            let strip_top = (rect.max.y - strip_h).max(inner.bottom());
             a11y_panes.push((*id, *rect, inner));
             let resp = ui.interact(*rect, Id::unique(("pane", *id)), Sense::click_and_drag());
             let cols = (inner.width() / self.cell.x).floor() as usize;
@@ -3255,7 +3265,9 @@ impl App {
                     reveal = true;
                 } else if let Some(f) = link.clone() {
                     open_link = Some((*id, f));
-                } else if let Some(pos) = pointer {
+                } else if let Some(pos) = pointer
+                    && (strip_h <= 0.0 || pos.y < strip_top)
+                {
                     let now = Instant::now();
                     let clicks = match self.last_click {
                         Some((t, p0, n)) if now - t < Duration::from_millis(400) && p0.distance(pos) < 4.0 => (n % 3) + 1,
@@ -3295,7 +3307,14 @@ impl App {
                         p.scroll(lines);
                     }
                 }
-                ui.ctx().set_cursor_icon(if link.is_some() || on_secret { CursorIcon::PointingHand } else { CursorIcon::Text });
+                let in_strip = strip_h > 0.0 && ui.ctx().pointer_hover_pos().is_some_and(|pos| pos.y >= strip_top);
+                ui.ctx().set_cursor_icon(if in_strip {
+                    CursorIcon::Default
+                } else if link.is_some() || on_secret {
+                    CursorIcon::PointingHand
+                } else {
+                    CursorIcon::Text
+                });
             }
 
             // Coincidencias de la búsqueda: todas suaves y la actual con el acento.

@@ -691,6 +691,9 @@ impl App {
         head(ui, "settings.images");
         k.toggle(ui, &mut s.opts.image_previews, t("settings.image_previews"), None);
         k.toggle_hint(ui, t("settings.image_previews_hint"));
+        ui.add_space(SPACE_S);
+        k.toggle(ui, &mut s.opts.image_strip, t("settings.image_strip"), None);
+        k.toggle_hint(ui, t("settings.image_strip_hint"));
     }
 
     /// Terminal rápida, API para agentes y guardia de secretos: cada interruptor con una línea simple.

@@ -173,6 +173,30 @@ pub enum Shot {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoundTo {
+    Number(u32),
+    Dims((u32, u32)),
+}
+
+/// Imagen pegada en el prompt del agente que todavía no se envió.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unsubmitted {
+    pub idx: usize,
+    hint: u32,
+    bound: Option<BoundTo>,
+}
+
+impl Unsubmitted {
+    /// Número de etiqueta (`#1`, `#2`…): el marcador real si ya se asoció, o el esperado mientras carga.
+    pub fn number(&self) -> u32 {
+        match self.bound {
+            Some(BoundTo::Number(n)) => n,
+            _ => self.hint,
+        }
+    }
+}
+
 /// Las imágenes pegadas en un panel durante una sesión del agente.
 #[derive(Debug, Default)]
 pub struct Pasted {
@@ -188,6 +212,8 @@ pub struct Pasted {
     rows: HashMap<u64, Vec<Marker>>,
     /// Entradas con miniatura o textura activa en memoria: `idx -> (última vez vista, orden monotónico)`.
     seen: HashMap<usize, (Instant, u64)>,
+    /// Imágenes pegadas en el prompt actual que todavía no se enviaron.
+    unsubmitted: Vec<Unsubmitted>,
 }
 
 fn text_hash(s: &str) -> u64 {
@@ -219,9 +245,11 @@ impl Pasted {
     /// Una imagen nueva, pegada cuando el número más alto visible era `visible_max`.
     pub fn begin(&mut self, visible_max: u32, now: Instant) -> usize {
         let floor = visible_max.max(self.max_seen).max(self.bound.keys().copied().max().unwrap_or(0));
+        let hint = self.unsubmitted.last().map(|u| u.number().max(floor) + 1).unwrap_or(floor + 1);
         self.shots.push(Shot::Loading);
         let idx = self.shots.len() - 1;
         self.pending.push_back((idx, floor, now));
+        self.unsubmitted.push(Unsubmitted { idx, hint, bound: None });
         idx
     }
 
@@ -243,6 +271,7 @@ impl Pasted {
                 self.pending.retain(|(i, _, _)| *i != idx);
                 self.bound.retain(|_, i| *i != idx);
                 self.seen.remove(&idx);
+                self.unsubmitted.retain(|u| u.idx != idx);
             }
         }
     }
@@ -280,7 +309,7 @@ impl Pasted {
     }
 
     fn is_protected(&self, idx: usize) -> bool {
-        self.pending.iter().any(|(i, _, _)| *i == idx)
+        self.pending.iter().any(|(i, _, _)| *i == idx) || self.unsubmitted.iter().any(|u| u.idx == idx)
     }
 
     fn evict_slot(&mut self, idx: usize) {
@@ -326,8 +355,26 @@ impl Pasted {
     }
 
     /// Ata los marcadores nuevos de la pantalla a las imágenes pendientes, en orden.
+    #[cfg(test)]
     pub fn bind(&mut self, visible: &[Marker], now: Instant) {
-        self.pending.retain(|(_, _, at)| now.duration_since(*at) < PENDING_FOR);
+        self.bind_at(visible, true, now);
+    }
+
+    /// Ata los marcadores visibles y actualiza las imágenes sin enviar. Si `at_bottom` es cierto
+    /// (`display_offset == 0`) y un marcador ya atado desaparece antes de enviar (p. ej. Backspace),
+    /// se retira de las imágenes sin enviar.
+    pub fn bind_at(&mut self, visible: &[Marker], at_bottom: bool, now: Instant) {
+        let mut expired = Vec::new();
+        self.pending.retain(|&(idx, _, at)| {
+            let keep = now.saturating_duration_since(at) < PENDING_FOR;
+            if !keep {
+                expired.push(idx);
+            }
+            keep
+        });
+        if !expired.is_empty() {
+            self.unsubmitted.retain(|u| u.bound.is_some() || !expired.contains(&u.idx));
+        }
         let mut numbers: Vec<u32> = visible.iter().filter_map(|m| m.number).collect();
         numbers.sort_unstable();
         numbers.dedup();
@@ -339,6 +386,9 @@ impl Pasted {
                 Some(&(idx, floor, _)) if *n > floor => {
                     self.pending.pop_front();
                     self.bound.insert(*n, idx);
+                    if let Some(u) = self.unsubmitted.iter_mut().find(|u| u.idx == idx) {
+                        u.bound = Some(BoundTo::Number(*n));
+                    }
                 }
                 _ => {}
             }
@@ -347,12 +397,37 @@ impl Pasted {
         for m in visible.iter().filter(|m| m.number.is_none()) {
             let Some(d) = m.dims else { continue };
             if let Some(pos) = self.pending.iter().position(|(i, _, _)| self.size_of(*i) == Some(d)) {
-                self.pending.remove(pos);
+                let (idx, _, _) = self.pending.remove(pos).unwrap();
+                if let Some(u) = self.unsubmitted.iter_mut().find(|u| u.idx == idx) {
+                    u.bound = Some(BoundTo::Dims(d));
+                }
             }
         }
         if let Some(n) = numbers.last() {
             self.max_seen = self.max_seen.max(*n);
         }
+        if at_bottom {
+            self.unsubmitted.retain(|u| match u.bound {
+                None => true,
+                Some(BoundTo::Number(n)) => numbers.binary_search(&n).is_ok(),
+                Some(BoundTo::Dims(d)) => visible.iter().any(|m| m.number.is_none() && m.dims == Some(d)),
+            });
+        }
+    }
+
+    /// El prompt se envió (o se canceló): las imágenes ya no están pendientes en la tira inferior.
+    pub fn submit(&mut self) {
+        self.unsubmitted.clear();
+    }
+
+    /// Imágenes actualmente en el prompt sin enviar (en el orden en que se pegaron).
+    pub fn unsubmitted(&self) -> &[Unsubmitted] {
+        &self.unsubmitted
+    }
+
+    /// ¿Queda alguna imagen sin enviar (`Loading` o `Ready`) en el prompt actual?
+    pub fn has_unsubmitted(&self) -> bool {
+        self.unsubmitted.iter().any(|u| matches!(self.shots.get(u.idx), Some(Shot::Loading | Shot::Ready(_))))
     }
 
     fn size_of(&self, idx: usize) -> Option<(u32, u32)> {
@@ -888,6 +963,10 @@ mod tests {
         p.finish_at(unbacked, Some(Loaded::new((8000, 8000), None, Thumb { w: 2, h: 2, rgba: vec![7; 16] })), t0);
         p.bind(&[marker(1), marker(2)], t0);
 
+        // Mientras el prompt sigue sin enviar, ni siquiera pasado IDLE_EVICT se expulsan.
+        assert!(p.evict(t0 + IDLE_EVICT).is_empty());
+        p.submit();
+
         // Una tercera sigue pendiente (sin marcador todavía): no debe expulsarse por inactividad.
         let pending_idx = p.begin(2, t0 + IDLE_EVICT - Duration::from_secs(5));
         p.finish_at(pending_idx, Some(backed_loaded(&dir, 3)), t0);
@@ -985,6 +1064,7 @@ mod tests {
         let idx = p.begin(0, t0);
         p.finish_at(idx, Some(loaded), t0);
         p.bind(&[marker(1)], t0);
+        p.submit();
 
         // Se expulsa por inactividad: desaparece el RGBA pero quedan `thumb_size` y `path`.
         let t1 = t0 + IDLE_EVICT;
@@ -1013,5 +1093,66 @@ mod tests {
         write_private(&png_path, &png_bytes).unwrap();
         assert!(p.ensure_thumb(idx, t2 + Duration::from_millis(16)).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsubmitted_lifecycle_tracks_pastes_deletions_and_submits() {
+        let now = Instant::now();
+        let mut p = Pasted::default();
+        assert!(!p.has_unsubmitted());
+
+        // Se pegan dos imágenes: ambas aparecen en la tira antes de que el agente pinte marcadores.
+        let a = p.begin(0, now);
+        let b = p.begin(0, now);
+        assert!(p.has_unsubmitted());
+        let strip: Vec<(usize, u32)> = p.unsubmitted().iter().map(|u| (u.idx, u.number())).collect();
+        assert_eq!(strip, vec![(a, 1), (b, 2)]);
+
+        // Antes de que aparezca el marcador por primera vez, bind sin marcadores las conserva.
+        p.bind_at(&[], true, now);
+        assert_eq!(p.unsubmitted().len(), 2);
+
+        ready(&mut p, a, (10, 10));
+        ready(&mut p, b, (20, 20));
+        // Aparecen [Image #1] y [Image #2] en la línea del prompt: quedan atadas pero siguen sin enviar.
+        p.bind_at(&[marker(1), marker(2)], true, now);
+        assert_eq!(p.pending(), 0);
+        let strip: Vec<(usize, u32)> = p.unsubmitted().iter().map(|u| (u.idx, u.number())).collect();
+        assert_eq!(strip, vec![(a, 1), (b, 2)]);
+
+        // Si el usuario hace scroll hacia arriba (`at_bottom = false`), aunque no se vean los marcadores no se quitan.
+        p.bind_at(&[], false, now);
+        assert_eq!(p.unsubmitted().len(), 2);
+
+        // En el fondo del scroll (`at_bottom = true`), si borra [Image #2] con Backspace desaparece solo esa de la tira.
+        p.bind_at(&[marker(1)], true, now);
+        let strip: Vec<(usize, u32)> = p.unsubmitted().iter().map(|u| (u.idx, u.number())).collect();
+        assert_eq!(strip, vec![(a, 1)]);
+
+        // Enviar el prompt limpia la tira aunque [Image #1] siga visible en el historial.
+        p.submit();
+        assert!(!p.has_unsubmitted());
+        assert!(p.unsubmitted().is_empty());
+        p.bind_at(&[marker(1)], true, now);
+        assert!(p.unsubmitted().is_empty());
+
+        // Una imagen nueva tras enviar muestra únicamente la nueva en la tira.
+        let c = p.begin(2, now);
+        ready(&mut p, c, (30, 30));
+        p.bind_at(&[marker(1), marker(3)], true, now);
+        let strip: Vec<(usize, u32)> = p.unsubmitted().iter().map(|u| (u.idx, u.number())).collect();
+        assert_eq!(strip, vec![(c, 3)]);
+
+        // Si un pegado falla o vence PENDING_FOR sin marcador, también sale de la tira.
+        p.submit();
+        let failed = p.begin(3, now);
+        p.finish(failed, None);
+        assert!(!p.has_unsubmitted());
+
+        let stale = p.begin(3, now);
+        ready(&mut p, stale, (40, 40));
+        assert!(p.has_unsubmitted());
+        p.bind_at(&[], true, now + PENDING_FOR + Duration::from_secs(1));
+        assert!(!p.has_unsubmitted());
     }
 }
