@@ -59,8 +59,7 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 
 ## En curso
 
-- **Épica 007** (hecha, en `develop`): avisos OSC 9/99/777, costo por PR, puntos de control por turno, verificación al terminar el turno, freno de gasto, consumo fuera de Claude, quick terminal en Wayland, imágenes de kitty y sixel, ligaduras opt-in y emoji a color, y el daemon dueño de los PTY (`[daemon] enabled`, opt-in en macOS y Linux).
-- **Pulido para la v0.4.0** (en `develop`): cursor sin parpadeo rápido (el foco saltaba en cada cuadro) y `[terminal] cursor_blink`, sidebar en riel de solo íconos (`⌘⌥B`), bienvenida en cuatro pasos, terminal rápida que se desliza, permisos de `agy` leídos por estructura en es/en/pt, Acrylic o Mica en Windows 11, ☕ del modo despierto más visible, agrupado de texto Unicode al pintar, tope de memoria y tira de miniaturas pegadas, e instalador que deja la app en `/Applications` para Spotlight.
+- **Estabilización antes de la v1.0:** una o dos semanas de uso diario sin funciones nuevas, anotando lo que falle como issues y corrigiéndolo por tandas.
 - **Siguiente del daemon:** hardened runtime y claves en el llavero para que deje de confiar en cualquier proceso del mismo usuario.
 
 ## Después
@@ -76,4 +75,5 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 - **v0.1:** emulador, pestañas y splits, sidebar de agentes, tokens por sesión, retomado con `claude --resume`, temas con vista previa, mascotas, bienvenida y sugerencias, aviso de versiones, seguridad de pegado y portapapeles, `nictalope.app`.
 - **v0.2.0** (publicada desde develop con todo lo de ese momento): v0.2 a v0.4 y Extender del plan de arriba, perfiles de cuenta (Claude + GitHub + git) y reglas open source del repo.
 - **v0.3.0** (publicada): épicas 004, 005 y 006 del plan de arriba, más el endurecimiento de seguridad de la API (token por panel y acceso entre paneles desactivado por defecto), de los prompts de agy verificados contra la pantalla y de las notificaciones.
+- **v0.4.0** (publicada): épica 007: avisos OSC 9/99/777, costo por PR, puntos de control por turno, verificación al terminar el turno, freno de gasto, consumo fuera de Claude, quick terminal en Wayland, imágenes de kitty y sixel, ligaduras opt-in y emoji a color, y el daemon dueño de los PTY (`[daemon] enabled`, opt-in en macOS y Linux). Y el pulido: cursor sin parpadeo rápido (el foco saltaba en cada cuadro) y `[terminal] cursor_blink`, sidebar en riel de solo íconos (`⌘⌥B`), bienvenida en cuatro pasos, terminal rápida que se desliza, permisos de `agy` leídos por estructura en es/en/pt, Acrylic o Mica en Windows 11, ☕ del modo despierto más visible, agrupado de texto Unicode al pintar, tope de memoria y tira de miniaturas pegadas, e instalador que deja la app en `/Applications` para Spotlight.
 - **Ideas propias ya hechas:** detector de choques entre agentes, archivos tocados por sesión, detector de agente atascado, costo por rama, guardia de secretos, grabadora de vuelo y vista previa de imágenes pegadas junto a su marcador.

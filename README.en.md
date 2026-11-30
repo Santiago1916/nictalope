@@ -207,6 +207,7 @@ Model 5-hour usage windows start with your first message. With `[[schedule]]`, n
 ## What it does today
 
 - **Modern emulator and input:** `alacritty_terminal` with ANSI/256/truecolor, inline images via the kitty graphics protocol and sixel (`[images]`), color emoji and opt-in ligatures (`[font] ligatures`), true bold, styled and colored underlines, scrollback, double/triple-click selection, bracketed paste, IME dead keys (`´ ¨ ñ`), kitty keyboard protocol (unambiguous `⇧⏎`, `Esc`, `Tab`, and `Ctrl+letter`), and SGR mouse (`⇧ + drag` always selects).
+- **Desktop notifications from the terminal:** programs can send notifications with OSC 9, 99 and 777 (rate-limited per pane, with the pane name in front of the title so nothing can pose as nictalope).
 - **On-screen navigation:** OSC 133 prompt marks (`⌘↑`/`⌘↓`, `⌘⇧G`, long-command notifications), history search (`⌘F`), OSC 8 links and `file:line` (`⌘ + click`), quick select (`⌘E`), file and image drag-and-drop, and thumbnails above `[Image #1]`.
 - **Panes and window:** tabs, draggable splits, side-by-side view by dropping tabs or sidebar cards, 8 layouts (`[layout] default`), per-repo layouts (`.nictalope.toml`), global quick terminal (`[quick_terminal]`), and translucent background with macOS blur.
 - **Agents and continuity:** detects `claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`, `cursor-agent`, and `copilot` (including under node/bun/python); saves tabs and folders on quit and resumes Claude conversations automatically via `--session-id` / `claude --resume`.
@@ -406,9 +407,10 @@ Zero telemetry. On its own, nictalope only checks GitHub once a day for a new re
 
 ## Status and roadmap
 
-`v0.3.0` is out. What's next and in progress in [ROADMAP.md](ROADMAP.md):
+`v0.4.0` is out, with epics 001 to 007 done. What's left is in [ROADMAP.md](ROADMAP.md):
 - hands-on testing on Linux and Windows, and with live Codex and `opencode` sessions;
-- a PTY-owning daemon (detach/attach) so closing the window doesn't kill running processes;
+- hardening the daemon (hardened runtime and keychain-held keys) so it doesn't trust any process of the same user;
+- a week or two of daily use with no new features, to stabilize before v1.0.
 
 Architecture details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and a feature-by-feature comparison against Warp, Ghostty, iTerm2, WezTerm, Kitty, Alacritty, Wave, Tabby, cmux, and herdr is in [docs/COMPARISON.md](docs/COMPARISON.md).
 
