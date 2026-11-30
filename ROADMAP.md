@@ -59,17 +59,8 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 
 ## En curso
 
-- **Épica 007** (ya en `develop`: avisos OSC, costo por PR, puntos de control, verificación al terminar el turno, freno de gasto, consumo fuera de Claude, quick terminal en Wayland, imágenes, ligaduras y emoji a color; el daemon, en su rama):
-  - **Avisos de escritorio OSC 9 / 99 / 777** desde el PTY, con límite de frecuencia por panel. *(baja)*
-  - **Imágenes en la grilla** con el protocolo gráfico de kitty y sixel, ancladas al scroll y con tope de memoria por panel. *(alta)*
-  - **Ligaduras tipográficas opt-in y emoji a color** en la grilla (`[font] ligatures` y `color_emoji`). *(alta)*
-  - **Daemon dueño de los PTY** (`nictalope daemon`, opt-in en macOS y Linux) para que los procesos sobrevivan a cierres o reinicios de la ventana y vuelvan con su pantalla. *(alta)*
-  - **Costo por PR** en el sidebar, sumando las sesiones de Claude de todas sus ramas y worktrees. *(media)*
-  - **Puntos de control por turno de agente** en refs de git (sin tocar el índice ni el stash), con vista previa para restaurar en cualquier agente. *(media)*
-  - **Verificación del repo al terminar el turno** (`[verify]` en `.nictalope.toml`), con un clic para devolverle el fallo al agente. *(baja-media)*
-  - **Freno de gasto por sesión** (`[budget] session_usd`), que avisa antes y retiene aprobaciones, cola de prompts y relevos cuando una sesión supera su presupuesto. *(baja-media)*
-  - **Consumo por sesión fuera de Claude:** tokens, contexto y costo estimado en sesiones de Codex, `agy` y `opencode`, integrados con el freno de gasto. *(media)*
-  - **Quick terminal en Wayland** mediante el portal XDG `GlobalShortcuts`, con opción para reconfigurar el atajo desde el escritorio. *(media)*
+- **Épica 007** (hecha, en `develop`): avisos OSC 9/99/777, costo por PR, puntos de control por turno, verificación al terminar el turno, freno de gasto, consumo fuera de Claude, quick terminal en Wayland, imágenes de kitty y sixel, ligaduras opt-in y emoji a color, y el daemon dueño de los PTY (`[daemon] enabled`, opt-in en macOS y Linux).
+- **Siguiente del daemon:** hardened runtime y claves en el llavero para que deje de confiar en cualquier proceso del mismo usuario.
 
 ## Después
 

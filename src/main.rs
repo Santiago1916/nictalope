@@ -20,6 +20,7 @@ use epaint as _;
 mod composer;
 mod config;
 mod context;
+mod daemon;
 mod distribution;
 mod finder;
 mod flight;
@@ -107,6 +108,10 @@ fn main() -> eframe::Result {
     // `nictalope schedule list | run <nombre>`: los activadores programados (ver schedule.rs).
     if args.get(1).map(String::as_str) == Some("schedule") {
         std::process::exit(schedule::cli(&args[2..]));
+    }
+    // `nictalope daemon run | list | kill <id> | stop`: el dueño de los PTY (ver daemon.rs).
+    if args.get(1).map(String::as_str) == Some("daemon") {
+        std::process::exit(daemon::cli(&args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("--version") {
         println!("nictalope {}", env!("CARGO_PKG_VERSION"));

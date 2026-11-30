@@ -23,6 +23,9 @@ pub struct State {
     /// Idioma elegido en la app (gana sobre `[ui] language`).
     #[serde(default)]
     pub language: Option<String>,
+    /// Ya se avisó lo que cuesta prender el daemon (`[daemon] enabled`).
+    #[serde(default)]
+    pub daemon_notice: bool,
 }
 
 /// Tema y mascotas que versiones anteriores guardaban en `state.json`.
@@ -52,6 +55,9 @@ pub enum SavedNode {
         /// Perfil de cuenta del panel (para retomar la conversación con la misma cuenta).
         #[serde(default)]
         profile: Option<String>,
+        /// El panel en el daemon (`[daemon] enabled`): al reabrir se reconecta en vez de recrearse.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        daemon: Option<DaemonRef>,
     },
     Split {
         row: bool,
@@ -59,6 +65,18 @@ pub enum SavedNode {
         a: Box<SavedNode>,
         b: Box<SavedNode>,
     },
+}
+
+/// Un panel que vive en el daemon: su id, la clave para reconectarse y su tamaño (para que la
+/// pantalla se repita con el ancho que tenía).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct DaemonRef {
+    pub id: u64,
+    pub key: String,
+    #[serde(default)]
+    pub cols: u16,
+    #[serde(default)]
+    pub rows: u16,
 }
 
 impl SavedNode {
@@ -163,6 +181,7 @@ mod tests {
                     session_id: None,
                     focused: true,
                     profile: None,
+                    daemon: None,
                 }),
                 b: Box::new(SavedNode::Leaf {
                     cwd: Some("/tmp".into()),
@@ -171,6 +190,7 @@ mod tests {
                     session_id: Some("x".into()),
                     focused: false,
                     profile: Some("Trabajo".into()),
+                    daemon: Some(DaemonRef { id: 9_007_199_254_740_991, key: "k".repeat(64), cols: 120, rows: 40 }),
                 }),
             }],
             ..Default::default()
@@ -255,5 +275,14 @@ mod tests {
         let st_text = std::fs::read_to_string(&st_path).unwrap();
         assert!(!st_text.contains("\"theme\"") && !st_text.contains("\"pets\""), "{st_text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Un state.json de antes del daemon se sigue leyendo (sin `daemon`), y sin daemon no se escribe.
+    #[test]
+    fn daemon_id_is_optional() {
+        let old = r#"{"version":1,"active":0,"tabs":[{"kind":"leaf","cwd":null,"command":null,"agent":null,"session_id":null,"focused":true}]}"#;
+        let s: State = serde_json::from_str(old).unwrap();
+        assert!(matches!(&s.tabs[0], SavedNode::Leaf { daemon: None, .. }));
+        assert!(!serde_json::to_string(&s).unwrap().contains("\"daemon\""));
     }
 }

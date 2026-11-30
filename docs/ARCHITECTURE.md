@@ -8,9 +8,10 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 
 | Archivo | Qué hace |
 |---|---|
-| `src/main.rs` | Punto de entrada: subcomandos CLI (`hook`, `statusline`, API, `secret`, `plugin`, `schedule`, `--export-icon`), limpieza de variables heredadas y arranque de `eframe`. |
+| `src/main.rs` | Punto de entrada: subcomandos CLI (`hook`, `statusline`, API, `secret`, `plugin`, `schedule`, `daemon`, `--export-icon`), limpieza de variables heredadas y arranque de `eframe`. |
 | `src/app.rs` | Dueño del estado de la ventana (`App`): pestañas, splits, sidebar, barra de estado, bucle de eventos, animaciones y guardado periódico. |
-| `src/pane.rs` | Un panel: PTY de `alacritty_terminal::tty` + `Term<Listener>` + su hilo `EventLoop` + el pintado de la grilla. |
+| `src/pane.rs` | Un panel: PTY de `alacritty_terminal::tty` (o `RemotePty` del daemon) + `Term<Listener>` + su hilo `EventLoop` + el pintado de la grilla. |
+| `src/daemon.rs` | Daemon opcional dueño de los PTY (`nictalope daemon`, `[daemon] enabled`): protocolo (`proto.rs`), búfer y repetición (`ring.rs`), servidor (`server.rs`), cliente `RemotePty` (`remote.rs`) y par/claves (`peer.rs`). Solo macOS y Linux. |
 | `src/layout.rs` | Árbol binario de splits (`Node::Leaf` / `Node::Split`), geometría y divisores arrastrables. |
 | `src/distribution.rs` | Esquemas predefinidos de ventana (lado/ancho del sidebar y disposición de paneles por pestaña). |
 | `src/keys.rs` | Atajos configurables, soporte para teclado español (`option_as_alt`) y traducción de teclas a secuencias VT/kitty. |
@@ -184,6 +185,10 @@ UI (hilo principal: única dueña de App)
 - Al lanzar `claude`, `Pane::prepare_command` le asigna `--session-id <uuid>` y los hooks (`SessionStart`) actualizan el id si cambia durante la sesión (igual que los adaptadores de `agent_bridge.rs`).
 - Al reabrir con `[terminal] restore_sessions = true`, `state::resume_command` ejecuta `claude --resume <id>` (o `claude --continue`), `codex resume --last`, `agy -c` o el comando original en su carpeta y con el mismo perfil de cuenta.
 
+### Daemon dueño de los PTY (opcional)
+
+Con `[daemon] enabled = true` (macOS y Linux), `nictalope daemon run` es dueño de los PTY y la app se conecta por un socket Unix en `<datos>/daemon/` (una conexión por panel). Al conectar recibe la salida reciente del panel (un búfer circular de `buffer_kib`, pasada por `vte` y limpia de consultas, avisos y portapapeles) y la repite en un `Term` nuevo; después, bytes crudos. `RemotePty` cumple lo que pide el `EventLoop` de alacritty, así que la grabación, las marcas, las imágenes y los avisos siguen igual. `state.json` guarda el id, la clave y el tamaño de cada panel en el daemon; si ya no está, se restaura como siempre. Cerrar un panel lo mata; cerrar la ventana desconecta lo que va al estado guardado. Un daemon de otra versión u otro binario se retira al abrir. **Seguridad:** otros usuarios quedan afuera, pero cualquier proceso con tu usuario puede leer y escribir los paneles desconectados; las verificaciones (uid, ejecutable, claves) no son una frontera. Decisiones y límites en el `//!` de `src/daemon.rs`.
+
 ### Archivos locales
 
 - **Configuración** (`~/.config/nictalope/` en macOS y Linux, `%APPDATA%\nictalope\` en Windows, o `NICTALOPE_CONFIG`):
@@ -191,6 +196,7 @@ UI (hilo principal: única dueña de App)
   - `prompts/*.md`, `workflows/*.toml` y `plugins/<nombre>/plugin.toml`.
 - **Datos y estado** (`~/Library/Application Support/nictalope/` en macOS, `$XDG_DATA_HOME/nictalope` en Linux, `%APPDATA%\nictalope` en Windows, o `NICTALOPE_DATA_DIR`; escritura atómica `tmp + rename` con permisos `0600` en Unix):
   - `state.json` (cada 3 s si cambió y al salir), `updates.json`, historial del compositor y aprobaciones SHA-256 de plugins y `.nictalope.toml`.
+  - `daemon/` (si el daemon está prendido): socket y clave (`0600`, carpeta `0700`), candado y `daemon.log`.
   - `secrets.json` (solo nombres y notas; los secretos viven en el llavero del sistema vía `keyring`).
   - `metrics-index.json`, `flight/<sesión>.jsonl`, `schedule-log.jsonl` (y su candado de líder), copias temporales de imágenes pegadas y archivos generados por sesión en `hooks/` y `mcp/`.
 

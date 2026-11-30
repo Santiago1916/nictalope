@@ -40,6 +40,7 @@ mod budget_view;
 mod cauce_view;
 mod checkpoints_view;
 mod composer_view;
+mod daemon_view;
 mod distribution_view;
 mod flight_view;
 mod git_info_view;
@@ -268,6 +269,8 @@ pub struct App {
     unattended: unattended_view::Unattended,
     /// Freno de gasto de cada panel (ver budget.rs y budget_view.rs).
     budget: HashMap<PaneId, crate::budget::Brake>,
+    /// Paneles que viven en el daemon (ver daemon.rs).
+    daemon: daemon_view::DaemonSide,
 }
 
 struct Approval {
@@ -436,6 +439,7 @@ impl App {
             a11y: Default::default(),
             quick: quick_view::Quick::new(&ctx),
             unattended: Default::default(),
+            daemon: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -455,19 +459,29 @@ impl App {
         app.rebuild_pets();
         app.quick_apply_config();
         app.unattended_apply_config();
+        // El daemon arranca en segundo plano (y retira uno ajeno): la interfaz no lo espera.
+        app.daemon_start(saved.as_ref());
         app.pending_restore = Some(saved.filter(|s| !s.tabs.is_empty()));
+        // El daemon arranca en segundo plano: el primer panel no lo espera.
+
         install_fonts(&ctx, &app.cfg);
         app.apply_visuals();
         app
     }
 
     fn first_frame(&mut self) {
+        // La restauración espera a que se retire un daemon ajeno (sin frenar el cuadro).
+        if self.pending_restore.is_some() && !self.daemon_startup_done() {
+            return;
+        }
         let Some(saved) = self.pending_restore.take() else { return };
         if self.cfg.terminal.restore_sessions
             && let Some(s) = saved
         {
             self.restore(&s);
         }
+        // Lo que quedó en el daemon y ningún panel reclamó (restauración apagada, estado viejo).
+        self.daemon_close_orphans();
         if self.tabs.is_empty() {
             // NICTALOPE_LAUNCH abre la primera pestaña con un comando (como un lanzador), para pruebas.
             let launch = std::env::var("NICTALOPE_LAUNCH").ok();
@@ -511,12 +525,24 @@ impl App {
         if restored > 0 {
             self.toast(tf("toast.restored", &[("n", &restored.to_string())]));
         }
+        self.daemon_toast();
     }
 
     fn restore_node(&mut self, node: &SavedNode, focused: &mut Option<PaneId>, restored: &mut usize) -> Option<Node> {
         match node {
-            SavedNode::Leaf { cwd, command, agent, session_id, focused: f, profile } => {
-                let cmd = state::resume_command(agent.as_deref(), session_id.as_deref(), command.as_deref());
+            SavedNode::Leaf { cwd, command, agent, session_id, focused: f, profile, daemon } => {
+                // Siguió vivo en el daemon: vuelve a su lugar tal como estaba (sin `--resume`).
+                if let Some(id) = daemon.as_ref().and_then(|d| self.daemon_attach(d, command, session_id, profile)) {
+                    if *f {
+                        *focused = Some(id);
+                    }
+                    return Some(Node::Leaf(id));
+                }
+                // Si un daemon ajeno no terminó de cerrarse, su agente puede seguir vivo: sin `--resume`.
+                let cmd = match self.daemon_holds_resume() {
+                    true => None,
+                    false => state::resume_command(agent.as_deref(), session_id.as_deref(), command.as_deref()),
+                };
                 *restored += cmd.is_some() as usize;
                 let cwd = cwd.clone().filter(|c| c.is_dir());
                 let id = self.spawn_pane(cwd, cmd.as_deref(), self.grid_size(self.last_area), profile.clone())?;
@@ -547,6 +573,7 @@ impl App {
             tabs: self.tabs.iter().map(|t| self.save_node(&t.root, t.focused)).collect(),
             welcomed: self.welcomed,
             language: self.lang_override.clone(),
+            daemon_notice: self.daemon_notice_seen(),
         }
     }
 
@@ -1205,6 +1232,7 @@ impl App {
                     session_id,
                     focused: *id == focused,
                     profile: pane.and_then(|p| p.profile.clone()),
+                    daemon: pane.and_then(daemon_view::saved_ref),
                 }
             }
             Node::Split { dir, ratio, a, b } => SavedNode::Split {
@@ -1217,6 +1245,10 @@ impl App {
     }
 
     fn save_state(&mut self, force: bool) {
+        // Antes de restaurar, el estado en memoria no tiene las pestañas: guardarlo perdería la sesión.
+        if !daemon_view::state_writable(self.pending_restore.is_some()) {
+            return;
+        }
         if !force && self.last_save_at.elapsed() < Duration::from_secs(3) {
             return;
         }
@@ -1283,6 +1315,7 @@ impl App {
         match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), extra_env, self.tx.clone(), self.ctx.clone()) {
             Ok(mut p) => {
                 p.mcp_servers = mcp_servers;
+                self.daemon_note_local(&p);
                 self.panes.insert(id, p);
                 Some(id)
             }
@@ -1340,7 +1373,10 @@ impl App {
     }
 
     fn close_pane(&mut self, id: PaneId) {
-        self.panes.remove(&id);
+        // Cerrar un panel mata su proceso (también en el daemon; soltarlo solo lo desconectaría).
+        if let Some(mut p) = self.panes.remove(&id) {
+            p.end_process();
+        }
         if let Some(b) = &self.bridge {
             b.tokens.revoke(id);
         }
@@ -4211,6 +4247,7 @@ impl eframe::App for App {
         self.composer_ui(&ctx);
         self.settings_ui(&ctx);
         self.welcome(ui);
+        self.daemon_notice(ui);
         self.paste_confirm(ui);
         self.confirm_modal(ui);
         self.plugins_frame(ui);
@@ -4232,6 +4269,8 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_recordings();
         self.save_state(true);
+        // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.
+        self.daemon_on_exit();
         self.ide.shutdown();
         self.unattended_shutdown();
         self.verify_shutdown();

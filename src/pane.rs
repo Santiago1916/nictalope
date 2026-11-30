@@ -19,7 +19,7 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::search::Match;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{self, Term, TermMode};
-use alacritty_terminal::tty::{self, Shell};
+use alacritty_terminal::tty::{self, EventedPty, Shell};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 
@@ -239,6 +239,12 @@ pub struct Pane {
     notifier: Notifier,
     pub shell_pid: u32,
     pgrp_fd: Option<std::fs::File>,
+    /// Id del panel en el daemon (`[daemon] enabled`); `None` si el PTY es de la app.
+    pub daemon_id: Option<u64>,
+    /// Clave del panel en el daemon (sin ella no se reconecta; va en state.json).
+    pub daemon_key: Option<String>,
+    /// Grupo en primer plano que informa el daemon.
+    daemon_fg: Option<Arc<std::sync::atomic::AtomicU32>>,
     /// Comando con el que se abrió (para restaurar la sesión).
     pub command: Option<String>,
     /// Id de la conversación del agente (lo fijamos al lanzar `claude`).
@@ -285,6 +291,13 @@ pub struct Pane {
     cell_px: Vec2,
 }
 
+/// Lo que mueve el `EventLoop` de un panel: un PTY propio o uno que vive en el daemon.
+enum Opened {
+    Local(tty::Pty),
+    #[cfg(unix)]
+    Remote(crate::daemon::RemotePty),
+}
+
 impl Pane {
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
@@ -299,14 +312,6 @@ impl Pane {
         ctx: egui::Context,
     ) -> anyhow::Result<Self> {
         let (cols, rows) = (size.0.max(2), size.1.max(1));
-        let listener = Listener { id, tx, ctx: ctx.clone() };
-        let term_cfg = term::Config {
-            scrolling_history: cfg.terminal.scrollback,
-            kitty_keyboard: cfg.terminal.kitty_keyboard,
-            ..Default::default()
-        };
-        let term = Arc::new(FairMutex::new(Term::new(term_cfg, &TermSize::new(cols, rows), listener.clone())));
-
         let shell = cfg.terminal.shell.clone().filter(|s| !s.is_empty()).unwrap_or_else(default_shell);
         let mut env = HashMap::new();
         env.insert("TERM_PROGRAM".into(), "nictalope".into());
@@ -339,27 +344,56 @@ impl Pane {
         let mut args = shell_args(&shell, command.as_deref());
         crate::shell_integration::apply(&cfg.shell, &shell, &mut env, &mut args);
         let shell_name = shell.clone();
-        // En Windows Options tiene además `escape_args`.
-        #[allow(clippy::needless_update)]
-        let opts = tty::Options {
-            shell: Some(Shell::new(shell, args)),
-            working_directory: cwd.or_else(dirs::home_dir),
-            drain_on_exit: false,
-            env,
+        let label = command.as_deref().map(strip_session_flag).unwrap_or_else(|| shell.clone());
+        let ws = WindowSize { num_lines: rows as u16, num_cols: cols as u16, cell_width: 8, cell_height: 16 };
+        let launch = Launch { shell, args, cwd: cwd.or_else(dirs::home_dir), env, label };
+        let opened = open_pty(id, cfg, launch, ws)?;
+        let mut pane = Self::start(id, cfg, opened, (cols, rows), tx, ctx)?;
+        pane.command = command.map(|c| strip_session_flag(&c));
+        pane.profile = profile.map(|p| p.name.clone());
+        pane.claude_dir = crate::profiles::claude_dir(profile);
+        pane.session_id = session_id;
+        pane.shell = shell_name;
+        Ok(pane)
+    }
+
+    /// Reconecta un panel que siguió vivo en el daemon (`daemon_id`): llega su pantalla reciente y
+    /// el proceso sigue donde estaba. El comando, la conversación y el perfil los pone quien llama.
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach(
+        id: PaneId,
+        cfg: &Config,
+        daemon_id: u64,
+        key: &str,
+        size: (usize, usize),
+        tx: Sender<(PaneId, Event)>,
+        ctx: egui::Context,
+    ) -> anyhow::Result<Self> {
+        let (cols, rows) = (size.0.max(2), size.1.max(1));
+        let size = crate::daemon::Size { cols: cols as u16, rows: rows as u16, cell_w: 8, cell_h: 16 };
+        let remote = crate::daemon::attach(daemon_id, key, size)?;
+        let mut pane = Self::start(id, cfg, Opened::Remote(remote), (cols, rows), tx, ctx)?;
+        pane.shell = cfg.terminal.shell.clone().filter(|s| !s.is_empty()).unwrap_or_else(default_shell);
+        Ok(pane)
+    }
+
+    /// El emulador, el `EventLoop` sobre el PTY y el panel con sus valores de arranque.
+    fn start(
+        id: PaneId,
+        cfg: &Config,
+        opened: Opened,
+        (cols, rows): (usize, usize),
+        tx: Sender<(PaneId, Event)>,
+        ctx: egui::Context,
+    ) -> anyhow::Result<Self> {
+        let listener = Listener { id, tx, ctx: ctx.clone() };
+        let term_cfg = term::Config {
+            scrolling_history: cfg.terminal.scrollback,
+            kitty_keyboard: cfg.terminal.kitty_keyboard,
             ..Default::default()
         };
-        let ws = WindowSize { num_lines: rows as u16, num_cols: cols as u16, cell_width: 8, cell_height: 16 };
-        let pty = tty::new(&opts, ws, id)?;
-        #[cfg(unix)]
-        let shell_pid = pty.child().id();
-        #[cfg(windows)]
-        let shell_pid = pty.child_watcher().pid().map(|p| p.get()).unwrap_or(0);
-        // Copia del fd maestro para preguntar qué proceso está en primer plano (tcgetpgrp).
-        #[cfg(unix)]
-        let pgrp_fd = pty.file().try_clone().ok();
-        #[cfg(not(unix))]
-        let pgrp_fd: Option<std::fs::File> = None;
-        // El PTY va envuelto: así la salida se puede grabar sin tocar el parser de alacritty.
+        let term = Arc::new(FairMutex::new(Term::new(term_cfg, &TermSize::new(cols, rows), listener.clone())));
         let rec = crate::record::Tap::default();
         let marks = crate::shell_marks::Marks::default();
         let repaint_ctx = ctx.clone();
@@ -367,16 +401,34 @@ impl Pane {
             .images
             .enabled
             .then(|| crate::graphics::Images::new(&cfg.images, Arc::new(move || repaint_ctx.request_repaint())));
-        let mut pty = crate::record::RecPty::new(pty, rec.clone())
-            .with_watch(crate::agy_osc::Watch::new(id, ctx.clone()))
-            .with_notify(crate::osc_notify::Watch::new(id, ctx.clone()))
-            .with_marks(marks.clone());
-        if let Some(img) = &images {
-            pty = pty.with_images(img.filter());
-        }
-        let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
-        let notifier = Notifier(event_loop.channel());
-        event_loop.spawn();
+        let wrap = Wrap {
+            term: term.clone(),
+            listener,
+            rec: rec.clone(),
+            marks: marks.clone(),
+            images: images.as_ref().map(|i| i.filter()),
+            watch: crate::agy_osc::Watch::new(id, ctx.clone()),
+            notify: crate::osc_notify::Watch::new(id, ctx.clone()),
+        };
+        let (notifier, shell_pid, pgrp_fd, daemon_id, daemon_key, daemon_fg) = match opened {
+            Opened::Local(pty) => {
+                #[cfg(unix)]
+                let shell_pid = pty.child().id();
+                #[cfg(windows)]
+                let shell_pid = pty.child_watcher().pid().map(|p| p.get()).unwrap_or(0);
+                // Copia del fd maestro para preguntar qué proceso está en primer plano (tcgetpgrp).
+                #[cfg(unix)]
+                let pgrp_fd = pty.file().try_clone().ok();
+                #[cfg(not(unix))]
+                let pgrp_fd: Option<std::fs::File> = None;
+                (wrap.run(pty)?, shell_pid, pgrp_fd, None, None, None)
+            }
+            #[cfg(unix)]
+            Opened::Remote(r) => {
+                let (pid, did, key, fg) = (r.pid(), r.id(), r.key().to_string(), r.foreground());
+                (wrap.run(r)?, pid, None, Some(did), Some(key), Some(fg))
+            }
+        };
 
         Ok(Self {
             id,
@@ -384,11 +436,14 @@ impl Pane {
             notifier,
             shell_pid,
             pgrp_fd,
-            command: command.map(|c| strip_session_flag(&c)),
-            profile: profile.map(|p| p.name.clone()),
-            claude_dir: crate::profiles::claude_dir(profile),
+            daemon_id,
+            daemon_key,
+            daemon_fg,
+            command: None,
+            profile: None,
+            claude_dir: None,
             mcp_servers: Vec::new(),
-            session_id,
+            session_id: None,
             title: String::new(),
             created: Instant::now(),
             last_activity: None,
@@ -403,7 +458,7 @@ impl Pane {
             mouse_last: None,
             changes: 0,
             opened_by: None,
-            shell: shell_name,
+            shell: String::new(),
             rec,
             marks,
             images,
@@ -417,6 +472,11 @@ impl Pane {
     #[cfg(unix)]
     pub fn foreground_pgid(&self) -> Option<u32> {
         use std::os::fd::AsRawFd;
+        // En el daemon lo mira él (tcgetpgrp sobre su maestro) y avisa cuando cambia.
+        if let Some(fg) = &self.daemon_fg {
+            let pgid = fg.load(std::sync::atomic::Ordering::Relaxed);
+            return (pgid > 0).then_some(pgid);
+        }
         let fd = self.pgrp_fd.as_ref()?.as_raw_fd();
         let pgid = unsafe { libc::tcgetpgrp(fd) };
         (pgid > 0).then_some(pgid as u32)
@@ -424,8 +484,17 @@ impl Pane {
 
     #[cfg(not(unix))]
     pub fn foreground_pgid(&self) -> Option<u32> {
-        let _ = &self.pgrp_fd;
+        let _ = (&self.pgrp_fd, &self.daemon_fg);
         None
+    }
+
+    /// Cerrar el panel de verdad: con el daemon, su proceso también muere (soltar el panel, en
+    /// cambio, solo desconecta: así un cierre de la ventana o una caída de la app no mata nada).
+    pub fn end_process(&mut self) {
+        #[cfg(unix)]
+        if let Some(id) = self.daemon_id.take() {
+            crate::daemon::kill_in_background(id);
+        }
     }
 
     pub fn write(&mut self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -811,6 +880,78 @@ fn mouse_bytes(code: u8, col: usize, row: usize, pressed: bool, sgr: bool) -> Op
     Some(vec![0x1b, b'[', b'M', 32 + code, 32 + x as u8, 32 + y as u8])
 }
 
+/// Con qué se abre el proceso de un panel.
+struct Launch {
+    shell: String,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+    env: HashMap<String, String>,
+    /// Para `nictalope daemon list`.
+    label: String,
+}
+
+/// El PTY del panel: en el daemon si está prendido (y responde), si no en la app como siempre.
+fn open_pty(id: PaneId, cfg: &Config, launch: Launch, ws: WindowSize) -> anyhow::Result<Opened> {
+    let Launch { shell, args, cwd, env, label } = launch;
+    #[cfg(unix)]
+    if cfg.daemon.active() {
+        // El daemon pudo nacer de otra ejecución: se le pasa el entorno entero de esta.
+        let mut full: HashMap<String, String> = std::env::vars().collect();
+        full.extend(env.clone());
+        let spec = crate::daemon::SpawnSpec {
+            program: shell.clone(),
+            args: args.clone(),
+            cwd: cwd.clone(),
+            env: full,
+            size: crate::daemon::Size { cols: ws.num_cols, rows: ws.num_lines, cell_w: ws.cell_width, cell_h: ws.cell_height },
+            window_id: id,
+            label,
+        };
+        match crate::daemon::spawn(&cfg.daemon, spec) {
+            Ok(remote) => return Ok(Opened::Remote(remote)),
+            Err(e) => eprintln!("nictalope: sin daemon ({e}); el panel corre dentro de la app"),
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (cfg, label);
+    // En Windows Options tiene además `escape_args`.
+    #[allow(clippy::needless_update)]
+    let opts = tty::Options {
+        shell: Some(Shell::new(shell, args)),
+        working_directory: cwd,
+        drain_on_exit: false,
+        env,
+        ..Default::default()
+    };
+    Ok(Opened::Local(tty::new(&opts, ws, id)?))
+}
+
+/// Lo que envuelve al PTY (grabación, avisos de agy, marcas e imágenes) y el emulador que lo lee.
+struct Wrap {
+    term: Arc<FairMutex<Term<Listener>>>,
+    listener: Listener,
+    rec: crate::record::Tap,
+    marks: crate::shell_marks::Marks,
+    images: Option<crate::graphics::Filter>,
+    watch: crate::agy_osc::Watch,
+    notify: crate::osc_notify::Watch,
+}
+
+impl Wrap {
+    /// Arranca el hilo del `EventLoop` sobre `pty` (local o del daemon: lo de arriba es igual).
+    fn run<P: EventedPty + OnResize + Send + 'static>(self, pty: P) -> anyhow::Result<Notifier> {
+        let mut pty =
+            crate::record::RecPty::new(pty, self.rec).with_watch(self.watch).with_notify(self.notify).with_marks(self.marks);
+        if let Some(filter) = self.images {
+            pty = pty.with_images(filter);
+        }
+        let event_loop = EventLoop::new(self.term, self.listener, pty, false, false)?;
+        let notifier = Notifier(event_loop.channel());
+        event_loop.spawn();
+        Ok(notifier)
+    }
+}
+
 /// Shell por defecto: $SHELL en macOS/Linux (zsh o bash si falta) y PowerShell en Windows.
 fn default_shell() -> String {
     if cfg!(windows) {
@@ -879,6 +1020,7 @@ impl Drop for Pane {
     fn drop(&mut self) {
         // Cerrar el panel cierra su grabación (y la deja válida) antes de soltar el PTY.
         let _ = self.rec.stop();
+        // Con el daemon, esto solo desconecta (ver `end_process`).
         let _ = self.notifier.0.send(Msg::Shutdown);
     }
 }
