@@ -457,6 +457,49 @@ impl Pasted {
     }
 }
 
+/// Distancia máxima en filas para fusionar repeticiones seguidas del mismo marcador (p. ej. Claude Code
+/// imprime `❯ [Image #2] …` y debajo `⎿  [Image #2]`).
+pub const DEDUP_ROW_SPAN: usize = 6;
+
+/// Apariciones agrupadas de una misma imagen en la grilla visible.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineGroup {
+    pub idx: usize,
+    pub number: Option<u32>,
+    /// Primera aparición `(fila, columnas)`, donde se ancla la única miniatura flotante.
+    pub primary: (usize, Range<usize>),
+    /// Todas las apariciones del grupo (incluyendo `primary`), para subrayarlas y activar el tooltip.
+    pub spans: Vec<(usize, Range<usize>)>,
+    /// `false` cuando la imagen sigue en la tira inferior sin enviar (`image_strip`), para no duplicarla.
+    pub floating: bool,
+}
+
+/// Agrupa marcadores cercanos del mismo `idx` para no pintar dos miniaturas solapadas por turno.
+pub fn group_inline_markers(resolved: Vec<(usize, Marker, usize)>, strip_indices: &[usize]) -> Vec<InlineGroup> {
+    let mut groups: Vec<InlineGroup> = Vec::new();
+    for (row, marker, idx) in resolved {
+        if let Some(g) = groups.iter_mut().rev().find(|g| g.idx == idx)
+            && let Some((last_row, _)) = g.spans.last()
+            && row.saturating_sub(*last_row) <= DEDUP_ROW_SPAN
+        {
+            g.spans.push((row, marker.cols));
+            if g.number.is_none() {
+                g.number = marker.number;
+            }
+            continue;
+        }
+        let span = (row, marker.cols);
+        groups.push(InlineGroup {
+            idx,
+            number: marker.number,
+            primary: span.clone(),
+            spans: vec![span],
+            floating: !strip_indices.contains(&idx),
+        });
+    }
+    groups
+}
+
 /// Aplica la expulsión por inactividad y por panel en cada uno, y luego el tope global
 /// (`MAX_CACHED_GLOBAL`) entre todos los paneles expulsando las entradas menos recientemente vistas.
 pub fn evict_all<'a, K: Copy + Ord>(panes: impl IntoIterator<Item = (K, &'a mut Pasted)>, now: Instant) -> Vec<(K, usize)> {
@@ -1154,5 +1197,24 @@ mod tests {
         assert!(p.has_unsubmitted());
         p.bind_at(&[], true, now + PENDING_FOR + Duration::from_secs(1));
         assert!(!p.has_unsubmitted());
+    }
+
+    #[test]
+    fn group_inline_markers_deduplicates_echoed_attachment_row_and_strip() {
+        let m2_prompt = Marker { cols: 2..12, number: Some(2), dims: None };
+        let m2_attach = Marker { cols: 5..15, number: Some(2), dims: None };
+        let m3_prompt = Marker { cols: 2..12, number: Some(3), dims: None };
+
+        // `❯ [Image #2] texto` en fila 10 y `⎿  [Image #2]` en fila 11 producen un solo grupo flotante.
+        let groups = group_inline_markers(vec![(10, m2_prompt.clone(), 0), (11, m2_attach, 0), (18, m3_prompt, 1)], &[1]);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].idx, 0);
+        assert!(groups[0].floating);
+        assert_eq!(groups[0].primary, (10, 2..12));
+        assert_eq!(groups[0].spans.len(), 2);
+
+        // La imagen 1 sigue en la tira inferior (`strip_indices = &[1]`): no dibuja miniatura flotante encima.
+        assert_eq!(groups[1].idx, 1);
+        assert!(!groups[1].floating);
     }
 }
