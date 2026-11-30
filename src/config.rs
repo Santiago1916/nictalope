@@ -809,7 +809,7 @@ max_age_days = 14               # sesiones sin puntos nuevos en estos días se b
 # Terminal rápida: un atajo global (funciona aunque nictalope no tenga el foco) baja una terminal
 # desde el borde superior, encima de todo; el mismo atajo la esconde y el foco vuelve a la app de antes.
 # Viene apagada: el atajo es de todo el sistema y le gana a las demás apps (⌃` abre la terminal de VS Code).
-# En macOS no pide permisos de accesibilidad; en Linux funciona con X11 (en Wayland no hay atajos globales).
+# En macOS no pide permisos de accesibilidad; en Linux usa X11 o el portal GlobalShortcuts en Wayland.
 # También se abre desde la barra de búsqueda («Terminal rápida»), aunque esté apagada.
 [quick_terminal]
 enabled = false

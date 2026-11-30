@@ -2119,6 +2119,7 @@ dependencies = [
  "toml_edit",
  "tungstenite",
  "uuid",
+ "zbus",
 ]
 
 [[package]]
