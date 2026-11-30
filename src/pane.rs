@@ -291,6 +291,8 @@ pub struct Pane {
     ctx: egui::Context,
     /// Celda en píxeles de pantalla con que se informó el último tamaño al PTY.
     cell_px: Vec2,
+    /// Cursor con histéresis y parpadeo (ver cursor.rs); `paint` toma `&self`.
+    cursor: std::sync::Mutex<crate::cursor::Cursor>,
 }
 
 /// Lo que mueve el `EventLoop` de un panel: un PTY propio o uno que vive en el daemon.
@@ -468,6 +470,7 @@ impl Pane {
             mono_glyphs: Default::default(),
             ctx,
             cell_px: Vec2::ZERO,
+            cursor: std::sync::Mutex::new(crate::cursor::Cursor::new(cfg.terminal.cursor_blink)),
         })
     }
 
@@ -675,6 +678,11 @@ impl Pane {
         self.term.lock().scroll_to_point(point);
     }
 
+    /// `[terminal] cursor_blink` al recargar la config.
+    pub fn set_cursor_blink(&self, blink: bool) {
+        self.cursor.lock().unwrap_or_else(|e| e.into_inner()).blink = blink;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, painter: &Painter, rect: Rect, cell: Vec2, font: &FontId, glyph_h: f32, theme: &Theme, view: View) {
         // Translúcido: el fondo ya lo pintó el panel central una sola vez (si se apilara, sería más opaco).
@@ -696,6 +704,35 @@ const MAX_MONO_GLYPH_CACHE: usize = 2048;
 /// Margen permitido al comparar `glyph_width(font, c)` con `cell.x`: absorbe el redondeo en coma
 /// flotante de `epaint`, pero rechaza cualquier símbolo proporcional de las fuentes de respaldo.
 const MONO_WIDTH_TOLERANCE: f32 = 0.1;
+        // El cursor que se dibuja sale de lo que pide el programa con histéresis (ver cursor.rs).
+        let raw = crate::cursor::Raw {
+            visible: content.mode.contains(TermMode::SHOW_CURSOR) && content.cursor.shape != CursorShape::Hidden,
+            shape: content.cursor.shape,
+            point: content.cursor.point,
+            focused,
+        };
+        let now = Instant::now();
+        let (look, wake) = self.cursor.lock().unwrap_or_else(|e| e.into_inner()).update(raw, now, self.last_input);
+        if let Some(w) = wake {
+            painter.ctx().request_repaint_after(w);
+        }
+        if crate::cursor::debug_enabled() {
+            static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let t = now.saturating_duration_since(*T0.get_or_init(|| now)).as_millis();
+            let drawn =
+                look.map_or("none".to_string(), |l| format!("{:?}/{}", l.shape, if l.focused { "lleno" } else { "hueco" }));
+            eprintln!(
+                "cursor-debug t={t} pane={} focused={focused} show={} shape={:?} drawn={drawn}",
+                self.id,
+                content.mode.contains(TermMode::SHOW_CURSOR),
+                raw.shape
+            );
+        }
+        let cursor_line = look.map_or(-1, |l| l.point.line.0 + offset);
+        let cursor_col = look.map_or(0, |l| l.point.column.0);
+        let mut cursor_char = (' ', theme.bg);
+        // Emoji a color (`None` si está apagado): la fuente ya del tamaño que cabe en dos celdas.
+        let emoji = crate::glyphs::emoji_font(painter.ctx(), font, cell);
 
 /// Caché por panel de si un carácter no ASCII avanza exactamente una celda (`cell.x`).
 #[derive(Default)]
@@ -945,6 +982,29 @@ fn paint_term<T: EventListener>(
                     let mut buf = [0u8; 4];
                     let s = cursor_char.0.encode_utf8(&mut buf);
                     painter.text(pos2(p.x, p.y + text_dy), Align2::LEFT_TOP, &*s, font.clone(), theme.bg);
+        if let Some(look) = look
+            && cursor_line >= 0
+            && (cursor_line as usize) < term.screen_lines()
+        {
+            let p = cell_pos(cursor_line, cursor_col);
+            let r = Rect::from_min_size(p, cell);
+            match (look.focused, look.shape) {
+                (true, CursorShape::Block) => {
+                    painter.rect_filled(r, 1.0, theme.cursor);
+                    if cursor_char.0 != ' ' {
+                        let mut buf = [0u8; 4];
+                        let s = cursor_char.0.encode_utf8(&mut buf);
+                        painter.text(pos2(p.x, p.y + text_dy), Align2::LEFT_TOP, &*s, font.clone(), theme.bg);
+                    }
+                }
+                (true, CursorShape::Beam) => {
+                    painter.rect_filled(Rect::from_min_size(p, vec2(2.0, cell.y)), 0.0, theme.cursor);
+                }
+                (true, CursorShape::Underline) => {
+                    painter.rect_filled(Rect::from_min_size(pos2(p.x, p.y + cell.y - 2.0), vec2(cell.x, 2.0)), 0.0, theme.cursor);
+                }
+                _ => {
+                    painter.rect_stroke(r.shrink(0.5), 1.0, Stroke::new(1.0, theme.cursor), egui::StrokeKind::Inside);
                 }
             }
             (true, CursorShape::Beam) => {

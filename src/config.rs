@@ -330,6 +330,8 @@ pub struct TerminalConfig {
     pub idle_after_ms: u64,
     /// Cerrar el panel cuando el shell termina.
     pub close_on_exit: bool,
+    /// Cursor que parpadea (cada 530 ms, fijo mientras escribes). Apagado: cursor quieto.
+    pub cursor_blink: bool,
     /// Al abrir nictalope, recrear las pestañas y retomar las conversaciones de los agentes.
     pub restore_sessions: bool,
     /// Comando para abrir `archivo:línea` con ⌘ + clic, con `{file}`, `{line}` y `{col}`.
@@ -467,6 +469,7 @@ impl Default for TerminalConfig {
             option_as_alt: false,
             idle_after_ms: 1500,
             close_on_exit: true,
+            cursor_blink: false,
             restore_sessions: true,
             editor: None,
             kitty_keyboard: true,
@@ -763,6 +766,7 @@ scrollback = 5000
 option_as_alt = false           # true = ⌥+letra manda Meta (rompe @ # | en teclado español). ⌥←/⌥→ siempre saltan palabras
 idle_after_ms = 1500            # sin salida durante esto => la sesión pasa a "Waiting"
 close_on_exit = true
+cursor_blink = false            # true = el cursor parpadea (cada 530 ms; fijo mientras escribes)
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
 kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
 image_previews = true           # miniatura de las imágenes pegadas junto a su [Image #1]; pasar el ratón la agranda

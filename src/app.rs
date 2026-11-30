@@ -1604,6 +1604,9 @@ impl App {
         }
         self.apply_visuals();
         self.rebuild_pets();
+        for p in self.panes.values() {
+            p.set_cursor_blink(self.cfg.terminal.cursor_blink);
+        }
         self.quick_apply_config();
         self.unattended_apply_config();
     }
@@ -3364,6 +3367,14 @@ impl App {
                     should_interrupt_composition: false,
                 })
             });
+        }
+        // El foco de la terminal tiene que ser de un widget de este cuadro: si no, egui lo suelta en
+        // el siguiente (y `input` lo vuelve a pedir), y el cursor alternaba lleno/hueco en cada cuadro.
+        // Con la accesibilidad prendida lo registra el nodo del panel enfocado (`a11y_panes`).
+        if !a11y_view::a11y_active(ui.ctx())
+            && let Some((_, rect)) = rects.iter().find(|(id, _)| *id == focused)
+        {
+            ui.interact(*rect, term_id, Sense::focusable_noninteractive());
         }
         let kb = ui.memory(|m| m.has_focus(term_id)).then_some(self.tabs[self.active].focused);
         self.a11y_panes(ui, &a11y_panes, kb);

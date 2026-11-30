@@ -20,6 +20,7 @@ use epaint as _;
 mod composer;
 mod config;
 mod context;
+mod cursor;
 mod daemon;
 mod distribution;
 mod finder;
