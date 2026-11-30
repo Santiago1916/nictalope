@@ -498,7 +498,7 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("budget.menu_pane", "Este panel (USD):", "This pane (USD):", "Este painel (USD):"),
     ("budget.menu_config", "Usar el de config.toml ({limit})", "Use config.toml default ({limit})", "Usar o do config.toml ({limit})"),
     ("budget.menu_config_off", "Usar el de config.toml (apagado)", "Use config.toml default (off)", "Usar o do config.toml (desligado)"),
-    ("budget.not_claude", "El freno de gasto solo aplica a Claude: este agente no informa su costo.", "The spend brake only applies to Claude: this agent does not report its cost.", "O freio de gasto só se aplica ao Claude: este agente não informa o custo."),
+    ("budget.not_claude", "Este agente no informa su costo: el freno de gasto no aplica aquí.", "This agent does not report its cost, so the spend brake does not apply.", "Este agente não informa o custo: o freio de gasto não se aplica aqui."),
     ("quota.warn", "Llevas el {p} % de tu cuota de {w}. Se reinicia en {t}.", "You've used {p}% of your {w} quota. Resets in {t}.", "Você usou {p}% da sua cota de {w}. Reinicia em {t}."),
     ("quota.window5", "5 horas", "5-hour", "5 horas"),
     ("quota.window7", "7 días", "7-day", "7 dias"),

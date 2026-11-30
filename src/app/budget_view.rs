@@ -299,7 +299,7 @@ impl App {
         if b.cost().is_none() {
             match agent {
                 None => return None,
-                Some(a) if a != "claude" => {
+                Some(a) if !matches!(a, "claude" | "codex" | "opencode" | "agy") => {
                     ui.separator();
                     ui.label(RichText::new(t("budget.not_claude")).size(11.0).color(self.ui.muted));
                     return None;

@@ -102,7 +102,10 @@ impl App {
             agent: agent.to_string(),
             model: claude.and_then(|c| c.model.clone()).or_else(|| hook.and_then(|h| h.quota.model.clone())),
             duration: p.created.elapsed(),
-            tokens: claude.map(|c| c.total_tokens).filter(|n| *n > 0),
+            tokens: claude
+                .map(|c| c.total_tokens)
+                .filter(|n| *n > 0)
+                .or_else(|| hook.and_then(|h| h.quota.total_tokens).filter(|n| *n > 0)),
             cost: hook.and_then(|h| h.quota.cost_usd),
             files: hook.map(|h| share::file_names(&h.files)).unwrap_or_default(),
             pet: self.pets.first().map(|p| p.species.name.clone()),
