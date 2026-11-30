@@ -33,7 +33,7 @@ struct Done {
 struct PaneImages {
     store: Pasted,
     dir: PathBuf,
-    /// Texturas por imagen: se cargan la primera vez que se dibujan y se liberan con el panel.
+    /// Texturas activas por imagen: acotadas por LRU/inactividad y recargables desde el PNG en disco.
     tex: HashMap<usize, egui::TextureHandle>,
 }
 
@@ -166,86 +166,114 @@ impl App {
     pub(super) fn paint_pasted_images(&mut self, ui: &mut egui::Ui, panes: &[(PaneId, Rect, Rect)]) {
         self.images_dev();
         self.images_drain();
-        if !self.cfg.terminal.image_previews || self.images.panes.is_empty() {
+        if self.images.panes.is_empty() {
             return;
         }
         let now = Instant::now();
-        let (cell, accent, bg) = (self.cell, self.ui.accent, self.theme.bg);
         let mut open = None;
-        for (id, _, inner) in panes {
-            let Some(st) = self.images.panes.get_mut(id) else { continue };
-            // Sin imágenes registradas no se mira la pantalla.
-            if st.store.is_empty() {
-                continue;
-            }
-            let Some(p) = self.panes.get(id) else { continue };
-            let mut found: Vec<(usize, Marker)> = Vec::new();
-            for (vl, row) in screen_rows(p).iter().enumerate() {
-                found.extend(st.store.markers(row).iter().map(|m| (vl, m.clone())));
-            }
-            let all: Vec<Marker> = found.iter().map(|(_, m)| m.clone()).collect();
-            st.store.bind(&all, now);
-            // Mientras espera su marcador (o que venza), se vuelve a mirar aunque la pantalla no cambie.
-            if st.store.pending() > 0 {
-                ui.ctx().request_repaint_after(Duration::from_millis(500));
-            }
-            let painter = ui.painter_at(*inner);
-            for (vl, m) in found {
-                let Some(idx) = st.store.shot_for(&m) else { continue };
-                let Some(Shot::Ready(l)) = st.store.shots.get(idx) else { continue };
-                let tex = st.tex.entry(idx).or_insert_with(|| {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([l.thumb.w, l.thumb.h], &l.thumb.rgba);
-                    ui.ctx().load_texture(format!("pasted-{id}-{idx}"), img, egui::TextureOptions::LINEAR)
-                });
-                let row_top = inner.top() + vl as f32 * cell.y;
-                let marker = Rect::from_min_size(
-                    egui::pos2(inner.left() + m.cols.start as f32 * cell.x, row_top),
-                    vec2(m.cols.len() as f32 * cell.x, cell.y),
-                );
-                // La miniatura va justo encima de la línea (o debajo si es la primera): no tapa lo que se escribe.
-                let th = (cell.y * 2.2).clamp(22.0, 56.0);
-                let aspect = l.thumb.w as f32 / l.thumb.h.max(1) as f32;
-                let tw = (th * aspect).clamp(th * 0.6, th * 3.0);
-                let y = if row_top - th - 3.0 >= inner.top() { row_top - th - 3.0 } else { row_top + cell.y + 3.0 };
-                let mut thumb = Rect::from_min_size(egui::pos2(marker.left(), y), vec2(tw, th));
-                thumb = thumb.translate(vec2((inner.right() - thumb.right() - 2.0).min(0.0), 0.0));
-                let fit = fit_rect(thumb, aspect);
-                painter.rect_filled(thumb.expand(2.0), CornerRadius::same(4), bg);
-                painter.image(tex.id(), fit, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                painter.rect_stroke(thumb.expand(2.0), CornerRadius::same(4), Stroke::new(1.0, accent), egui::StrokeKind::Inside);
-                painter.line_segment(
-                    [marker.left_bottom() - vec2(0.0, 1.0), marker.right_bottom() - vec2(0.0, 1.0)],
-                    Stroke::new(1.0, accent.gamma_multiply(0.7)),
-                );
-                let n = m.number.map(|n| n.to_string()).unwrap_or_else(|| (idx + 1).to_string());
-                let label = tf("images.alt", &[("n", &n)]);
-                let resp = ui.interact(thumb, Id::unique(("pasted-image", *id, idx, vl)), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &label));
-                let on_marker = ui.rect_contains_pointer(marker);
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(if l.path.is_some() { CursorIcon::PointingHand } else { CursorIcon::Default });
+        if self.cfg.terminal.image_previews {
+            let (cell, accent, bg) = (self.cell, self.ui.accent, self.theme.bg);
+            for (id, _, inner) in panes {
+                let Some(st) = self.images.panes.get_mut(id) else { continue };
+                // Sin imágenes registradas no se mira la pantalla.
+                if st.store.is_empty() {
+                    continue;
                 }
-                if resp.hovered() || on_marker {
-                    let (w, h) = (l.size.0.to_string(), l.size.1.to_string());
-                    let caption = if l.path.is_some() {
-                        tf("images.tip", &[("w", &w), ("h", &h)])
+                let Some(p) = self.panes.get(id) else { continue };
+                let mut found: Vec<(usize, Marker)> = Vec::new();
+                for (vl, row) in screen_rows(p).iter().enumerate() {
+                    found.extend(st.store.markers(row).iter().map(|m| (vl, m.clone())));
+                }
+                let all: Vec<Marker> = found.iter().map(|(_, m)| m.clone()).collect();
+                st.store.bind(&all, now);
+                // Mientras espera su marcador (o que venza), se vuelve a mirar aunque la pantalla no cambie.
+                if st.store.pending() > 0 {
+                    ui.ctx().request_repaint_after(Duration::from_millis(500));
+                }
+                // Si hubiera más marcadores visibles que el tope por panel, se priorizan los más cercanos al fondo
+                // para no recargar y expulsar en bucle entre cuadros.
+                if found.len() > pi::MAX_CACHED_PER_PANE {
+                    found.drain(..found.len() - pi::MAX_CACHED_PER_PANE);
+                }
+                let painter = ui.painter_at(*inner);
+                for (vl, m) in found {
+                    let Some(idx) = st.store.shot_for(&m) else { continue };
+                    let tex_id = if let Some(tex) = st.tex.get(&idx) {
+                        st.store.touch(idx, now);
+                        tex.id()
                     } else {
-                        tf("images.too_big", &[("w", &w), ("h", &h)])
+                        let Some(t) = st.store.ensure_thumb(idx, now) else { continue };
+                        let img = egui::ColorImage::from_rgba_unmultiplied([t.w, t.h], &t.rgba);
+                        let handle = ui.ctx().load_texture(format!("pasted-{id}-{idx}"), img, egui::TextureOptions::LINEAR);
+                        let tid = handle.id();
+                        st.tex.insert(idx, handle);
+                        st.store.release_rgba(idx);
+                        tid
                     };
-                    let big = fit_size(vec2(l.thumb.w as f32, l.thumb.h as f32), vec2(360.0, 260.0));
-                    let tex_id = tex.id();
-                    resp.show_tooltip_ui(|ui| {
-                        ui.label(RichText::new(&label).strong());
-                        ui.image((tex_id, big));
-                        ui.label(RichText::new(caption).weak());
-                    });
-                }
-                if resp.clicked()
-                    && let Some(path) = &l.path
-                {
-                    open = Some(path.clone());
+                    let Some(Shot::Ready(l)) = st.store.shots.get(idx) else { continue };
+                    let (tw_px, th_px) = l.thumb_size;
+                    let row_top = inner.top() + vl as f32 * cell.y;
+                    let marker = Rect::from_min_size(
+                        egui::pos2(inner.left() + m.cols.start as f32 * cell.x, row_top),
+                        vec2(m.cols.len() as f32 * cell.x, cell.y),
+                    );
+                    // La miniatura va justo encima de la línea (o debajo si es la primera): no tapa lo que se escribe.
+                    let th = (cell.y * 2.2).clamp(22.0, 56.0);
+                    let aspect = tw_px as f32 / th_px.max(1) as f32;
+                    let tw = (th * aspect).clamp(th * 0.6, th * 3.0);
+                    let y = if row_top - th - 3.0 >= inner.top() { row_top - th - 3.0 } else { row_top + cell.y + 3.0 };
+                    let mut thumb = Rect::from_min_size(egui::pos2(marker.left(), y), vec2(tw, th));
+                    thumb = thumb.translate(vec2((inner.right() - thumb.right() - 2.0).min(0.0), 0.0));
+                    let fit = fit_rect(thumb, aspect);
+                    painter.rect_filled(thumb.expand(2.0), CornerRadius::same(4), bg);
+                    painter.image(tex_id, fit, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    painter.rect_stroke(
+                        thumb.expand(2.0),
+                        CornerRadius::same(4),
+                        Stroke::new(1.0, accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.line_segment(
+                        [marker.left_bottom() - vec2(0.0, 1.0), marker.right_bottom() - vec2(0.0, 1.0)],
+                        Stroke::new(1.0, accent.gamma_multiply(0.7)),
+                    );
+                    let n = m.number.map(|n| n.to_string()).unwrap_or_else(|| (idx + 1).to_string());
+                    let label = tf("images.alt", &[("n", &n)]);
+                    let resp = ui.interact(thumb.intersect(*inner), Id::unique(("pasted-image", *id, idx, vl)), Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &label));
+                    let on_marker = ui.rect_contains_pointer(marker);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(if l.path.is_some() { CursorIcon::PointingHand } else { CursorIcon::Default });
+                    }
+                    if resp.hovered() || on_marker {
+                        let (w, h) = (l.size.0.to_string(), l.size.1.to_string());
+                        let caption = if l.path.is_some() {
+                            tf("images.tip", &[("w", &w), ("h", &h)])
+                        } else {
+                            tf("images.too_big", &[("w", &w), ("h", &h)])
+                        };
+                        let big = fit_size(vec2(tw_px as f32, th_px as f32), vec2(360.0, 260.0));
+                        resp.show_tooltip_ui(|ui| {
+                            ui.label(RichText::new(&label).strong());
+                            ui.image((tex_id, big));
+                            ui.label(RichText::new(caption).weak());
+                        });
+                    }
+                    if resp.clicked()
+                        && let Some(path) = &l.path
+                    {
+                        open = Some(path.clone());
+                    }
                 }
             }
+        }
+        for (id, idx) in pi::evict_all(self.images.panes.iter_mut().map(|(&id, st)| (id, &mut st.store)), now) {
+            if let Some(st) = self.images.panes.get_mut(&id) {
+                st.tex.remove(&idx);
+            }
+        }
+        if let Some(wait) = self.images.panes.values().filter_map(|st| st.store.next_idle_evict(now)).min() {
+            ui.ctx().request_repaint_after(wait.max(Duration::from_secs(1)));
         }
         if let Some(path) = open {
             platform::open(&path.to_string_lossy());

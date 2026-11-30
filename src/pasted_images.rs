@@ -13,6 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Más que esto sin que aparezca su marcador: la imagen no llegó al agente (no había imagen, era un shell…).
@@ -29,6 +30,18 @@ pub const KEEP_FOR: Duration = Duration::from_secs(14 * 24 * 3600);
 pub const MAX_TOTAL_BYTES: u64 = 400 * 1024 * 1024;
 /// Lado más largo de la miniatura que se guarda en memoria (alcanza para el tooltip en pantallas 2×).
 pub const THUMB_SIDE: usize = 640;
+/// Tiempo sin verse en pantalla tras el cual se suelta la miniatura/textura en memoria.
+pub const IDLE_EVICT: Duration = Duration::from_secs(45);
+/// Máximo de miniaturas/texturas activas en memoria por panel (se expulsan las menos recientes).
+pub const MAX_CACHED_PER_PANE: usize = 8;
+/// Máximo de miniaturas/texturas activas en memoria sumando todos los paneles (LRU global).
+pub const MAX_CACHED_GLOBAL: usize = 24;
+
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_seq() -> u64 {
+    NEXT_SEQ.fetch_add(1, Ordering::Relaxed)
+}
 
 // ------------------------------------------------------------------ marcadores
 
@@ -114,9 +127,43 @@ pub struct Thumb {
 pub struct Loaded {
     /// Tamaño original.
     pub size: (u32, u32),
-    /// La copia en disco (None si era demasiado grande para guardarla).
+    /// La copia en disco (None si era demasiado grande para guardarla o si falló su recarga).
     pub path: Option<PathBuf>,
-    pub thumb: Thumb,
+    /// Tamaño de la miniatura (`w`, `h`), disponible aunque `thumb` se haya soltado.
+    pub thumb_size: (usize, usize),
+    /// Miniatura RGBA en memoria; se puede soltar cuando hay copia en `path` y recargar bajo demanda.
+    pub thumb: Option<Thumb>,
+}
+
+impl Loaded {
+    pub fn new(size: (u32, u32), path: Option<PathBuf>, thumb: Thumb) -> Self {
+        let thumb_size = (thumb.w, thumb.h);
+        Self { size, path, thumb_size, thumb: Some(thumb) }
+    }
+
+    /// Devuelve la miniatura en memoria o la recarga desde `path`. Si el archivo ya no existe o no
+    /// se puede decodificar, limpia `path` para no reintentar leer del disco en cada cuadro.
+    pub fn ensure_thumb(&mut self) -> Option<&Thumb> {
+        if self.thumb.is_none() {
+            let path = self.path.as_ref()?;
+            match load_thumb(path) {
+                Some(t) => {
+                    self.thumb_size = (t.w, t.h);
+                    self.thumb = Some(t);
+                }
+                None => {
+                    self.path = None;
+                    return None;
+                }
+            }
+        }
+        self.thumb.as_ref()
+    }
+
+    /// Suelta el búfer RGBA solo cuando hay respaldo en disco (`path.is_some()`).
+    pub fn drop_thumb_if_backed(&mut self) -> bool {
+        if self.path.is_some() { self.thumb.take().is_some() } else { false }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -139,6 +186,8 @@ pub struct Pasted {
     bound: HashMap<u32, usize>,
     max_seen: u32,
     rows: HashMap<u64, Vec<Marker>>,
+    /// Entradas con miniatura o textura activa en memoria: `idx -> (última vez vista, orden monotónico)`.
+    seen: HashMap<usize, (Instant, u64)>,
 }
 
 fn text_hash(s: &str) -> u64 {
@@ -178,15 +227,102 @@ impl Pasted {
 
     /// El hilo terminó: la imagen está lista o no había imagen.
     pub fn finish(&mut self, idx: usize, result: Option<Loaded>) {
+        self.finish_at(idx, result, Instant::now());
+    }
+
+    /// Como [`Self::finish`], registrando `now` como instante inicial en la caché LRU.
+    pub fn finish_at(&mut self, idx: usize, result: Option<Loaded>, now: Instant) {
         let Some(shot) = self.shots.get_mut(idx) else { return };
         match result {
-            Some(l) => *shot = Shot::Ready(l),
+            Some(l) => {
+                *shot = Shot::Ready(l);
+                self.seen.insert(idx, (now, next_seq()));
+            }
             None => {
                 *shot = Shot::Failed;
                 self.pending.retain(|(i, _, _)| *i != idx);
                 self.bound.retain(|_, i| *i != idx);
+                self.seen.remove(&idx);
             }
         }
+    }
+
+    /// Marca la imagen `idx` como vista en `now` (para conservar su textura/miniatura en la caché LRU).
+    pub fn touch(&mut self, idx: usize, now: Instant) {
+        if matches!(self.shots.get(idx), Some(Shot::Ready(_))) {
+            self.seen.insert(idx, (now, next_seq()));
+        }
+    }
+
+    /// Asegura que `idx` tenga su `Thumb` en memoria (recargándola de disco si se expulsó) y actualiza su uso LRU.
+    pub fn ensure_thumb(&mut self, idx: usize, now: Instant) -> Option<&Thumb> {
+        let Shot::Ready(l) = self.shots.get_mut(idx)? else { return None };
+        if l.ensure_thumb().is_none() {
+            self.seen.remove(&idx);
+            return None;
+        }
+        self.seen.insert(idx, (now, next_seq()));
+        let Shot::Ready(l) = &self.shots[idx] else { unreachable!() };
+        l.thumb.as_ref()
+    }
+
+    /// Suelta el búfer RGBA una vez creada la `TextureHandle` si hay respaldo en disco, manteniendo
+    /// la entrada en `seen` para que la textura siga sujeta al tope LRU y a `IDLE_EVICT`.
+    pub fn release_rgba(&mut self, idx: usize) {
+        if let Some(Shot::Ready(l)) = self.shots.get_mut(idx) {
+            l.drop_thumb_if_backed();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn cached_len(&self) -> usize {
+        self.seen.len()
+    }
+
+    fn is_protected(&self, idx: usize) -> bool {
+        self.pending.iter().any(|(i, _, _)| *i == idx)
+    }
+
+    fn evict_slot(&mut self, idx: usize) {
+        self.seen.remove(&idx);
+        if let Some(Shot::Ready(l)) = self.shots.get_mut(idx) {
+            l.drop_thumb_if_backed();
+        }
+    }
+
+    /// Expulsa las miniaturas/texturas inactivas (`IDLE_EVICT`) y aplica el tope LRU del panel (`MAX_CACHED_PER_PANE`).
+    /// Devuelve los índices expulsados para liberar también sus texturas.
+    pub fn evict(&mut self, now: Instant) -> Vec<usize> {
+        let mut idle: Vec<(Instant, u64, usize)> = self
+            .seen
+            .iter()
+            .filter(|&(&idx, &(at, _))| now.saturating_duration_since(at) >= IDLE_EVICT && !self.is_protected(idx))
+            .map(|(&idx, &(at, seq))| (at, seq, idx))
+            .collect();
+        idle.sort_unstable();
+        let mut out = Vec::new();
+        for (_, _, idx) in idle {
+            self.evict_slot(idx);
+            out.push(idx);
+        }
+        if self.seen.len() > MAX_CACHED_PER_PANE {
+            let mut entries: Vec<(Instant, u64, usize)> = self.seen.iter().map(|(&idx, &(at, seq))| (at, seq, idx)).collect();
+            entries.sort_unstable();
+            for (_, _, idx) in entries.into_iter().take(self.seen.len() - MAX_CACHED_PER_PANE) {
+                self.evict_slot(idx);
+                out.push(idx);
+            }
+        }
+        out
+    }
+
+    /// Tiempo restante hasta que venza por inactividad la entrada fuera de pantalla más antigua.
+    pub fn next_idle_evict(&self, now: Instant) -> Option<Duration> {
+        self.seen
+            .iter()
+            .filter(|&(&idx, &(at, _))| at < now && !self.is_protected(idx))
+            .map(|(_, &(at, _))| IDLE_EVICT.saturating_sub(now.saturating_duration_since(at)))
+            .min()
     }
 
     /// Ata los marcadores nuevos de la pantalla a las imágenes pendientes, en orden.
@@ -244,6 +380,34 @@ impl Pasted {
     pub fn pending(&self) -> usize {
         self.pending.len()
     }
+}
+
+/// Aplica la expulsión por inactividad y por panel en cada uno, y luego el tope global
+/// (`MAX_CACHED_GLOBAL`) entre todos los paneles expulsando las entradas menos recientemente vistas.
+pub fn evict_all<'a, K: Copy + Ord>(panes: impl IntoIterator<Item = (K, &'a mut Pasted)>, now: Instant) -> Vec<(K, usize)> {
+    let mut panes: Vec<(K, &mut Pasted)> = panes.into_iter().collect();
+    panes.sort_by_key(|(k, _)| *k);
+    let mut out = Vec::new();
+    for (k, store) in &mut panes {
+        for idx in store.evict(now) {
+            out.push((*k, idx));
+        }
+    }
+    let total: usize = panes.iter().map(|(_, s)| s.seen.len()).sum();
+    if total > MAX_CACHED_GLOBAL {
+        let mut global: Vec<(Instant, u64, usize, usize)> = panes
+            .iter()
+            .enumerate()
+            .flat_map(|(pos, (_, s))| s.seen.iter().map(move |(&idx, &(at, seq))| (at, seq, pos, idx)))
+            .collect();
+        global.sort_unstable();
+        for (_, _, pos, idx) in global.into_iter().take(total - MAX_CACHED_GLOBAL) {
+            let (k, ref mut store) = panes[pos];
+            store.evict_slot(idx);
+            out.push((k, idx));
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ disco
@@ -420,6 +584,13 @@ pub fn thumbnail(w: usize, h: usize, rgba: &[u8], side: usize) -> Thumb {
     Thumb { w: tw, h: th, rgba: out }
 }
 
+/// Lee el PNG guardado en `path`, lo decodifica y reconstruye su miniatura (`THUMB_SIDE`).
+pub fn load_thumb(path: &Path) -> Option<Thumb> {
+    let bytes = std::fs::read(path).ok()?;
+    let (w, h, rgba) = decode_png(&bytes).ok()?;
+    Some(thumbnail(w as usize, h as usize, &rgba, THUMB_SIDE))
+}
+
 /// Guarda una imagen RGBA (del portapapeles) en la carpeta y arma su miniatura.
 pub fn save_rgba(dir: &Path, w: usize, h: usize, rgba: &[u8]) -> Option<Loaded> {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
@@ -435,7 +606,7 @@ pub fn save_rgba(dir: &Path, w: usize, h: usize, rgba: &[u8]) -> Option<Loaded> 
             Some(p)
         })
         .flatten();
-    Some(Loaded { size: (w as u32, h as u32), path, thumb })
+    Some(Loaded::new((w as u32, h as u32), path, thumb))
 }
 
 /// ¿Parece una imagen por la extensión? (lo que se suelta sobre el panel).
@@ -485,7 +656,7 @@ pub fn save_file(dir: &Path, src: &Path) -> Option<Loaded> {
         return None;
     };
     let thumb = thumbnail(w as usize, h as usize, &rgba, THUMB_SIDE);
-    Some(Loaded { size: (w, h), path: Some(dest), thumb })
+    Some(Loaded::new((w, h), Some(dest), thumb))
 }
 
 #[cfg(test)]
@@ -528,7 +699,7 @@ mod tests {
     }
 
     fn ready(p: &mut Pasted, idx: usize, size: (u32, u32)) {
-        p.finish(idx, Some(Loaded { size, path: None, thumb: Thumb { w: 1, h: 1, rgba: vec![0; 4] } }));
+        p.finish(idx, Some(Loaded::new(size, None, Thumb { w: 1, h: 1, rgba: vec![0; 4] })));
     }
 
     fn marker(n: u32) -> Marker {
@@ -690,5 +861,157 @@ mod tests {
         cleanup(&base, SystemTime::now(), None);
         assert!(cur.exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn backed_loaded(dir: &Path, tag: usize) -> Loaded {
+        private_dir(dir).unwrap();
+        let path = dir.join(format!("shot-{tag}.png"));
+        let px = [tag as u8, 40, 90, 255];
+        let bytes = encode_png(1, 1, &px).unwrap();
+        write_private(&path, &bytes).unwrap();
+        Loaded::new((1, 1), Some(path), Thumb { w: 1, h: 1, rgba: px.to_vec() })
+    }
+
+    fn thumb_present(p: &Pasted, idx: usize) -> bool {
+        matches!(p.shots.get(idx), Some(Shot::Ready(l)) if l.thumb.is_some())
+    }
+
+    #[test]
+    fn evicts_idle_shots_while_preserving_pending_and_unbacked() {
+        let dir = tmp("evict-idle");
+        let t0 = Instant::now();
+        let mut p = Pasted::default();
+
+        let a = p.begin(0, t0);
+        let unbacked = p.begin(0, t0);
+        p.finish_at(a, Some(backed_loaded(&dir, 1)), t0);
+        p.finish_at(unbacked, Some(Loaded::new((8000, 8000), None, Thumb { w: 2, h: 2, rgba: vec![7; 16] })), t0);
+        p.bind(&[marker(1), marker(2)], t0);
+
+        // Una tercera sigue pendiente (sin marcador todavía): no debe expulsarse por inactividad.
+        let pending_idx = p.begin(2, t0 + IDLE_EVICT - Duration::from_secs(5));
+        p.finish_at(pending_idx, Some(backed_loaded(&dir, 3)), t0);
+
+        // Antes de IDLE_EVICT sigue en memoria.
+        assert!(p.evict(t0 + IDLE_EVICT - Duration::from_secs(1)).is_empty());
+        assert!(thumb_present(&p, a));
+
+        // Cumplido IDLE_EVICT: `a` suelta su RGBA, `pending_idx` se conserva y `unbacked` nunca pierde su Thumb.
+        let evicted = p.evict(t0 + IDLE_EVICT);
+        assert_eq!(evicted, vec![a, unbacked]);
+        assert!(!thumb_present(&p, a));
+        assert!(thumb_present(&p, pending_idx));
+        assert!(thumb_present(&p, unbacked));
+        assert_eq!(p.cached_len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evicts_lru_beyond_per_pane_limit() {
+        let dir = tmp("evict-pane");
+        let t0 = Instant::now();
+        let mut p = Pasted::default();
+        let count = MAX_CACHED_PER_PANE + 3;
+        let mut markers = Vec::new();
+        for i in 0..count {
+            let at = t0 + Duration::from_millis(i as u64);
+            let idx = p.begin(0, at);
+            p.finish_at(idx, Some(backed_loaded(&dir, i)), at);
+            markers.push(marker(i as u32 + 1));
+        }
+        p.bind(&markers, t0);
+
+        // Se vuelven a ver 0 y 1: las tres menos recientes pasan a ser 2, 3 y 4.
+        let recent = t0 + Duration::from_secs(1);
+        p.touch(0, recent);
+        p.touch(1, recent);
+
+        let evicted = p.evict(recent);
+        assert_eq!(evicted, vec![2, 3, 4]);
+        assert_eq!(p.cached_len(), MAX_CACHED_PER_PANE);
+        for i in 0..count {
+            assert_eq!(thumb_present(&p, i), ![2, 3, 4].contains(&i), "shot {i}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evicts_lru_globally_across_multiple_panes() {
+        let dir = tmp("evict-global");
+        let t0 = Instant::now();
+        let mut panes = [Pasted::default(), Pasted::default(), Pasted::default(), Pasted::default()];
+
+        // 4 paneles × 8 = 32 imágenes (ningún panel supera MAX_CACHED_PER_PANE, pero el total supera MAX_CACHED_GLOBAL = 24).
+        let mut step = 0u64;
+        for (pi_idx, pane) in panes.iter_mut().enumerate() {
+            let mut mks = Vec::new();
+            for j in 0..MAX_CACHED_PER_PANE {
+                let at = t0 + Duration::from_millis(step);
+                step += 1;
+                let idx = pane.begin(0, at);
+                pane.finish_at(idx, Some(backed_loaded(&dir, pi_idx * 100 + j)), at);
+                mks.push(marker(j as u32 + 1));
+            }
+            pane.bind(&mks, t0);
+        }
+
+        // Las dos primeras del panel 0 se ven recién: sobreviven y caen las 6 siguientes del panel 0 y 2 del panel 1.
+        let recent = t0 + Duration::from_secs(2);
+        panes[0].touch(0, recent);
+        panes[0].touch(1, recent);
+
+        let evicted = evict_all(panes.iter_mut().enumerate(), recent);
+        let total: usize = panes.iter().map(Pasted::cached_len).sum();
+        assert_eq!(total, MAX_CACHED_GLOBAL);
+        assert_eq!(evicted, vec![(0, 2), (0, 3), (0, 4), (0, 5), (0, 6), (0, 7), (1, 0), (1, 1)]);
+        assert!(thumb_present(&panes[0], 0) && thumb_present(&panes[0], 1));
+        assert!(!thumb_present(&panes[0], 2) && !thumb_present(&panes[1], 0));
+        assert!(thumb_present(&panes[1], 2) && thumb_present(&panes[3], 7));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reloads_evicted_thumbnail_from_disk_and_marks_missing_png_once() {
+        let dir = tmp("reload");
+        let t0 = Instant::now();
+        let rgba: Vec<u8> = (0..32 * 16).flat_map(|i| [(i % 251) as u8, ((i * 3) % 251) as u8, 90, 255]).collect();
+        let loaded = save_rgba(&dir, 32, 16, &rgba).unwrap();
+        let png_path = loaded.path.clone().unwrap();
+        let png_bytes = std::fs::read(&png_path).unwrap();
+        let expected = loaded.thumb.clone().unwrap();
+        assert_eq!(loaded.thumb_size, (32, 16));
+
+        let mut p = Pasted::default();
+        let idx = p.begin(0, t0);
+        p.finish_at(idx, Some(loaded), t0);
+        p.bind(&[marker(1)], t0);
+
+        // Se expulsa por inactividad: desaparece el RGBA pero quedan `thumb_size` y `path`.
+        let t1 = t0 + IDLE_EVICT;
+        assert_eq!(p.evict(t1), vec![idx]);
+        assert!(!thumb_present(&p, idx));
+        let Shot::Ready(l) = &p.shots[idx] else { panic!("expected ready") };
+        assert_eq!(l.thumb_size, (32, 16));
+        assert!(l.path.is_some());
+
+        // Al volver a verse en pantalla se recarga del PNG real con idénticas dimensiones y píxeles.
+        let reloaded = p.ensure_thumb(idx, t1).unwrap();
+        assert_eq!((reloaded.w, reloaded.h), (expected.w, expected.h));
+        assert_eq!(reloaded.rgba, expected.rgba);
+        assert_eq!(p.cached_len(), 1);
+
+        // Si se vuelve a expulsar y el PNG fue borrado, devuelve None y limpia `path` (no reintenta en bucle).
+        let t2 = t1 + IDLE_EVICT;
+        assert_eq!(p.evict(t2), vec![idx]);
+        std::fs::remove_file(&png_path).unwrap();
+        assert!(p.ensure_thumb(idx, t2).is_none());
+        assert_eq!(p.cached_len(), 0);
+        let Shot::Ready(l) = &p.shots[idx] else { panic!("expected ready") };
+        assert!(l.path.is_none());
+
+        // Aunque reaparezca un archivo en esa ruta, no vuelve a tocar el disco en cuadros posteriores.
+        write_private(&png_path, &png_bytes).unwrap();
+        assert!(p.ensure_thumb(idx, t2 + Duration::from_millis(16)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
