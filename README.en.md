@@ -166,7 +166,7 @@ nictalope plugin list             # also: approve | enable | disable | revoke | 
 ![Playwright actions in the command palette](docs/img/plugins.png)
 
 ### Quick terminal on a global shortcut
-A system-wide shortcut (`⌃\`` by default; `Ctrl+\`` on Linux/Windows) drops a terminal down from the top edge of the screen over any app, and pressing it again returns focus to where you were (`Esc` also hides it when the shell is idle at its prompt). Disabled by default so it won't shadow other apps' shortcuts: enable it and record a custom shortcut (e.g. `⌥Space`) in **⚙ Settings › Privacy** or `[quick_terminal]`. Even while disabled, you can open it from `⌘P`. Requires no Accessibility permissions on macOS; on Linux it works on both X11 and Wayland (via the XDG `GlobalShortcuts` portal).
+A system-wide shortcut (`⌃\`` by default; `Ctrl+\`` on Linux/Windows) drops a terminal down from the top edge of the screen over any app, and pressing it again returns focus to where you were (`Esc` also hides it when the shell is idle at its prompt). Disabled by default so it won't shadow other apps' shortcuts: enable it and record a custom shortcut (e.g. `⌥Space`) in **⚙ Settings › Privacy** or `[quick_terminal]`. Even while disabled, you can open it from `⌘P`. Requires no Accessibility permissions on macOS; on Linux it works on both X11 and Wayland (via the XDG `GlobalShortcuts` portal). It slides in and out in 180 ms (honors macOS «Reduce motion»; `[quick_terminal] animate = false` makes it instant).
 
 ![Quick terminal dropping down from the top of the screen](docs/img/quick-terminal.png)
 
@@ -193,6 +193,7 @@ Model 5-hour usage windows start with your first message. With `[[schedule]]`, n
 - **8 live themes (`⌘⌥T`):** `nictalope` (default), `grafito`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord`, and `github-light`, overridable via `[colors]`.
 - **13 pixel-art pets:** `buho`, `gato`, `zorro`, `fantasma`, `robot`, `perro`, `pinguino`, `rana`, `pulpo`, `capibara`, `ajolote`, `mapache`, and `dragon`. They react to agent activity, speak in their own voice when clicked, and support custom sprites via `[[pet.custom]]`.
 - **Four-step welcome and languages:** language (Spanish, English, or Portuguese, `[ui] language`) and what the app does with your platform's shortcuts, a design with live preview, a pet, and a button for each installed agent (Claude Code, Codex, `agy`, opencode, Gemini). Bring it back with `⌘P` › *Show welcome screen*.
+- **Steady cursor:** the cursor does not blink or flicker even when a program keeps hiding and showing it (a spinner); `[terminal] cursor_blink = true` makes it blink gently every 530 ms, staying solid while you type.
 - **Accessibility:** exposes every pane and control to VoiceOver, Narrator, and Orca via AccessKit (`[ui] accessibility = "auto" | "on" | "off"`), honoring masked secrets.
 
 ![Translucent window showing the desktop behind it](docs/img/translucent.png)

@@ -168,7 +168,7 @@ nictalope plugin list             # también: approve | enable | disable | revok
 ![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
 
 ### Terminal rápida con un atajo global
-Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux funciona en X11 y en Wayland (mediante el portal XDG `GlobalShortcuts`).
+Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux funciona en X11 y en Wayland (mediante el portal XDG `GlobalShortcuts`). Baja y sube deslizándose en 180 ms (respeta «Reducir movimiento» de macOS; `[quick_terminal] animate = false` la saca de una).
 
 ![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
 
@@ -195,6 +195,7 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 - **8 temas en vivo (`⌘⌥T`):** `nictalope` (por defecto), `grafito`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord` y `github-light`, combinables con `[colors]`.
 - **13 mascotas en pixel art:** `buho`, `gato`, `zorro`, `fantasma`, `robot`, `perro`, `pinguino`, `rana`, `pulpo`, `capibara`, `ajolote`, `mapache` y `dragon`. Reaccionan al estado de los agentes, tienen voz propia al hacerles clic y admiten diseños propios en `[[pet.custom]]`.
 - **Bienvenida en cuatro pasos e idiomas:** idioma (español, inglés o portugués, `[ui] language`) y lo que hace la app con el atajo de tu plataforma, diseño con vista previa en vivo, mascota y un botón por cada agente instalado (Claude Code, Codex, `agy`, opencode, Gemini). Vuelve con `⌘P` › *Ver la bienvenida otra vez*.
+- **Cursor quieto:** el cursor no parpadea ni titila aunque el programa lo esconda y lo muestre a cada rato (un spinner); `[terminal] cursor_blink = true` lo hace parpadear suave, cada 530 ms, y se queda fijo mientras escribes.
 - **Accesibilidad:** expone cada panel y control a VoiceOver, Narrador y Orca mediante AccessKit (`[ui] accessibility = "auto" | "on" | "off"`), respetando los secretos tapados.
 
 ![Ventana translúcida que deja ver lo que hay detrás](docs/img/translucent.png)
