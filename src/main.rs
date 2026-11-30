@@ -57,6 +57,7 @@ mod settings;
 mod share;
 mod shell_integration;
 mod shell_marks;
+mod sidebar_rail;
 mod sixel;
 mod state;
 mod stuck;

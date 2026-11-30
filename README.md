@@ -179,6 +179,10 @@ Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una 
 
 ![Distribución Destacado con tres paneles y la galería de distribuciones](docs/img/layouts.png)
 
+**Compacto** deja el sidebar como un riel de solo íconos (`[sidebar] style = "rail"`, `⌘⌥B` alterna con el normal): una fila por panel con el ícono del agente en el color de su estado (trabajando, esperándote, listo, atascado, contexto alto, pide permiso), un punto si te necesita y la tarjeta completa en el tooltip; respeta el lado (`side`) y la transparencia.
+
+![Riel de solo íconos con siete paneles en estados distintos: inactivo, trabajando, pide permiso, listo, contexto alto, atascado y esperando](docs/img/sidebar-rail.png)
+
 ### Horario y modo despierto
 Las ventanas de 5 h del modelo empiezan con tu primer mensaje. Con `[[schedule]]`, nictalope manda uno corto a la hora programada: en `mode = "oneshot"` lanza un proceso barato sin herramientas ni MCP (`claude -p` con haiku, respetando el perfil); en `mode = "pane"` abre un panel nuevo en esa carpeta sin tocar paneles existentes. Si la app estaba cerrada o el equipo dormido y pasó `grace_mins`, queda «saltado» (no dispara tarde), y con varias ventanas abiertas solo una ejecuta. La vista **Horario** (`⌘P` o Ajustes › Horario) muestra tu jornada, las ventanas de 5 h, la próxima corrida y «Probar ahora»; en CLI: `nictalope schedule list | run <nombre o id>`.
 
@@ -297,6 +301,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 | Pestaña siguiente / anterior | `⌃Tab` / `⌃⇧Tab` (o `⌘⇧]` / `⌘⇧[`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` (o `Ctrl+Shift+Alt+]` / `[`) |
 | Ir a la pestaña 1–9 | `⌘1` … `⌘9` | `Alt+1` … `Alt+9` |
 | Mostrar u ocultar sidebar | `⌘B` | `Ctrl+Shift+B` |
+| Sidebar de solo íconos o normal | `⌘⌥B` | `Ctrl+Shift+Alt+B` |
 | Barra de búsqueda | `Ctrl+Espacio` o `⌘P` | `Ctrl+Espacio` o `Ctrl+Shift+P` |
 | Buscar en el historial | `⌘F` | `Ctrl+Shift+F` |
 | Selección rápida | `⌘E` | `Ctrl+Shift+E` |

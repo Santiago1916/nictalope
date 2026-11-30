@@ -14,6 +14,9 @@ pub const VERSION: u32 = 1;
 pub struct State {
     pub version: u32,
     pub sidebar_visible: Option<bool>,
+    /// El sidebar como riel de solo íconos (⌘⌥B); `None` = lo que diga `[sidebar] style`.
+    #[serde(default)]
+    pub sidebar_rail: Option<bool>,
     pub font_size: Option<f32>,
     pub active: usize,
     pub tabs: Vec<SavedNode>,

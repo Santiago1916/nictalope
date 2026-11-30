@@ -4,8 +4,9 @@
 //! La galería está en el panel de Ajustes (pestaña «Distribución», `app/distribution_view.rs`) y en
 //! ⌘P. Elegir una cambia el chrome y rearma el árbol de splits de la pestaña actual con los paneles
 //! que ya tiene: si faltan, se abren shells en la misma carpeta; si sobran, no se cierra ninguno
-//! (entran en la misma forma). Lo del sidebar se guarda en `[sidebar] visible`, `side` y `width`, y
-//! «Usar en pestañas nuevas» en `[layout] default`.
+//! (entran en la misma forma). Lo del sidebar se guarda en `[sidebar] visible`, `side`, `width` y
+//! `style` (`full` o `rail`, el riel de solo íconos de «Compacto»), y «Usar en pestañas nuevas» en
+//! `[layout] default`.
 
 use serde::Deserialize;
 
@@ -14,10 +15,11 @@ use crate::layout::{Dir, Node, PaneId};
 
 /// Ancho del sidebar de fábrica (`[sidebar] width`).
 pub const NORMAL_WIDTH: f32 = 250.0;
-/// Ancho del sidebar compacto.
-pub const NARROW_WIDTH: f32 = 180.0;
-/// Hasta este ancho el sidebar cuenta como compacto.
+/// Hasta este ancho el sidebar normal cuenta como angosto (los filtros pasan a dos renglones, y
+/// Clásico o Derecha lo devuelven al ancho de fábrica: así quedaba el «Compacto» de antes del riel).
 pub const NARROW_MAX: f32 = 200.0;
+/// Ancho fijo del riel de solo íconos (`[sidebar] style = "rail"`).
+pub const RAIL_WIDTH: f32 = 56.0;
 /// Lo que deja arrastrar el borde del sidebar.
 pub const MIN_WIDTH: f32 = 160.0;
 pub const MAX_WIDTH: f32 = 480.0;
@@ -53,12 +55,24 @@ impl Side {
     }
 }
 
-/// Cómo está el sidebar: visible, de qué lado y con qué ancho.
+/// `[sidebar] style`: "rail" (o "riel", "icons") es el riel de solo íconos; cualquier otra cosa, el normal.
+pub fn parse_rail(s: &str) -> bool {
+    matches!(s.trim().to_lowercase().as_str(), "rail" | "riel" | "trilho" | "icons" | "iconos" | "ícones")
+}
+
+/// Lo que va en `[sidebar] style`.
+pub fn style_str(rail: bool) -> &'static str {
+    if rail { "rail" } else { "full" }
+}
+
+/// Cómo está el sidebar: visible, de qué lado, con qué ancho y si es el riel de solo íconos (con el
+/// riel, `width` es el ancho al que vuelve al expandirlo).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chrome {
     pub visible: bool,
     pub side: Side,
     pub width: f32,
+    pub rail: bool,
 }
 
 impl Chrome {
@@ -68,6 +82,7 @@ impl Chrome {
             visible: cfg.sidebar.visible,
             side: Side::parse(&cfg.sidebar.side),
             width: cfg.sidebar.width.clamp(MIN_WIDTH, MAX_WIDTH),
+            rail: parse_rail(&cfg.sidebar.style),
         }
     }
 
@@ -76,19 +91,31 @@ impl Chrome {
     }
 }
 
-/// El sidebar en la ventana: lado y ancho actuales. `epoch` cambia cada vez que se impone un ancho,
-/// porque egui recuerda el ancho del panel por su id (y si no, el nuevo no se vería).
+/// El sidebar en la ventana: lado, ancho y estilo actuales. `epoch` cambia cada vez que se impone un
+/// ancho, porque egui recuerda el ancho del panel por su id (y si no, el nuevo no se vería).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub side: Side,
     pub width: f32,
+    /// El riel de solo íconos en vez del sidebar normal.
+    pub rail: bool,
     pub epoch: u32,
 }
 
 impl Placement {
     pub fn from_config(cfg: &Config) -> Self {
         let c = Chrome::from_config(cfg);
-        Self { side: c.side, width: c.width, epoch: 0 }
+        Self { side: c.side, width: c.width, rail: c.rail, epoch: 0 }
+    }
+
+    /// Riel o normal; devuelve si cambió (el ancho del normal se vuelve a imponer al expandir).
+    pub fn set_rail(&mut self, rail: bool) -> bool {
+        if self.rail == rail {
+            return false;
+        }
+        self.rail = rail;
+        self.epoch = self.epoch.wrapping_add(1);
+        true
     }
 
     /// Pone lado y ancho; devuelve si cambió algo.
@@ -218,8 +245,8 @@ pub enum Sidebar {
     Keep,
     /// Sin sidebar (lado y ancho quedan guardados para volver con ⌘B).
     Hidden,
-    /// Visible, de este lado y compacto o de ancho normal.
-    Shown { side: Side, narrow: bool },
+    /// Visible, de este lado (`None`: del que esté) y como riel de solo íconos o normal.
+    Shown { side: Option<Side>, rail: bool },
 }
 
 /// Una distribución de la galería.
@@ -246,10 +273,10 @@ macro_rules! dist {
 
 /// La galería. La primera es la de fábrica.
 pub const DISTRIBUTIONS: &[Distribution] = &[
-    dist!("clasico", Sidebar::Shown { side: Side::Left, narrow: false }, Keep),
+    dist!("clasico", Sidebar::Shown { side: Some(Side::Left), rail: false }, Keep),
     dist!("enfoque", Sidebar::Hidden, Keep),
-    dist!("compacto", Sidebar::Shown { side: Side::Left, narrow: true }, Keep),
-    dist!("derecha", Sidebar::Shown { side: Side::Right, narrow: false }, Keep),
+    dist!("compacto", Sidebar::Shown { side: None, rail: true }, Keep),
+    dist!("derecha", Sidebar::Shown { side: Some(Side::Right), rail: false }, Keep),
     dist!("destacado", Sidebar::Keep, Featured),
     dist!("columnas", Sidebar::Keep, Columns),
     dist!("mosaico", Sidebar::Keep, Grid),
@@ -271,19 +298,16 @@ impl Distribution {
     }
 
     /// El sidebar que deja esta distribución partiendo de `now`. Las formas de paneles no lo
-    /// tocan; sin sidebar, lado y ancho quedan como estaban (para cuando lo vuelvas a mostrar con
-    /// ⌘B); un ancho propio que no es compacto se respeta y el compacto vuelve al de fábrica.
+    /// tocan; sin sidebar, lado, ancho y estilo quedan como estaban (para cuando lo vuelvas a
+    /// mostrar con ⌘B). «Compacto» es el riel en el lado que ya tenía el sidebar. Un ancho propio se
+    /// respeta, salvo el angosto (el compacto de antes del riel), que vuelve al de fábrica.
     pub fn chrome(&self, now: &Chrome) -> Chrome {
         match self.sidebar {
             Sidebar::Keep => *now,
             Sidebar::Hidden => Chrome { visible: false, ..*now },
-            Sidebar::Shown { side, narrow } => {
-                let width = match (narrow, now.narrow()) {
-                    (true, _) => NARROW_WIDTH,
-                    (false, true) => NORMAL_WIDTH,
-                    (false, false) => now.width,
-                };
-                Chrome { visible: true, side, width }
+            Sidebar::Shown { side, rail } => {
+                let width = if now.narrow() { NORMAL_WIDTH } else { now.width };
+                Chrome { visible: true, side: side.unwrap_or(now.side), width, rail }
             }
         }
     }
@@ -293,7 +317,7 @@ impl Distribution {
         match self.sidebar {
             Sidebar::Keep => true,
             Sidebar::Hidden => !c.visible,
-            Sidebar::Shown { side, narrow } => c.visible && c.side == side && c.narrow() == narrow,
+            Sidebar::Shown { side, rail } => c.visible && side.is_none_or(|s| s == c.side) && c.rail == rail,
         }
     }
 
@@ -356,6 +380,10 @@ pub fn write_changes(text: &str, new: &Saved, file: &Saved) -> Result<Option<Str
     }
     if (n.width - f.width).abs() >= 0.5 {
         crate::settings::set(&mut doc, Some("sidebar"), "width", f64::from(n.width.round()).into())?;
+        changed = true;
+    }
+    if n.rail != f.rail {
+        crate::settings::set(&mut doc, Some("sidebar"), "style", style_str(n.rail).into())?;
         changed = true;
     }
     if new.default != file.default {
@@ -457,41 +485,55 @@ mod tests {
         assert!(!Shape::Featured.fits(&Node::Leaf(1)));
     }
 
+    /// Ancho angosto del sidebar normal (el «Compacto» de antes del riel).
+    const NARROW: f32 = 180.0;
+
+    fn full(side: Side, width: f32) -> Chrome {
+        Chrome { visible: true, side, width, rail: false }
+    }
+
     #[test]
     fn chrome_of_each_distribution() {
-        let now = Chrome { visible: true, side: Side::Left, width: 300.0 };
+        let now = full(Side::Left, 300.0);
         let get = |id| find(id).unwrap().chrome(&now);
         assert_eq!(get("enfoque"), Chrome { visible: false, ..now });
-        assert_eq!(get("compacto"), Chrome { visible: true, side: Side::Left, width: NARROW_WIDTH });
-        assert_eq!(get("derecha"), Chrome { visible: true, side: Side::Right, width: 300.0 });
-        // Un ancho propio se respeta; el compacto vuelve al de fábrica en Clásico y Derecha.
-        assert_eq!(get("clasico"), Chrome { visible: true, side: Side::Left, width: 300.0 });
-        let right_narrow = Chrome { visible: true, side: Side::Right, width: NARROW_WIDTH };
-        assert_eq!(
-            find("clasico").unwrap().chrome(&right_narrow),
-            Chrome { visible: true, side: Side::Left, width: NORMAL_WIDTH }
-        );
-        assert_eq!(
-            find("derecha").unwrap().chrome(&right_narrow),
-            Chrome { visible: true, side: Side::Right, width: NORMAL_WIDTH }
-        );
+        // Compacto es el riel y guarda el ancho para cuando se expanda.
+        assert_eq!(get("compacto"), Chrome { rail: true, ..now });
+        assert_eq!(get("derecha"), full(Side::Right, 300.0));
+        // Un ancho propio se respeta; el angosto vuelve al de fábrica en Clásico, Derecha y Compacto.
+        assert_eq!(get("clasico"), full(Side::Left, 300.0));
+        let right_narrow = full(Side::Right, NARROW);
+        assert_eq!(find("clasico").unwrap().chrome(&right_narrow), full(Side::Left, NORMAL_WIDTH));
+        assert_eq!(find("derecha").unwrap().chrome(&right_narrow), full(Side::Right, NORMAL_WIDTH));
+        // El riel se queda del lado en que estaba el sidebar.
         assert_eq!(
             find("compacto").unwrap().chrome(&right_narrow),
-            Chrome { visible: true, side: Side::Left, width: NARROW_WIDTH }
+            Chrome { visible: true, side: Side::Right, width: NORMAL_WIDTH, rail: true }
         );
         assert_eq!(find("enfoque").unwrap().chrome(&right_narrow), Chrome { visible: false, ..right_narrow });
+        // Desde el riel, Clásico y Derecha vuelven al sidebar normal con su ancho.
+        let rail = Chrome { visible: true, side: Side::Right, width: 320.0, rail: true };
+        assert_eq!(find("clasico").unwrap().chrome(&rail), full(Side::Left, 320.0));
+        assert_eq!(find("derecha").unwrap().chrome(&rail), full(Side::Right, 320.0));
+        assert_eq!(find("compacto").unwrap().chrome(&rail), rail);
+        // Sin sidebar, el riel queda guardado para ⌘B.
+        assert_eq!(find("enfoque").unwrap().chrome(&rail), Chrome { visible: false, ..rail });
     }
 
     #[test]
     fn pane_shapes_preserve_sidebar_side_and_width() {
+        let rail = |side| Chrome { visible: true, side, width: NORMAL_WIDTH, rail: true };
         let states = [
-            Chrome { visible: true, side: Side::Left, width: NORMAL_WIDTH },
-            Chrome { visible: true, side: Side::Left, width: NARROW_WIDTH },
-            Chrome { visible: true, side: Side::Left, width: 300.0 },
-            Chrome { visible: true, side: Side::Right, width: NORMAL_WIDTH },
-            Chrome { visible: true, side: Side::Right, width: NARROW_WIDTH },
-            Chrome { visible: true, side: Side::Right, width: 300.0 },
-            Chrome { visible: false, side: Side::Right, width: NARROW_WIDTH },
+            full(Side::Left, NORMAL_WIDTH),
+            full(Side::Left, NARROW),
+            full(Side::Left, 300.0),
+            full(Side::Right, NORMAL_WIDTH),
+            full(Side::Right, NARROW),
+            full(Side::Right, 300.0),
+            rail(Side::Left),
+            rail(Side::Right),
+            Chrome { visible: false, ..full(Side::Right, NARROW) },
+            Chrome { visible: false, ..rail(Side::Right) },
         ];
         for state in states {
             for id in ["destacado", "columnas", "mosaico", "pila"] {
@@ -504,30 +546,33 @@ mod tests {
                 assert!(d.chrome_matches(&d.chrome(&state)), "{} desde {state:?}", d.id);
             }
         }
-        // Guardar tras elegir una forma con sidebar compacto a la derecha no toca `[sidebar]`.
-        let text = "[sidebar]\nside = \"right\"\nwidth = 180.0\n";
+        // Guardar tras elegir una forma con el riel a la derecha no toca `[sidebar]`.
+        let text = "[sidebar]\nside = \"right\"\nstyle = \"rail\"\n";
         let file = Saved::from_config(&toml::from_str(text).unwrap());
         let picked = Saved { chrome: find("mosaico").unwrap().chrome(&file.chrome), default: String::new() };
         assert_eq!(write_changes(text, &picked, &file).unwrap(), None);
         let with_default = Saved { default: "mosaico".into(), ..picked };
         let out = write_changes(text, &with_default, &file).unwrap().unwrap();
         let saved = Saved::from_config(&toml::from_str(&out).unwrap());
-        assert_eq!(saved.chrome, Chrome { visible: true, side: Side::Right, width: NARROW_WIDTH });
+        assert_eq!(saved.chrome, rail(Side::Right));
         assert_eq!(saved.default, "mosaico");
     }
 
     #[test]
     fn the_current_distribution_is_recognized() {
-        let c = Chrome { visible: true, side: Side::Left, width: NORMAL_WIDTH };
+        let c = full(Side::Left, NORMAL_WIDTH);
         let hidden = Chrome { visible: false, ..c };
-        let narrow = Chrome { width: NARROW_WIDTH, ..c };
+        let rail = Chrome { rail: true, ..c };
         let right = Chrome { side: Side::Right, ..c };
-        let right_narrow = Chrome { side: Side::Right, width: NARROW_WIDTH, ..c };
+        let right_rail = Chrome { side: Side::Right, rail: true, ..c };
 
         assert_eq!(current(&c, &Node::Leaf(1)).map(|d| d.id), Some("clasico"));
         assert_eq!(current(&hidden, &Node::Leaf(1)).map(|d| d.id), Some("enfoque"));
-        assert_eq!(current(&narrow, &Node::Leaf(1)).map(|d| d.id), Some("compacto"));
+        assert_eq!(current(&rail, &Node::Leaf(1)).map(|d| d.id), Some("compacto"));
+        assert_eq!(current(&right_rail, &Node::Leaf(1)).map(|d| d.id), Some("compacto"));
         assert_eq!(current(&right, &Node::Leaf(1)).map(|d| d.id), Some("derecha"));
+        // Un sidebar normal angosto (el compacto de antes) cuenta como Clásico.
+        assert_eq!(current(&Chrome { width: NARROW, ..c }, &Node::Leaf(1)).map(|d| d.id), Some("clasico"));
 
         let shapes = [
             ("destacado", Shape::Featured.arrange(&[1, 2, 3]).unwrap()),
@@ -536,7 +581,7 @@ mod tests {
             ("pila", Shape::Stack.arrange(&[1, 2, 3]).unwrap()),
         ];
         for (expected, tree) in &shapes {
-            for state in [c, right, narrow, right_narrow, hidden] {
+            for state in [c, right, rail, right_rail, hidden] {
                 assert_eq!(current(&state, tree).map(|d| d.id), Some(*expected), "{expected} con {state:?}");
             }
         }
@@ -570,10 +615,14 @@ mod tests {
         assert_eq!(s.chrome.width, MAX_WIDTH);
         assert_eq!(s.default, "mosaico");
         let d = Saved::from_config(&Config::default());
-        assert_eq!(d.chrome, Chrome { visible: true, side: Side::Left, width: NORMAL_WIDTH });
+        assert_eq!(d.chrome, full(Side::Left, NORMAL_WIDTH));
         assert!(d.default.is_empty());
         assert_eq!(Side::parse(" Derecha "), Side::Right);
         assert_eq!(Side::parse("arriba"), Side::Left);
+        let rail: Config = toml::from_str("[sidebar]\nstyle = \" Riel \"\n").unwrap();
+        assert!(Saved::from_config(&rail).chrome.rail);
+        assert!(!parse_rail("full") && !parse_rail("") && parse_rail("rail"));
+        assert_eq!((style_str(true), style_str(false)), ("rail", "full"));
     }
 
     #[test]
@@ -593,10 +642,19 @@ mod tests {
         let old = text.lines().find(|l| l.starts_with("side =")).unwrap();
         let line = out.lines().find(|l| l.starts_with("side =")).unwrap();
         assert_eq!(line.find('#'), old.find('#'));
-        // Compacto y sin sidebar, en una config sin esas tablas.
+        // Compacto (el riel) en la plantilla: solo cambia la línea de `style`, con su comentario en su lugar.
+        let rail = Saved { chrome: find("compacto").unwrap().chrome(&file.chrome), default: String::new() };
+        let out = write_changes(text, &rail, &file).unwrap().unwrap();
+        assert_eq!(Saved::from_config(&toml::from_str(&out).unwrap()), rail);
+        assert_eq!(text.lines().zip(out.lines()).filter(|(a, b)| a != b).count(), 1, "{out}");
+        let old = text.lines().find(|l| l.starts_with("style =")).unwrap();
+        let line = out.lines().find(|l| l.starts_with("style =")).unwrap();
+        assert!(line.starts_with("style = \"rail\""), "{line}");
+        assert_eq!(line.find('#'), old.find('#'));
+        // Riel y sin sidebar, en una config sin esas tablas.
         let small = "# mía\n[font]\nsize = 14.0\n";
         let f = Saved::from_config(&toml::from_str(small).unwrap());
-        let n = Saved { chrome: Chrome { visible: false, width: NARROW_WIDTH, ..f.chrome }, default: String::new() };
+        let n = Saved { chrome: Chrome { visible: false, rail: true, ..f.chrome }, default: String::new() };
         let out = write_changes(small, &n, &f).unwrap().unwrap();
         assert!(out.starts_with("# mía\n[font]\nsize = 14.0\n"), "{out}");
         assert_eq!(Saved::from_config(&toml::from_str(&out).unwrap()), n);

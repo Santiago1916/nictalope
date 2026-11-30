@@ -310,6 +310,8 @@ pub struct SidebarConfig {
     /// "left" o "right": de qué lado de la ventana va.
     pub side: String,
     pub width: f32,
+    /// "full" (tarjetas) o "rail" (riel de solo íconos, el de la distribución «Compacto»).
+    pub style: String,
     /// Porcentaje de la ventana de contexto desde el que la tarjeta avisa y ofrece `/compact` (0 = nunca).
     pub context_warn: u8,
     /// Rama, PR, puertos y costo de la rama en cada tarjeta. Ver git_info.rs.
@@ -450,6 +452,7 @@ impl Default for SidebarConfig {
             visible: true,
             side: "left".into(),
             width: 250.0,
+            style: "full".into(),
             context_warn: crate::context::DEFAULT_THRESHOLD,
             git: Default::default(),
         }
@@ -531,6 +534,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘⌥, abre config.toml).
     ("settings", "cmd+,"),
     ("toggle_sidebar", "cmd+b"),
+    // El sidebar como riel de solo íconos o normal (`[sidebar] style`).
+    ("toggle_sidebar_rail", "cmd+alt+b"),
     ("font_bigger", "cmd+=,cmd+shift+="),
     ("font_smaller", "cmd+-"),
     ("font_reset", "cmd+0"),
@@ -741,6 +746,7 @@ backdrop = "acrylic"            # Windows 11 con blur: acrylic | mica | none (en
 visible = true
 side = "left"                   # left | right (también desde ⚙ Ajustes → Distribución)
 width = 250.0
+style = "full"                  # full | rail (solo íconos; ⌘⌥B alterna, o ⚙ Ajustes → Distribución → Compacto)
 context_warn = 80               # % de la ventana de contexto desde el que la tarjeta avisa y ofrece /compact (0 = nunca)
 # Cada tarjeta muestra la rama git, el PR abierto con su CI (gh), los puertos que escuchan y el costo de la rama.
 # [sidebar.git]
@@ -937,6 +943,7 @@ enabled = true
 # schedule = ""                  # sin atajo de fábrica: vista Horario (activadores y modo despierto)
 # awake = ""                     # sin atajo de fábrica: cambiar el modo despierto (apagado → siempre → auto)
 # toggle_sidebar = "cmd+b"
+# toggle_sidebar_rail = "cmd+alt+b"   # sidebar de solo íconos (riel) o normal
 # font_bigger = "cmd+="
 # font_smaller = "cmd+-"
 # font_reset = "cmd+0"
@@ -1039,6 +1046,7 @@ mod tests {
         assert_eq!(cfg.quick_terminal, d.quick_terminal);
         assert_eq!(cfg.layout, d.layout);
         assert_eq!(cfg.sidebar.side, d.sidebar.side);
+        assert_eq!(cfg.sidebar.style, d.sidebar.style);
         assert_eq!(cfg.awake, d.awake);
         assert_eq!(cfg.schedule_view, d.schedule_view);
         assert_eq!(cfg.notify, d.notify);

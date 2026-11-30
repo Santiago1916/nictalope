@@ -177,6 +177,10 @@ A system-wide shortcut (`⌃\`` by default; `Ctrl+\`` on Linux/Windows) drops a 
 
 ![Featured layout with three panes and the layout gallery](docs/img/layouts.png)
 
+**Compact** turns the sidebar into an icons-only rail (`[sidebar] style = "rail"`, `⌘⌥B` toggles it with the full one): one row per pane with the agent icon in its status color (working, waiting on you, done, stuck, high context, needs permission), a dot when it needs you, and the full card in the tooltip; it honors `side` and translucency.
+
+![Icons-only rail with seven panes in different states: idle, working, needs permission, done, high context, stuck, and waiting](docs/img/sidebar-rail.png)
+
 ### Schedule and Stay awake
 Model 5-hour usage windows start with your first message. With `[[schedule]]`, nictalope sends a short prompt at a scheduled time: in `mode = "oneshot"` it runs a lightweight headless call without tools or MCP (`claude -p` with haiku, honoring the profile); in `mode = "pane"` it opens a new pane in that folder without touching existing panes. If the app was closed or the computer was asleep past `grace_mins`, the run is marked “skipped” (never fires late), and if multiple windows are open, only one fires triggers. The **Schedule** view (`⌘P` or Settings › Schedule) shows your workday, the 5-hour windows, the next run, and “Run now”; via CLI: `nictalope schedule list | run <name or id>`.
 
@@ -294,6 +298,7 @@ Installs to `%LOCALAPPDATA%\Programs\nictalope` and the Start Menu. When cloning
 | Next / previous tab | `⌃Tab` / `⌃⇧Tab` (or `⌘⇧]` / `⌘⇧[`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` (or `Ctrl+Shift+Alt+]` / `[`) |
 | Switch to tab 1–9 | `⌘1` … `⌘9` | `Alt+1` … `Alt+9` |
 | Toggle sidebar | `⌘B` | `Ctrl+Shift+B` |
+| Icons-only or full sidebar | `⌘⌥B` | `Ctrl+Shift+Alt+B` |
 | Command palette | `Ctrl+Space` or `⌘P` | `Ctrl+Space` or `Ctrl+Shift+P` |
 | Search history | `⌘F` | `Ctrl+Shift+F` |
 | Quick select | `⌘E` | `Ctrl+Shift+E` |
