@@ -25,7 +25,8 @@
 //! agente en modo bypass podría además abrir otro agente con `nictalope split --command`: por eso
 //! la API le niega `split` con comando a un panel retenido (sin comando, un shell, sí puede).
 //!
-//! Solo Claude informa costo: en Codex, agy u opencode nunca llega un costo y el freno no actúa.
+//! El costo de Codex, agy y opencode llega por `AgentUsage` (el que informan o el estimado con sus
+//! tokens); sin costo conocido el freno no actúa.
 //! Aquí vive solo la lógica (con tests); la interfaz está en `app/budget_view.rs`.
 
 use serde::Deserialize;
