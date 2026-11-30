@@ -108,7 +108,7 @@ Locally detects GitHub, OpenAI, Anthropic, AWS, Slack, Google, and Stripe keys, 
 `claude` launched inside nictalope gets hooks, `statusLine` (`--settings`, without touching your `settings.json`), and a local WebSocket server (`~/.claude/ide/`, so `/ide` shows “nictalope”):
 - **Exact status, live quotas (5-hour and 7-day), tasks, subagents, and background sessions** (`claude agents`, with a button for `claude attach`), plus a heads-up when two panes edit the same file and optional mobile push notifications via [ntfy](https://ntfy.sh) (`[integrations.push]`).
 - **Native IDE diffs and context:** with `--permission-mode default`, every edit arrives as a native diff with **Accept** (`⌘⏎`) and **Reject** (`⌘⌫`); **⌘⌥K** sends your terminal selection or a review line to Claude (`[integrations.claude]`).
-- **Codex, `agy`, and `opencode`** share the same bridge without touching their global config (`[integrations.agents]`): `-c` hooks for Codex, a temp directory via `--add-dir` for `agy`, and an environment plugin for `opencode`. All three report status, edited files, last message, and permission requests under “Needs approval” (`agy` via `OSC 7501`, verifying that it matches the on-screen prompt before displaying or answering it).
+- **Codex, `agy`, and `opencode`** share the same bridge without touching their global config (`[integrations.agents]`): `-c` hooks for Codex, a temp directory via `--add-dir` for `agy`, and an environment plugin for `opencode`. All three report status, edited files, last message, per-session tokens and cost, and permission requests under “Needs approval” (`agy` via `OSC 7501`, verifying that it matches the on-screen prompt before displaying or answering it).
 
 ![Claude diff inside nictalope with Accept and Reject](docs/img/claude-ide.png)
 
@@ -164,7 +164,7 @@ nictalope plugin list             # also: approve | enable | disable | revoke | 
 ![Playwright actions in the command palette](docs/img/plugins.png)
 
 ### Quick terminal on a global shortcut
-A system-wide shortcut (`⌃\`` by default; `Ctrl+\`` on Linux/Windows) drops a terminal down from the top edge of the screen over any app, and pressing it again returns focus to where you were (`Esc` also hides it when the shell is idle at its prompt). Disabled by default so it won't shadow other apps' shortcuts: enable it and record a custom shortcut (e.g. `⌥Space`) in **⚙ Settings › Privacy** or `[quick_terminal]`. Even while disabled, you can open it from `⌘P`. Requires no Accessibility permissions on macOS; requires X11 on Linux.
+A system-wide shortcut (`⌃\`` by default; `Ctrl+\`` on Linux/Windows) drops a terminal down from the top edge of the screen over any app, and pressing it again returns focus to where you were (`Esc` also hides it when the shell is idle at its prompt). Disabled by default so it won't shadow other apps' shortcuts: enable it and record a custom shortcut (e.g. `⌥Space`) in **⚙ Settings › Privacy** or `[quick_terminal]`. Even while disabled, you can open it from `⌘P`. Requires no Accessibility permissions on macOS; on Linux it works on both X11 and Wayland (via the XDG `GlobalShortcuts` portal).
 
 ![Quick terminal dropping down from the top of the screen](docs/img/quick-terminal.png)
 
@@ -275,7 +275,7 @@ Installs to `%LOCALAPPDATA%\Programs\nictalope` and the Start Menu. When cloning
 | `claude` or `gh` says “command not found” inside nictalope | macOS and Linux spawn a login shell: make sure your `PATH` is set in `~/.zprofile`, `~/.zshrc`, or `~/.bashrc`. |
 | Linux: window won't open | Install the X11/Wayland libraries above, or check your OpenGL drivers. |
 | Windows: want a different shell | Set `[terminal] shell = "pwsh.exe"` (or `cmd.exe`) in `config.toml`. |
-| No token count in the status bar | Tokens only show up in Claude Code panes after its first response. |
+| No token count in the status bar | Tokens show up in Claude Code, Codex, `agy`, and `opencode` panes after their first response. |
 | Config fails to load | The error is shown in the status bar while the previous valid config stays active. |
 
 ## Default shortcuts
@@ -306,7 +306,7 @@ Installs to `%LOCALAPPDATA%\Programs\nictalope` and the Start Menu. When cloning
 | Send same prompt to multiple agents | `⌘⇧N` | `Ctrl+Shift+Alt+N` |
 | Record pane | `⌘⇧O` | `Ctrl+Shift+Alt+O` |
 | Usage metrics | `⌘⇧U` | `Ctrl+Shift+Alt+U` |
-| Quick terminal (when enabled) | `⌃\`` (global, `[quick_terminal] hotkey`) | `Ctrl+\`` (global on Win/X11) |
+| Quick terminal (when enabled) | `⌃\`` (global, `[quick_terminal] hotkey`) | `Ctrl+\`` (global on Win/Linux) |
 | Next theme | `⌘⌥T` | `Ctrl+Shift+Alt+Y` |
 | Font size (+ / − / reset) | `⌘=` (or `⌘+`) / `⌘-` / `⌘0` | `Ctrl+Shift+=` (or `Ctrl+Shift+Alt+=`) / `Ctrl+Shift+-` / `Ctrl+Shift+0` |
 | Clear screen and history | `⌘K` | `Ctrl+Shift+K` |

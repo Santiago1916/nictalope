@@ -24,11 +24,11 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 | Workflows / snippets | ✓ (con parámetros, tuyos y del repo) | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ~ | ? | ~ |
 | Panel de estado de agentes | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ~ | ✓ | ✓ |
 | Estado exacto por hooks | ✓ (Claude, Codex, agy, opencode) | ✓ | ~ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✓ |
-| Tokens por sesión de agente | ✓ (Claude) | ~ | ✗ | ? | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| Tokens por sesión de agente | ✓ (Claude, Codex, agy, opencode) | ~ | ✗ | ? | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Perfiles de cuenta (Claude + GitHub + git) | ✓ | ✗ | ✗ | ~ (perfiles de terminal) | ~ | ~ | ✗ | ~ | ~ | ✗ | ✗ |
 | Notificación al terminar | ✓ | ✓ | ~ | ✓ | ~ | ~ | ✗ | ~ | ? | ✓ | ✓ |
 | Notificaciones OSC 9/99/777 | ✓ | ? | ✓ | ~ | ✓ | ✓ | ✗ | ? | ? | ✓ | ? |
-| Quick terminal con hotkey | ✓ (salvo Wayland) | ✓ | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ? | ✗ |
+| Quick terminal con hotkey | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ? | ✗ |
 | Temas con vista previa | ✓ (en vivo) | ✓ | ~ | ✓ | ~ | ✓ | ~ | ✓ | ✓ | ~ | ✓ |
 | Config con recarga en caliente | ✓ | ~ | ✓ | ~ | ✓ | ✓ | ✓ | ✓ | ~ | ✓ | ✓ |
 | Mascotas que reaccionan a los agentes | ✓ (13 y propias) | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
@@ -62,8 +62,6 @@ nictalope se verificó leyendo su código de `develop` el 2026-11-29 (tras `v0.3
 ## Lo que nos falta, por valor
 
 1. **Detach/attach (daemon dueño de los PTY):** un daemon (p. ej. con `launchd` en macOS) para cerrar la ventana y volver sin perder procesos. Hoy al cerrar se restauran el layout, la carpeta y la conversación con `claude --resume`, pero los procesos mueren. Modelos: herdr y WezTerm. *(alta)*
-2. **Tokens por sesión fuera de Claude:** Codex, `agy` y opencode tienen estado exacto, archivos tocados y permisos, pero no su consumo de tokens. *(media)*
-3. **Quick terminal en Wayland:** Wayland no permite atajos globales directos a las apps; habría que pasar por el portal `GlobalShortcuts`. *(media)*
 
 Está priorizado en [ROADMAP.md](../ROADMAP.md).
 
