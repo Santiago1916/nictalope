@@ -70,6 +70,39 @@ nuevas líneas agregadas cada segundo mientras la vista está abierta, ventana a
 - **`schedule`, `workflows` e `ide`**: lectura por cola (`seek`) en `schedule-log.jsonl` e historial de
   shell (`64 KiB`), lectura incremental en instancias seguidoras y tope `MAX_FILE` en `openFile`.
 
+### 5. Pintado de TUIs con bordes y bloques Unicode (`Pane::paint`)
+
+Grilla `120×40` (4 800 celdas) llena de cajas `╭─┬─╮` / `├─┼─┤` / `╰─┴─╯`, barras `▀▄█▌▐░▒▓`, flechas
+`←↑→↓` y texto con tildes usando las fuentes reales del sistema (`SFNSMono` + respaldos, 1 000 cuadros
+en `release`), y app completa (`1280×800`, grilla `125×38`, `-NSAppSleepDisabled YES`) redibujando toda
+la pantalla alterna (`\x1b[?1049h` + `\x1b[H`) a 30 Hz durante 20 s:
+
+| Microbenchmark (`120×40`, 1 000 cuadros) | `painter.text` / cuadro (antes → después) | `Pane::paint` medio / mediano (antes) | `Pane::paint` medio / mediano (después) | `paint` + teselado `egui` medio / mediano (antes → después) |
+| --- | ---: | ---: | ---: | ---: |
+| TUI con filas estables (caché `Galley` activa) | 4 272 → **168** (−96,1 %) | 770,0 / 750,1 µs | **137,0 / 132,8 µs** (−82,2 %) | 992,4 / 978,8 µs → **201,9 / 195,1 µs** (−79,7 %) |
+| TUI mutando el 100 % de las barras cada cuadro | 4 272 → **168** (−96,1 %) | 794,7 / 736,3 µs | **745,6 / 746,1 µs** | 1 024,6 / 947,1 µs → **845,0 / 843,7 µs** (−17,5 %) |
+
+*(En ambos casos `egui` genera exactamente los mismos **18 112 vértices** en GPU; cuando todas las
+barras cambian de texto cada 33 ms, `harfrust` vuelve a shapear las corridas modificadas y aun así el
+cuadro completo baja un 17,5 %, mientras que las filas estables —bordes, tablas de `htop`/`btop`,
+`lazygit`, `tmux` o paneles de agentes— pasan de ~770 µs a ~137 µs, **5,6× más rápido**).*
+
+| App real a 30 Hz (20 s, `125×38`) | `%cpu` medio (antes) | `%cpu` mediano (antes) | CPU acumulada 20 s (antes) | `%cpu` medio (después) | `%cpu` mediano (después) | CPU acumulada 20 s (después) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 panel TUI animando todas las filas a 30 Hz | 15,21 % | 14,98 % | 3,16 s (15,80 %) | **14,45 %** | **13,95 %** | **3,07 s (15,35 %)** |
+
+**Qué lo causaba y qué cambió:**
+- `Pane::paint` solo unía en una corrida los caracteres `c.is_ascii()`, de modo que cada celda con
+  bordes o bloques Unicode (`─│╭╮╰╯├┤┬┴┼`, `▀▄█▌▐░▒▓`, flechas o tildes) disparaba una llamada
+  `painter.text` independiente (~4 272 por cuadro en `120×40`).
+- `RunGrouper` agrupa ahora por fila y mismo `fg` los caracteres Unicode de ancho 1 cuyo avance en la
+  fuente coincide con `cell.x` (`|glyph_width - cell.x| <= 0,1`, memorizado por panel en una caché
+  acotada de 2 048 entradas) y recorta los espacios vacíos finales antes de enviar el tramo a `egui`.
+- Las corridas se cortan explícitamente ante `WIDE_CHAR`, la celda del cursor visible, celdas tapadas
+  por `secrets_guard` (`masked`), emoji con presentación a color, marcas combinantes (`zerowidth`),
+  caracteres de control y símbolos proporcionales de fuentes de respaldo (`Apple Symbols`), manteniendo
+  intacta la alineación por columna.
+
 ## Cómo repetir las mediciones
 
 Compila primero el binario optimizado:
@@ -122,6 +155,73 @@ Para abrir 10 o 20 paneles con `nictalope split` e imprimir 200 MB en cada uno, 
 muestree `ps -o rss= -p "$PID"` a los 10 s y a los 300 s. Para probar sesiones grandes, genera un
 `.jsonl` sintético de 50–100 MB en `$WORK/claude/projects/demo/sesion.jsonl` y abre cada vista con
 `NICTALOPE_DEMO_READER`, `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_ACTION=reader|flight|metrics`.
+
+### Medir pintado de TUI con bordes Unicode (30 Hz, 20 s)
+
+```bash
+TUI_WORK=$(mktemp -d /tmp/nictalope-perf-tui.XXXXXX)
+mkdir -p "$TUI_WORK"/{data,zdot,repo,claude}
+printf "PROMPT='%%1~ %%# '\nunsetopt PROMPT_SP\n" > "$TUI_WORK/zdot/.zshrc"
+printf '{"version":1,"active":0,"tabs":[],"welcomed":true}\n' > "$TUI_WORK/data/state.json"
+git -C "$TUI_WORK/repo" init -q && git -C "$TUI_WORK/repo" commit --allow-empty -qm init
+
+cat > "$TUI_WORK/tui.py" <<'PY'
+import shutil, sys, time
+out = sys.stdout.buffer
+out.write(b"\x1b[?1049h\x1b[?25l\x1b[2J"); out.flush()
+t0, frame, arrows = time.monotonic(), 0, "←↑→↓"
+try:
+    while time.monotonic() < t0 + 26.0:
+        cols, rows = shutil.get_terminal_size((120, 40))
+        l, r_w = max(10, cols // 2 - 2), max(10, cols - cols // 2 - 3)
+        lines = ["\x1b[36m╭" + "─" * l + "┬" + "─" * r_w + "╮\x1b[0m"]
+        for r in range(1, rows - 1):
+            if r % 6 == 0:
+                lines.append("\x1b[36m├" + "─" * l + "┼" + "─" * r_w + "┤\x1b[0m")
+            else:
+                bl = ("█" * (((frame + r * 3) % max(1, l - 14)) // 2)) + "▓▒░"
+                br = ("█" * (((frame * 2 + r * 5) % max(1, r_w - 16)) // 2)) + "▀▄▌▐░▒▓"
+                tl = (f" CPU{r%8} {arrows[(frame+r)%4]} {bl}" + "░" * l)[:l]
+                tr = (f" núcleo {r:02d} {br}" + "─" * r_w)[:r_w]
+                lines.append(f"\x1b[36m│\x1b[32m{tl}\x1b[36m│\x1b[37m{tr}\x1b[36m│\x1b[0m")
+        lines.append("\x1b[36m╰" + "─" * l + "┴" + "─" * r_w + "╯\x1b[0m")
+        out.write(("\x1b[H" + "\r\n".join(lines)).encode("utf-8")); out.flush()
+        frame += 1
+        dt = (t0 + frame / 30.0) - time.monotonic()
+        if dt > 0: time.sleep(dt)
+finally:
+    out.write(b"\x1b[?25h\x1b[?1049l"); out.flush()
+PY
+
+cat > "$TUI_WORK/config.toml" <<EOF
+[window]
+width = 1280.0
+height = 800.0
+[updates]
+check = false
+[integrations.claude]
+background = false
+[integrations.cauce]
+enabled = false
+[metrics]
+home = false
+dirs = ['$TUI_WORK/claude']
+[[profiles]]
+name = "perf"
+default = true
+claude_config_dir = '$TUI_WORK/claude'
+env = { ZDOTDIR = '$TUI_WORK/zdot' }
+EOF
+
+NICTALOPE_CONFIG="$TUI_WORK/config.toml" NICTALOPE_DATA_DIR="$TUI_WORK/data" \
+  NICTALOPE_CWD="$TUI_WORK/repo" NICTALOPE_LAUNCH="python3 '$TUI_WORK/tui.py'" \
+  target/release/nictalope -NSAppSleepDisabled YES &
+PID=$!
+sleep 4
+for _ in $(seq 1 20); do sleep 1; ps -o %cpu=,time= -p "$PID"; done
+kill "$PID" 2>/dev/null || true
+rm -rf "$TUI_WORK"
+```
 
 Al terminar, borra el temporal:
 

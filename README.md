@@ -58,13 +58,15 @@ Acciones, sesiones, archivos, temas, distribuciones, mascotas, idiomas, flujos, 
 - **⌘ + clic** (`Ctrl + clic` en Linux/Windows) abre URLs y enlaces OSC 8 en el navegador, y `archivo:línea:columna` en tu editor (VS Code, Cursor, Zed o `[terminal] editor`).
 - **⌘E** pone una etiqueta sobre cada link, ruta, hash o IP visible: la letra lo copia y en mayúscula lo pega en el prompt.
 - **Arrastra archivos o imágenes** sobre un panel y su ruta escapada queda en el prompt.
-- **Ves lo que pegaste:** al pegar una imagen (`⌃V` o `⌘V`) o soltarla sobre el panel, su miniatura aparece encima del marcador `[Image #1]`; al pasar el ratón se agranda y con un clic se abre (Ajustes › Ventana o `[terminal] image_previews`).
+- **Ves lo que pegaste:** al pegar una imagen (`⌃V` o `⌘V`) o soltarla sobre el panel, queda en una tira inferior mientras escribes el prompt y su miniatura aparece encima del marcador `[Image #1]`; al pasar el ratón se agranda y con un clic se abre (Ajustes › Ventana o `[terminal] image_previews` e `image_strip`).
 
 ![Búsqueda en el historial con las coincidencias resaltadas](docs/img/search.png)
 
 ![Selección rápida: una etiqueta sobre cada ruta, link, hash e IP](docs/img/hints.png)
 
 ![Miniaturas de dos imágenes pegadas sobre sus marcadores [Image #1] y [Image #2], con la primera agrandada](docs/img/image-previews.png)
+
+![Tira inferior de imágenes pegadas mientras escribes el prompt, sin tapar el texto y con vista ampliada al pasar el ratón](docs/img/image-strip.png)
 
 ### Salta entre comandos y copia su salida
 nictalope reconoce las marcas de prompt OSC 133, y en zsh y bash las inyecta sin tocar tu `~/.zshrc` ni `~/.bashrc` (`[shell] integration = false` lo apaga).

@@ -1079,6 +1079,8 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("settings.images", "Imágenes pegadas", "Pasted images", "Imagens coladas"),
     ("settings.image_previews", "Vista previa de las imágenes", "Image previews", "Prévia das imagens"),
     ("settings.image_previews_hint", "Una miniatura junto a cada [Image #1] que le pegas a un agente; pasar el ratón la agranda.", "Shows a thumbnail next to each [Image #1] pasted into an agent; hover to enlarge.", "Mostra uma miniatura ao lado de cada [Image #1] colado para um agente; passe o mouse para ampliar."),
+    ("settings.image_strip", "Tira de imágenes en el prompt", "Prompt image strip", "Faixa de imagens no prompt"),
+    ("settings.image_strip_hint", "Muestra abajo las miniaturas pegadas mientras escribes el mensaje, sin tapar el texto.", "Shows pasted thumbnails along the bottom while you write your prompt, without covering text.", "Mostra abaixo as miniaturas coladas enquanto você escreve o prompt, sem cobrir o texto."),
     ("tip.settings.title", "Hazla tuya", "Make it yours", "Deixe do seu jeito"),
     ("tip.settings.body", "En ⚙ Ajustes eliges un diseño con vista previa, los colores, la mascota y el % de transparencia.", "Open ⚙ Settings to pick a design with live preview, colors, pets, and window transparency.", "Em ⚙ Ajustes você escolhe um design com prévia ao vivo, as cores, a mascote e a transparência."),
     ("tip.settings.button", "Abrir Ajustes", "Open Settings", "Abrir Ajustes"),

@@ -56,13 +56,15 @@ Actions, sessions, files, themes, layouts, pets, languages, workflows, plugins, 
 - **⌘ + click** (`Ctrl + click` on Linux/Windows) opens URLs and OSC 8 links in your browser, and `file:line:column` in your editor (VS Code, Cursor, Zed, or `[terminal] editor`).
 - **⌘E** places a label over every visible link, path, hash, or IP: type the letter to copy it, or uppercase to paste it into the prompt.
 - **Drag files or images** onto a pane to paste their escaped path into the prompt.
-- **See what you pasted:** when you paste an image (`⌃V` or `⌘V`) or drop it onto a pane, its thumbnail appears above the `[Image #1]` marker; hover to enlarge and click to open (Settings › Window or `[terminal] image_previews`).
+- **See what you pasted:** when you paste an image (`⌃V` or `⌘V`) or drop it onto a pane, a bottom strip shows it while your prompt is unsubmitted and its thumbnail appears above the `[Image #1]` marker; hover to enlarge and click to open (Settings › Window or `[terminal] image_previews` and `image_strip`).
 
 ![History search with highlighted matches](docs/img/search.png)
 
 ![Quick select: a label over every path, link, hash, and IP](docs/img/hints.png)
 
 ![Thumbnails of two pasted images above their [Image #1] and [Image #2] markers, with the first enlarged](docs/img/image-previews.png)
+
+![Bottom strip of unsubmitted pasted images below the prompt, with hover preview](docs/img/image-strip.png)
 
 ### Jump between commands and copy their output
 nictalope recognizes OSC 133 prompt marks, and in zsh and bash injects them automatically without touching your `~/.zshrc` or `~/.bashrc` (`[shell] integration = false` disables it).
