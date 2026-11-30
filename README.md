@@ -194,7 +194,7 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 - **Fondo translúcido:** `[window] opacity` de `0.3` a `1.0` (0–70 % de transparencia en Ajustes › Ventana) manteniendo el texto opaco; `blur = true` desenfoca el fondo en macOS y en Windows 11 22H2+ (Acrylic o Mica con `[window] backdrop`; en Windows 10 y Linux solo hay opacidad), y en Linux/Windows activarlo o bajar de `1.0` la primera vez pide reiniciar.
 - **8 temas en vivo (`⌘⌥T`):** `nictalope` (por defecto), `grafito`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord` y `github-light`, combinables con `[colors]`.
 - **13 mascotas en pixel art:** `buho`, `gato`, `zorro`, `fantasma`, `robot`, `perro`, `pinguino`, `rana`, `pulpo`, `capibara`, `ajolote`, `mapache` y `dragon`. Reaccionan al estado de los agentes, tienen voz propia al hacerles clic y admiten diseños propios en `[[pet.custom]]`.
-- **Bienvenida e idiomas:** español, inglés y portugués (`[ui] language`).
+- **Bienvenida en cuatro pasos e idiomas:** idioma (español, inglés o portugués, `[ui] language`) y lo que hace la app con el atajo de tu plataforma, diseño con vista previa en vivo, mascota y un botón por cada agente instalado (Claude Code, Codex, `agy`, opencode, Gemini). Vuelve con `⌘P` › *Ver la bienvenida otra vez*.
 - **Accesibilidad:** expone cada panel y control a VoiceOver, Narrador y Orca mediante AccessKit (`[ui] accessibility = "auto" | "on" | "off"`), respetando los secretos tapados.
 
 ![Ventana translúcida que deja ver lo que hay detrás](docs/img/translucent.png)
@@ -203,7 +203,7 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 
 <p align="center"><img src="docs/img/pets.png" width="520" alt="Las trece mascotas en pixel art, dormidas en el pie del sidebar"></p>
 
-![Pantalla de bienvenida](docs/img/welcome.png)
+![Primer paso de la bienvenida: idioma y lo que hace nictalope, con sus atajos](docs/img/welcome.png)
 
 ## Qué hace hoy
 
@@ -268,7 +268,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 
 ### Primer uso, actualizar y desinstalar
 
-1. Abre **nictalope** (Spotlight/Launchpad, menú de aplicaciones o Menú Inicio), elige idioma, tema y mascota en la bienvenida y fíjala en el Dock o la barra de tareas.
+1. Abre **nictalope** (Spotlight/Launchpad, menú de aplicaciones o Menú Inicio), elige idioma, diseño y mascota en la bienvenida, abre tu agente desde el último paso y fíjala en el Dock o la barra de tareas.
 2. Ajusta todo desde **⚙ Ajustes** (`⌘,` / `Ctrl+Shift+,`) o editando `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` en Windows) con `⌘⌥,` / `Ctrl+Shift+Alt+,`.
 3. **Actualizar:** la app avisa cuando sale un release nuevo. Si compilaste: `cd nictalope && git pull && ./scripts/install.sh` (Windows: `git pull; .\scripts\install.ps1`).
 4. **Desinstalar** (las conversaciones viven en `~/.claude` y similares, no se tocan):

@@ -192,7 +192,7 @@ Model 5-hour usage windows start with your first message. With `[[schedule]]`, n
 - **Translucent background:** `[window] opacity` from `0.3` to `1.0` (0–70% transparency in Settings › Window) while keeping text opaque; `blur = true` blurs the background on macOS and on Windows 11 22H2+ (Acrylic or Mica via `[window] backdrop`; Windows 10 and Linux get opacity only), and on Linux/Windows enabling it or lowering opacity below `1.0` for the first time prompts for a restart.
 - **8 live themes (`⌘⌥T`):** `nictalope` (default), `grafito`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord`, and `github-light`, overridable via `[colors]`.
 - **13 pixel-art pets:** `buho`, `gato`, `zorro`, `fantasma`, `robot`, `perro`, `pinguino`, `rana`, `pulpo`, `capibara`, `ajolote`, `mapache`, and `dragon`. They react to agent activity, speak in their own voice when clicked, and support custom sprites via `[[pet.custom]]`.
-- **Welcome screen and languages:** Spanish, English, and Portuguese (`[ui] language`).
+- **Four-step welcome and languages:** language (Spanish, English, or Portuguese, `[ui] language`) and what the app does with your platform's shortcuts, a design with live preview, a pet, and a button for each installed agent (Claude Code, Codex, `agy`, opencode, Gemini). Bring it back with `⌘P` › *Show welcome screen*.
 - **Accessibility:** exposes every pane and control to VoiceOver, Narrator, and Orca via AccessKit (`[ui] accessibility = "auto" | "on" | "off"`), honoring masked secrets.
 
 ![Translucent window showing the desktop behind it](docs/img/translucent.png)
@@ -201,7 +201,7 @@ Model 5-hour usage windows start with your first message. With `[[schedule]]`, n
 
 <p align="center"><img src="docs/img/pets.png" width="520" alt="All thirteen pixel-art pets sleeping at the bottom of the sidebar"></p>
 
-![Welcome screen](docs/img/welcome.png)
+![First step of the welcome: language and what nictalope does, with its shortcuts](docs/img/welcome.png)
 
 ## What it does today
 
@@ -265,7 +265,7 @@ Installs to `%LOCALAPPDATA%\Programs\nictalope` and the Start Menu. When cloning
 
 ### First launch, updating, and uninstalling
 
-1. Open **nictalope** (Spotlight/Launchpad, your app menu, or the Start Menu), pick your language, theme, and pet on the welcome screen, and pin it to your Dock or taskbar.
+1. Open **nictalope** (Spotlight/Launchpad, your app menu, or the Start Menu), pick your language, design, and pet on the welcome screen, open your agent from the last step, and pin it to your Dock or taskbar.
 2. Customize everything from **⚙ Settings** (`⌘,` / `Ctrl+Shift+,`) or by editing `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` on Windows) with `⌘⌥,` / `Ctrl+Shift+Alt+,`.
 3. **Updating:** the app notifies you when a new release is out. If you built from source: `cd nictalope && git pull && ./scripts/install.sh` (Windows: `git pull; .\scripts\install.ps1`).
 4. **Uninstalling** (agent conversations live in `~/.claude` and similar folders and are never touched):

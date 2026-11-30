@@ -76,6 +76,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/palette.rs` | Paleta de búsqueda difusa (`⌘P` / `⌃Espacio`) unificada para acciones, sesiones, archivos, flujos, temas, mascotas e idiomas. |
 | `src/i18n.rs` | Catálogo de textos en español, inglés y portugués con detección del idioma del sistema (`sys-locale`). |
 | `src/pet.rs`, `src/tips.rs` | Mascotas en pixel art que reaccionan al estado de los agentes, generación del ícono y tarjetas de sugerencias. |
+| `src/welcome.rs` | Pasos de la bienvenida, sus puntos con el atajo de cada plataforma (de `DEFAULT_KEYS`) y detección de agentes instalados. |
 | `src/updates.rs` | Comprobación diaria opcional de nuevas versiones en GitHub Releases con caché en disco. |
 | `src/platform.rs` | Abstracción de macOS, Linux y Windows: fuentes, enlaces, editor, notificaciones locales y push (`ntfy`), `curl`, `gh`, `node`. |
 | `src/image.rs` | Codificadores mínimos de PNG e ICO para exportar el ícono de la aplicación. |
@@ -86,7 +87,7 @@ Cada vista o integración tiene su archivo bajo `src/app/`:
 - **Terminal y ventana:** `a11y_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
 - **Sidebar y puentes:** `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `stuck_view.rs`.
 - **Vistas de sesión y orquestación:** `attempts_view.rs`, `composer_view.rs`, `flight_view.rs`, `metrics_view.rs`, `orchestrate_view.rs`, `project_view.rs`, `reader_view.rs`, `review_view.rs`, `share_view.rs`, `unattended_view.rs`, `workflow_view.rs`.
-- **Ajustes y plugins:** `plugin_agent_view.rs`, `plugins_view.rs`, `settings_plugins.rs`, `settings_view.rs`, `vault_view.rs`.
+- **Ajustes y plugins:** `plugin_agent_view.rs`, `plugins_view.rs`, `settings_plugins.rs`, `settings_view.rs`, `vault_view.rs`, `welcome_view.rs`.
 
 ## Flujo de la terminal
 
