@@ -496,6 +496,7 @@ pub fn cli(args: &[String]) -> i32 {
                     linger: std::time::Duration::from_secs(num("--linger").unwrap_or(cfg.linger_secs)),
                     queue_limit: queue_limit(buffer),
                     stall_cut: STALL_CUT,
+                    stall_cuts: Default::default(),
                 };
                 match server::run(opts) {
                     Ok(()) => 0,
@@ -571,6 +572,7 @@ mod tests {
     use super::*;
     use alacritty_terminal::tty::{ChildEvent, EventedPty};
     use std::io::{Read, Write};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     /// Carpeta corta en /tmp (sun_path es chico y el temp de macOS es largo).
@@ -581,12 +583,23 @@ mod tests {
     }
 
     fn start_with(dir: &Path, queue_limit: usize, stall_cut: Duration) -> std::thread::JoinHandle<()> {
+        start_counting(dir, queue_limit, stall_cut, Default::default())
+    }
+
+    /// Como `start_with`, con el contador de apps desconectadas por no leer a la vista.
+    fn start_counting(
+        dir: &Path,
+        queue_limit: usize,
+        stall_cut: Duration,
+        stall_cuts: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> std::thread::JoinHandle<()> {
         let opts = server::Options {
             dir: dir.to_path_buf(),
             buffer: 1 << 20,
             linger: Duration::from_millis(400),
             queue_limit,
             stall_cut,
+            stall_cuts,
         };
         let h = std::thread::spawn(move || server::run(opts).unwrap());
         let until = Instant::now() + Duration::from_secs(5);
@@ -671,6 +684,7 @@ mod tests {
             linger: Duration::from_secs(1),
             queue_limit: 1 << 20,
             stall_cut: Duration::from_secs(1),
+            stall_cuts: Default::default(),
         };
         server::run(opts).unwrap();
         assert!(remote::connect(&dir).is_ok());
@@ -973,11 +987,18 @@ while (my $c = $l->accept) { sysread($c, my $b, 7); syswrite($c, pack("VCvV", 7,
     #[test]
     fn slow_client_is_dropped_and_reconnects() {
         let dir = tmp_dir("slow");
-        let h = start_with(&dir, 256 << 10, Duration::from_millis(300));
+        let cuts: Arc<std::sync::atomic::AtomicUsize> = Default::default();
+        let h = start_counting(&dir, 256 << 10, Duration::from_millis(300), cuts.clone());
         let mut a = RemotePty::spawn(&dir, spec("head -c 4000000 /dev/zero | tr '\\0' x; echo; echo FIN-A; exec cat")).unwrap();
         let mut b = RemotePty::spawn(&dir, spec("exec cat")).unwrap();
-        // `a` no se lee por un rato: su cola se llena. `b` sigue respondiendo y el daemon atiende.
-        std::thread::sleep(Duration::from_millis(600));
+        // `a` no se lee: su cola se llena y, pasado `stall_cut`, el daemon la suelta. Se espera a
+        // que lo haga (no un tiempo fijo: en una máquina lenta, o bajo Rosetta, llenar la cola
+        // tarda más). Mientras tanto `b` sigue respondiendo.
+        let until = Instant::now() + Duration::from_secs(30);
+        while cuts.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < until, "el daemon nunca soltó a la app que no lee");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let t = Instant::now();
         b.write_all(b"ping\n").unwrap();
         read_until(&mut b, "ping", 3);

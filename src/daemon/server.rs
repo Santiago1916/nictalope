@@ -55,6 +55,9 @@ pub struct Options {
     pub queue_limit: usize,
     /// Una app que no lee nada en este tiempo (con la cola llena) se desconecta.
     pub stall_cut: Duration,
+    /// Cuántas apps se desconectaron por no leer (para observarlo en los tests sin depender de
+    /// cuánto tarda la máquina en llenar la cola).
+    pub stall_cuts: Arc<AtomicUsize>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -495,13 +498,13 @@ fn spawn_session(shared: &Arc<Shared>, spec: SpawnSpec) -> io::Result<Arc<Sessio
         stalled: AtomicBool::new(false),
     });
     let s = session.clone();
-    let (limit, stall_cut) = (shared.opts.queue_limit, shared.opts.stall_cut);
+    let (limit, stall_cut, cuts) = (shared.opts.queue_limit, shared.opts.stall_cut, shared.opts.stall_cuts.clone());
     std::thread::Builder::new().name("nictalope-daemon-pty".into()).spawn(move || {
         let mut buf = vec![0u8; proto::CHUNK];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => forward(&s, &buf[..n], limit, stall_cut),
+                Ok(n) => forward(&s, &buf[..n], limit, stall_cut, &cuts),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 // EIO: se cerró el lado del proceso.
                 Err(_) => break,
@@ -515,7 +518,7 @@ fn spawn_session(shared: &Arc<Shared>, spec: SpawnSpec) -> io::Result<Arc<Sessio
 
 /// Guarda la salida y se la pasa a la app conectada. Con su cola llena espera (sin el candado y
 /// sin leer más del PTY) a que la app lea; si en `stall_cut` no lee nada, se la desconecta.
-fn forward(s: &Session, bytes: &[u8], limit: usize, stall_cut: Duration) {
+fn forward(s: &Session, bytes: &[u8], limit: usize, stall_cut: Duration, cuts: &AtomicUsize) {
     let frame = Frame::Data(bytes.to_vec()).encode();
     let (conn, queued, dead) = {
         let mut st = s.state();
@@ -555,6 +558,7 @@ fn forward(s: &Session, bytes: &[u8], limit: usize, stall_cut: Duration) {
             st.send_raw(frame);
         } else {
             st.drop_client();
+            cuts.fetch_add(1, Ordering::SeqCst);
         }
     }
     s.stalled.store(false, Ordering::SeqCst);
