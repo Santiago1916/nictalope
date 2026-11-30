@@ -16,15 +16,20 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/distribution.rs` | Esquemas predefinidos de ventana (lado/ancho del sidebar y disposición de paneles por pestaña). |
 | `src/keys.rs` | Atajos configurables, soporte para teclado español (`option_as_alt`) y traducción de teclas a secuencias VT/kitty. |
 | `src/finder.rs` | Búsqueda regex sobre la grilla y el historial, detección de URLs/`archivo:línea`/hashes y etiquetas rápidas (`⌘E`). |
+| `src/cursor.rs` | Cursor estable: histéresis para que esconderlo o cambiarle la forma solo se vea si dura, y parpadeo opcional (`[terminal] cursor_blink`, cada 530 ms, fijo mientras escribes). |
+| `src/glyphs.rs` | Ligaduras opt-in (`[font] ligatures`; apagadas, se vacían `liga`/`clig`/`calt` del `GSUB`) y emoji a color con la fuente del sistema (`[font] color_emoji`). |
+| `src/graphics.rs` | Imágenes por el protocolo gráfico de kitty y sixel (`[images]`): se reconocen en el lector del PTY, se anclan a la grilla con links OSC 8 privados y se decodifican en el hilo `nictalope-img` con tope de memoria por panel. |
+| `src/sixel.rs` | Decodificador propio de sixel a RGBA, por partes y con topes de tamaño y de trabajo. |
+| `src/osc_notify.rs` | Lector de los avisos OSC 9, 99 y 777 en la salida cruda del PTY, con tope por panel (`[notify] osc`). |
 | `src/underline.rs` | Pintado de subrayados SGR `4:1` a `4:5` (simple, doble, ondulado, punteado y rayado) y su color. |
-| `src/translucency.rs` | Opacidad diferenciada entre terminal y cromo (`0.3`–`1.0`) y desenfoque `NSVisualEffectView` en macOS. |
+| `src/translucency.rs` | Opacidad diferenciada entre terminal y cromo (`0.3`–`1.0`) y desenfoque: `NSVisualEffectView` en macOS y Acrylic o Mica de DWM en Windows 11 (`[window] backdrop`). |
 | `src/a11y.rs` | Foto incremental de las líneas visibles y el cursor de cada panel para lectores de pantalla (AccessKit). |
 | `src/ui_kit.rs` | Tokens de diseño, contraste WCAG, fuente negrita embebida (Geist SemiBold) y controles accesibles compartidos. |
 | `src/shell_integration.rs` | Inyección sin tocar dotfiles de marcas OSC 133 en `zsh` (`ZDOTDIR` puente) y `bash` (`PROMPT_COMMAND` / `PS0`). |
 | `src/shell_marks.rs` | Filtro en el lector del PTY que captura OSC 133, mide comandos y convierte los prompts en links OSC 8 internos. |
 | `src/record.rs` | Grabación en asciicast v2 (`.cast`) y envoltorio `RecPty` sobre el lector, escritor y `on_resize` del PTY. |
 | `src/pasted_images.rs` | Copia local de imágenes pegadas o soltadas y asociación con los marcadores `[Image #N]` en pantalla. |
-| `src/quick.rs` | Terminal rápida desplegable: registro del atajo global (`global-hotkey`) y manejo de foco entre aplicaciones. |
+| `src/quick.rs` | Terminal rápida desplegable: registro del atajo global (`global-hotkey`, o el portal `GlobalShortcuts` en Wayland), deslizamiento de 180 ms (`[quick_terminal] animate`, nunca con «Reducir movimiento») y manejo de foco entre aplicaciones. |
 
 ### Puentes, protocolos de agentes y monitoreo
 
@@ -58,6 +63,9 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/share.rs` | Datos y recorte de la tarjeta PNG para compartir el resumen de una sesión de agente. |
 | `src/awake.rs` | Inhibidor de reposo del sistema (`off` / `on` / `auto`) con IOKit (macOS), Win32 (Windows) y `systemd-inhibit` (Linux). |
 | `src/schedule.rs` | Programador de activadores por horario (`oneshot` o `pane`), candado de instancia líder y bitácora `schedule-log.jsonl`. |
+| `src/verify.rs` | Verificación al terminar el turno: corre en un hilo el `[verify] command` de un `.nictalope.toml` confiado, una corrida por repo, y guarda el final de la salida. |
+| `src/checkpoints.rs` | Puntos de control por turno: el árbol de trabajo en `refs/nictalope/checkpoints/<clave>/<n>` con un índice temporal (`GIT_INDEX_FILE`), y la vista previa y restauración. |
+| `src/budget.rs` | Freno de gasto por panel (`[budget]`): umbrales de aviso y retención contra el costo de la sesión, y su rearme. |
 | `src/plugins.rs` | Manifiestos declarativos (`plugin.toml`), aprobación por SHA-256 de carpeta, acciones, MCP, eventos y barra de estado. |
 | `src/plugin_files.rs` | Vigilante de archivos generados por agentes (`[[outputs]]` por glob) que avisa cuando el archivo se estabiliza. |
 
@@ -76,6 +84,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/palette.rs` | Paleta de búsqueda difusa (`⌘P` / `⌃Espacio`) unificada para acciones, sesiones, archivos, flujos, temas, mascotas e idiomas. |
 | `src/i18n.rs` | Catálogo de textos en español, inglés y portugués con detección del idioma del sistema (`sys-locale`). |
 | `src/pet.rs`, `src/tips.rs` | Mascotas en pixel art que reaccionan al estado de los agentes, generación del ícono y tarjetas de sugerencias. |
+| `src/sidebar_rail.rs` | Lógica del riel de solo íconos (`[sidebar] style = "rail"`): qué estado gana, qué glifo va y qué dice el tooltip de cada panel. |
 | `src/welcome.rs` | Pasos de la bienvenida, sus puntos con el atajo de cada plataforma (de `DEFAULT_KEYS`) y detección de agentes instalados. |
 | `src/updates.rs` | Comprobación diaria opcional de nuevas versiones en GitHub Releases con caché en disco. |
 | `src/platform.rs` | Abstracción de macOS, Linux y Windows: fuentes, enlaces, editor, notificaciones locales y push (`ntfy`), `curl`, `gh`, `node`. |
@@ -84,9 +93,9 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 ### Submódulos de interfaz (`src/app/`)
 
 Cada vista o integración tiene su archivo bajo `src/app/`:
-- **Terminal y ventana:** `a11y_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
-- **Sidebar y puentes:** `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `stuck_view.rs`.
-- **Vistas de sesión y orquestación:** `attempts_view.rs`, `composer_view.rs`, `flight_view.rs`, `metrics_view.rs`, `orchestrate_view.rs`, `project_view.rs`, `reader_view.rs`, `review_view.rs`, `share_view.rs`, `unattended_view.rs`, `workflow_view.rs`.
+- **Terminal y ventana:** `a11y_view.rs`, `daemon_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `osc_notify_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
+- **Sidebar y puentes:** `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `sidebar_rail_view.rs`, `stuck_view.rs`.
+- **Vistas de sesión y orquestación:** `attempts_view.rs`, `budget_view.rs`, `checkpoints_view.rs`, `composer_view.rs`, `flight_view.rs`, `metrics_view.rs`, `orchestrate_view.rs`, `project_view.rs`, `reader_view.rs`, `review_view.rs`, `share_view.rs`, `unattended_view.rs`, `verify_view.rs`, `workflow_view.rs`.
 - **Ajustes y plugins:** `plugin_agent_view.rs`, `plugins_view.rs`, `settings_plugins.rs`, `settings_view.rs`, `vault_view.rs`, `welcome_view.rs`.
 
 ## Flujo de la terminal
@@ -99,14 +108,18 @@ Shell / Agente (PTY de alacritty_terminal::tty)
 RecPty (record.rs)
    ├─▶ record::Tap ──────────▶ hilo nictalope-rec (.cast asciicast v2)
    ├─▶ agy_osc::Watch ───────▶ cola de estados OSC 7501 (permisos de agy)
+   ├─▶ osc_notify::Watch ────▶ cola de avisos OSC 9 / 99 / 777
    └─▶ shell_marks::Tracker ─▶ mide C/D en Marks y reemplaza OSC 133 por OSC 8 (nictalope:prompt)
+         └─▶ graphics::Filter ▶ reemplaza APC kitty / DCS sixel por OSC 8 (nictalope-img) + hilo nictalope-img
    │
    ▼
 EventLoop (1 hilo por panel) ──▶ Arc<FairMutex<Term<Listener>>> ──▶ Wakeup/Title/Bell/Exit a la UI
    │
    ▼
 Pane::paint (egui + glow)
-   ├─ bloques ASCII contiguos, fallback de glifos, subrayados SGR 4:1..4:5 (underline.rs)
+   ├─ corridas de celdas de ancho 1 y mismo color (ASCII y Unicode monoespaciado), emoji a color (glyphs.rs),
+   │  fallback de glifos y subrayados SGR 4:1..4:5 (underline.rs)
+   ├─ imágenes kitty/sixel sobre sus celdas (graphics.rs) y cursor estable (cursor.rs)
    ├─ resaltados de búsqueda/etiquetas (finder.rs) y fondo translúcido (translucency.rs)
    ├─ celdas enmascaradas con `•` para secretos visibles (secrets_guard.rs)
    ├─ miniaturas sobre marcadores `[Image #N]` (pasted_images.rs)
@@ -132,9 +145,11 @@ Los subcomandos `nictalope hook [--agent <id>] <Evento>` y `nictalope statusline
 
 `ADAPTERS` traduce los eventos de cada CLI al vocabulario común (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `PermissionRequest`, etc.) e inyecta la configuración solo en la sesión lanzada desde nictalope:
 - **Claude Code (`claude`):** escribe `<datos>/hooks/claude-settings.json` con los 12 eventos y el `statusLine`, y lo pasa con `--settings` sin modificar `~/.claude/settings.json`.
-- **Codex (`codex`):** pasa `-c hooks={...,state={...}}` en la línea de comandos junto con el `trusted_hash` SHA-256 de sus propios hooks en la capa `/<session-flags>/config.toml`, sin tocar `~/.codex` ni desactivar la confianza de hooks ajenos.
-- **Antigravity (`agy`):** suma con `--add-dir` una carpeta temporal privada (`nictalope-hooks/.agents/hooks.json`) para `SessionStart`, `PreInvocation`, `PostToolUse` y `Stop` (solo si su ruta ordena después de `cwd`, para no alterar la carpeta principal). Como `PreToolUse` en `agy` exige decidir antes de cada herramienta sin indicar si habrá diálogo, los permisos van por **`agy_osc.rs`**: exporta `AGY_CLI_OSC7501=on`, lee `OSC 7501` en `RecPty`, comprueba que el detalle coincida con el prompt visible en la pantalla del panel (descartando secuencias forjadas por otros procesos) y responde enviando la tecla numérica correspondiente si el prompt sigue en pantalla.
+- **Codex (`codex`):** pasa `-c hooks={...,state={...}}` (incluido `PostModelRequest` para los tokens) en la línea de comandos junto con el `trusted_hash` SHA-256 de sus propios hooks en la capa `/<session-flags>/config.toml`, sin tocar `~/.codex` ni desactivar la confianza de hooks ajenos.
+- **Antigravity (`agy`):** suma con `--add-dir` una carpeta temporal privada (`nictalope-hooks/.agents/hooks.json`) para `SessionStart`, `PreInvocation`, `PostInvocation`, `PostToolUse` y `Stop` (solo si su ruta ordena después de `cwd`, para no alterar la carpeta principal). Como `PreToolUse` en `agy` exige decidir antes de cada herramienta sin indicar si habrá diálogo, los permisos van por **`agy_osc.rs`**: exporta `AGY_CLI_OSC7501=on`, lee `OSC 7501` en `RecPty`, comprueba que el detalle coincida con el prompt visible en la pantalla del panel (descartando secuencias forjadas por otros procesos) y responde enviando la tecla numérica correspondiente si el prompt sigue en pantalla. El menú se lee por su estructura (encabezado, opciones numeradas, sí/no, «en esta conversación», «persistir»), en inglés, español o portugués.
 - **opencode (`opencode`):** genera un plugin JS (compatible con las APIs V1 y V2) en `<datos>/hooks/opencode` y lo añade mediante `OPENCODE_CONFIG_CONTENT`.
+
+Los tres mandan además `AgentUsage` (tokens, contexto y costo de la sesión: el de opencode, o el estimado con `metrics::price_for` en Codex y `agy`), que alimenta la barra de estado, la tarjeta para compartir y el freno de gasto como el `statusLine` de Claude.
 
 ### Protocolo IDE para Claude Code (`ide.rs`)
 
@@ -163,15 +178,18 @@ UI (hilo principal: única dueña de App)
   │                                └─ nictalope-rec (escritura .cast bajo demanda)
   ├── Canal local ◀──────────────▶ nictalope-bridge + nictalope-bridge-conn (≤64: hooks, statusline, API)
   ├── IDE Claude (1 por panel) ──▶ nictalope-ide-<id> + nictalope-ide-conn (WebSocket MCP)
-  ├── Procesos y sesiones ◀─────── nictalope-monitor (sysinfo + transcripts activos, cada 1,5 s)
+  ├── Procesos y sesiones ◀─────── nictalope-monitor (sysinfo + transcripts activos, cada 1,5 s; 3 s con todo en reposo)
   │                                ├─ nictalope-cauce (CLI --json de cauce, con caché por raíz)
   │                                └─ nictalope-bg (`claude agents --json --all`, cada 15 s)
   ├── Transcripts e índices ◀────┬─ nictalope-stuck (detección incremental de bucles, cada 1 s)
   │                              └─ nictalope-metrics (indexador único compartido, cada 15 s)
   ├── Git, PR y puertos ◀───────── nictalope-git (`.git` + lsof/netstat + costo) y nictalope-gh (`gh pr view`)
+  ├── Turnos ─────────────────────▶ nictalope-checkpoints-save / -view (git con índice temporal) e hilos de verify.rs
+  ├── Daemon (opcional) ◀────────▶ nictalope-remote-pty(-out) por panel; en el daemon: nictalope-daemon-conn/-pty/-out/-tick
   ├── Sin supervisión ───────────▶ nictalope-schedule + nictalope-oneshot (reloj cada 15 s) y nictalope-awake
   └── Archivos, plugins y red ───▶ watchers `notify` (config/mcp y plugins), plugin-outputs (cada 2 s),
-                                   plugin-<id> (segmentos), plugin-ev-<id> (≤8 hooks) y nictalope-updates
+                                   plugin-<id> (segmentos), plugin-ev-<id> (≤8 hooks), nictalope-updates
+                                   y nictalope-wayland-hotkey (portal GlobalShortcuts)
 ```
 
 - **Propiedad única:** solo el hilo de `egui` lee y muta `App`. Los hilos en segundo plano reciben objetivos por `Arc<Mutex<…>>` o canales y despiertan el repintado con `egui::Context::request_repaint()`.
@@ -192,19 +210,20 @@ Con `[daemon] enabled = true` (macOS y Linux), `nictalope daemon run` es dueño 
 
 ### Archivos locales
 
+- **En cada repo:** los puntos de control viven en `refs/nictalope/checkpoints/` (sin tocar el índice, la rama ni el stash).
 - **Configuración** (`~/.config/nictalope/` en macOS y Linux, `%APPDATA%\nictalope\` en Windows, o `NICTALOPE_CONFIG`):
   - `config.toml` (plantilla comentada; `⚙ Ajustes` edita claves puntuales con `toml_edit` sin borrar comentarios) y `mcp.toml`.
   - `prompts/*.md`, `workflows/*.toml` y `plugins/<nombre>/plugin.toml`.
 - **Datos y estado** (`~/Library/Application Support/nictalope/` en macOS, `$XDG_DATA_HOME/nictalope` en Linux, `%APPDATA%\nictalope` en Windows, o `NICTALOPE_DATA_DIR`; escritura atómica `tmp + rename` con permisos `0600` en Unix):
-  - `state.json` (cada 3 s si cambió y al salir), `updates.json`, historial del compositor y aprobaciones SHA-256 de plugins y `.nictalope.toml`.
+  - `state.json` (cada 3 s si cambió y al salir), `updates.json`, `attempts.json` (grupos de intentos), historial del compositor (`prompt-history.json`) y aprobaciones SHA-256 de plugins y `.nictalope.toml` (`plugins-approved.json`, `trusted-layouts.json`).
   - `daemon/` (si el daemon está prendido): socket y clave (`0600`, carpeta `0700`), candado y `daemon.log`.
   - `secrets.json` (solo nombres y notas; los secretos viven en el llavero del sistema vía `keyring`).
   - `metrics-index.json`, `flight/<sesión>.jsonl`, `schedule-log.jsonl` (y su candado de líder), copias temporales de imágenes pegadas y archivos generados por sesión en `hooks/` y `mcp/`.
 
 ## Decisiones
 
-- **`eframe`/`egui` + `glow`:** OpenGL en vez de `wgpu` mantiene la huella gráfica cerca de ~100 MB (frente a ~175 MB), con `accesskit` integrado y emoji monocromos (`epaint`).
-- **`alacritty_terminal` envuelto, no bifurcado:** la grabación `.cast`, `OSC 7501` de `agy` y el reemplazo de `OSC 133` viven en `RecPty` antes del parser VT.
+- **`eframe`/`egui` + `glow`:** OpenGL en vez de `wgpu` mantiene la huella gráfica cerca de ~100 MB (frente a ~175 MB), con `accesskit` integrado y emoji a color con la feature `color_fonts` de `epaint` (sin un segundo shaper ni atlas propio; ver `glyphs.rs`).
+- **`alacritty_terminal` envuelto, no bifurcado:** la grabación `.cast`, `OSC 7501` de `agy`, los avisos `OSC 9/99/777`, el reemplazo de `OSC 133` y las imágenes kitty/sixel viven en `RecPty` antes del parser VT.
 - **Sin runtime asíncrono ni TLS propio:** hilos nativos + canales estándar, `tungstenite` síncrono para el servidor IDE y `curl` del sistema para las dos únicas salidas opcionales de red (`updates.rs` una vez al día y avisos push `ntfy` opt-in). Cero telemetría.
 - **Configuración ajena intacta:** hooks, servidores MCP, integración de shell y perfiles de cuenta se inyectan por bandera o entorno de sesión sin escribir en `~/.claude/settings.json`, `~/.codex` ni `~/.zshrc`.
 
