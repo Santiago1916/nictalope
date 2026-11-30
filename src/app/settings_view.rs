@@ -671,12 +671,43 @@ impl App {
             s.draft.set_transparency(pct);
         }
         ui.label(k.muted(t("settings.transparency_hint"), TEXT_TINY));
-        if IS_MAC {
+        // macOS y Windows 11 (22H2+); en Windows 10 y Linux solo hay opacidad.
+        let blur = translucency::blur_available();
+        if blur {
             ui.add_space(SPACE_S);
             k.toggle(ui, &mut s.draft.blur, t("settings.blur"), None);
             k.toggle_hint(ui, t("settings.blur_hint"));
         }
-        if !translucency::window_transparent() && s.draft.opacity < 1.0 {
+        if translucency::backdrop_selectable() {
+            ui.add_enabled_ui(s.draft.blur, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(k.muted(t("settings.backdrop"), TEXT_SMALL));
+                    for b in translucency::Backdrop::PICKABLE {
+                        let name = t(backdrop_key(b));
+                        let on = s.opts.backdrop == b;
+                        let r = ui.selectable_label(on, RichText::new(name).size(TEXT_BODY));
+                        a11y_view::name_node(
+                            ui.ctx(),
+                            r.id,
+                            Some(Role::RadioButton),
+                            || tf("settings.backdrop_a11y", &[("name", name)]),
+                            Some(on),
+                        );
+                        if r.clicked() {
+                            s.opts.backdrop = b;
+                        }
+                    }
+                });
+                let hint = if s.opts.backdrop == translucency::Backdrop::Mica {
+                    "settings.backdrop_mica_hint"
+                } else {
+                    "settings.backdrop_acrylic_hint"
+                };
+                k.toggle_hint(ui, t(hint));
+            });
+        }
+        // En Windows y Linux la ventana nace opaca: pedir transparencia o desenfoque la primera vez pide reiniciar.
+        if !translucency::window_transparent() && (s.draft.opacity < 1.0 || (blur && s.draft.blur)) {
             ui.label(RichText::new(t("toast.translucency_restart")).size(TEXT_SMALL).color(k.warn));
         }
 
@@ -890,6 +921,14 @@ fn capture_hotkey(ctx: &egui::Context, s: &mut SettingsPanel) {
         }
         i.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
     });
+}
+
+/// Clave de i18n del nombre de un fondo de Windows 11.
+fn backdrop_key(b: translucency::Backdrop) -> &'static str {
+    match b {
+        translucency::Backdrop::Mica => "settings.backdrop_mica",
+        _ => "settings.backdrop_acrylic",
+    }
 }
 
 /// Radio de las esquinas de la mini ventana según `[ui] corner_radius`.

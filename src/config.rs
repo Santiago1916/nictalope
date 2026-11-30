@@ -297,8 +297,10 @@ pub struct WindowConfig {
     pub height: f32,
     /// Opacidad del fondo (0.3–1.0); el texto queda opaco. Ver translucency.rs.
     pub opacity: f32,
-    /// Desenfocar lo que hay detrás de la ventana (macOS).
+    /// Desenfocar lo que hay detrás de la ventana (macOS y Windows 11).
     pub blur: bool,
+    /// Fondo del sistema en Windows 11 con `blur`: "acrylic" (por defecto), "mica" o "none".
+    pub backdrop: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -438,7 +440,7 @@ impl Default for ColorConfig {
 
 impl Default for WindowConfig {
     fn default() -> Self {
-        Self { padding: 8.0, width: 1280.0, height: 800.0, opacity: 1.0, blur: false }
+        Self { padding: 8.0, width: 1280.0, height: 800.0, opacity: 1.0, blur: false, backdrop: "acrylic".into() }
     }
 }
 
@@ -732,7 +734,8 @@ padding = 8.0
 width = 1280.0
 height = 800.0
 opacity = 1.0                   # fondo translúcido de 0.3 a 1.0 (el texto queda opaco); en Linux y Windows, bajarlo de 1.0 la primera vez pide reiniciar
-blur = false                    # desenfoca lo que hay detrás (macOS; se nota con opacity < 1)
+blur = false                    # desenfoca lo que hay detrás (macOS y Windows 11; se nota con opacity < 1)
+backdrop = "acrylic"            # Windows 11 con blur: acrylic | mica | none (en Windows 10, solo opacidad)
 
 [sidebar]
 visible = true
@@ -1031,6 +1034,7 @@ mod tests {
         assert_eq!(cfg.shell.notify_after_secs, d.shell.notify_after_secs);
         assert_eq!(cfg.window.opacity, d.window.opacity);
         assert_eq!(cfg.window.blur, d.window.blur);
+        assert_eq!(cfg.window.backdrop, d.window.backdrop);
         assert_eq!(cfg.quick_terminal, d.quick_terminal);
         assert_eq!(cfg.layout, d.layout);
         assert_eq!(cfg.sidebar.side, d.sidebar.side);

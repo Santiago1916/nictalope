@@ -187,7 +187,7 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 ![Horario con la jornada y las ventanas de 5 h](docs/img/schedule.png)
 
 ### Transparencia, temas, mascotas, idiomas y lector de pantalla
-- **Fondo translúcido:** `[window] opacity` de `0.3` a `1.0` (0–70 % de transparencia en Ajustes › Ventana) manteniendo el texto opaco; en macOS `blur = true` desenfoca el fondo en vivo, y en Linux/Windows bajar de `1.0` la primera vez pide reiniciar.
+- **Fondo translúcido:** `[window] opacity` de `0.3` a `1.0` (0–70 % de transparencia en Ajustes › Ventana) manteniendo el texto opaco; `blur = true` desenfoca el fondo en macOS y en Windows 11 22H2+ (Acrylic o Mica con `[window] backdrop`; en Windows 10 y Linux solo hay opacidad), y en Linux/Windows activarlo o bajar de `1.0` la primera vez pide reiniciar.
 - **8 temas en vivo (`⌘⌥T`):** `nictalope` (por defecto), `grafito`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord` y `github-light`, combinables con `[colors]`.
 - **13 mascotas en pixel art:** `buho`, `gato`, `zorro`, `fantasma`, `robot`, `perro`, `pinguino`, `rana`, `pulpo`, `capibara`, `ajolote`, `mapache` y `dragon`. Reaccionan al estado de los agentes, tienen voz propia al hacerles clic y admiten diseños propios en `[[pet.custom]]`.
 - **Bienvenida e idiomas:** español, inglés y portugués (`[ui] language`).

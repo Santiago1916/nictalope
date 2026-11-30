@@ -185,7 +185,7 @@ Model 5-hour usage windows start with your first message. With `[[schedule]]`, n
 ![Schedule view showing your workday and 5-hour windows](docs/img/schedule.png)
 
 ### Transparency, themes, pets, languages, and screen readers
-- **Translucent background:** `[window] opacity` from `0.3` to `1.0` (0–70% transparency in Settings › Window) while keeping text opaque; on macOS `blur = true` blurs the background live, and on Linux/Windows lowering opacity below `1.0` for the first time prompts for a restart.
+- **Translucent background:** `[window] opacity` from `0.3` to `1.0` (0–70% transparency in Settings › Window) while keeping text opaque; `blur = true` blurs the background on macOS and on Windows 11 22H2+ (Acrylic or Mica via `[window] backdrop`; Windows 10 and Linux get opacity only), and on Linux/Windows enabling it or lowering opacity below `1.0` for the first time prompts for a restart.
 - **8 live themes (`⌘⌥T`):** `nictalope` (default), `grafito`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `dracula`, `nord`, and `github-light`, overridable via `[colors]`.
 - **13 pixel-art pets:** `buho`, `gato`, `zorro`, `fantasma`, `robot`, `perro`, `pinguino`, `rana`, `pulpo`, `capibara`, `ajolote`, `mapache`, and `dragon`. They react to agent activity, speak in their own voice when clicked, and support custom sprites via `[[pet.custom]]`.
 - **Welcome screen and languages:** Spanish, English, and Portuguese (`[ui] language`).

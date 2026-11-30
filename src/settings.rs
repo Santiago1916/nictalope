@@ -178,6 +178,9 @@ pub struct Options {
     /// `[terminal] image_previews` e `image_strip` (en la sección «Ventana»).
     pub image_previews: bool,
     pub image_strip: bool,
+    /// `[window] backdrop` (en la sección «Ventana», solo Windows 11). No va en `Look`: los diseños no
+    /// lo eligen y no hay vista previa; DWM lo cambia en vivo al guardar.
+    pub backdrop: translucency::Backdrop,
 }
 
 impl Options {
@@ -192,6 +195,7 @@ impl Options {
             secrets_warn: cfg.secrets.warn,
             image_previews: cfg.terminal.image_previews,
             image_strip: cfg.terminal.image_strip,
+            backdrop: translucency::Backdrop::parse(&cfg.window.backdrop),
         }
     }
 }
@@ -377,6 +381,9 @@ pub fn write_changes(
     }
     if opts.quick_hotkey != file_opts.quick_hotkey {
         put(Some("quick_terminal"), "hotkey", opts.quick_hotkey.as_str().into())?;
+    }
+    if opts.backdrop != file_opts.backdrop {
+        put(Some("window"), "backdrop", opts.backdrop.as_str().into())?;
     }
     Ok(changed.then(|| preserve_eol(text, doc.to_string())))
 }
@@ -623,6 +630,28 @@ mod tests {
         let old = text.lines().find(|l| l.starts_with("send_other_panes")).unwrap();
         assert_eq!(line.find('#'), old.find('#'));
         assert!(crate::quick::parse(&o.quick_hotkey).is_ok());
+    }
+
+    #[test]
+    fn backdrop_is_saved_in_place() {
+        use crate::translucency::Backdrop;
+        let text = crate::config::TEMPLATE;
+        let c = cfg(text);
+        let (look, file) = (Look::from_file(&c), Options::from_config(&c));
+        assert_eq!(file.backdrop, Backdrop::Acrylic);
+        let o = Options { backdrop: Backdrop::Mica, ..file.clone() };
+        let out = write_changes(text, &look, &look, &o, &file).unwrap().unwrap();
+        assert_eq!(Backdrop::parse(&cfg(&out).window.backdrop), Backdrop::Mica);
+        assert_eq!(text.lines().zip(out.lines()).filter(|(a, b)| a != b).count(), 1);
+        let line = out.lines().find(|l| l.starts_with("backdrop")).unwrap();
+        let old = text.lines().find(|l| l.starts_with("backdrop")).unwrap();
+        assert_eq!(line.find('#'), old.find('#'));
+        // Sin la clave en el archivo, se crea en [window].
+        let text = "[window]\nopacity = 0.8\n";
+        let file = Options::from_config(&cfg(text));
+        let look = Look::from_file(&cfg(text));
+        let out = write_changes(text, &look, &look, &o, &file).unwrap().unwrap();
+        assert_eq!(cfg(&out).window.backdrop, "mica");
     }
 
     #[test]
