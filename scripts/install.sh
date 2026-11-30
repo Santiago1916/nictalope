@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Instala nictalope desde el código.
-#   macOS: arma nictalope.app (ícono + Info.plist), la firma ad-hoc y la deja en ~/Applications.
+#   macOS: arma nictalope.app (ícono + Info.plist), la firma ad-hoc y la deja en /Applications (o en
+#          ~/Applications si no se puede escribir ahí), registrada en Spotlight y LaunchServices.
 #   Linux: copia el binario a ~/.local/bin y agrega nictalope al menú de aplicaciones.
 # Uso: ./scripts/install.sh               compila e instala
 #      ./scripts/install.sh --no-install  solo arma el paquete en target/bundle
@@ -61,10 +62,27 @@ PLIST
   codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "  (no se pudo firmar; la app funciona igual)"
 
   [[ "$NO_INSTALL" == "--no-install" ]] && { echo "✓ listo: $APP"; exit 0; }
-  mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/nictalope.app"
-  cp -R "$APP" "$HOME/Applications/"
-  echo "✓ instalada en ~/Applications/nictalope.app"
+  # /Applications si se puede escribir sin sudo (cuentas de administrador): Spotlight la indexa siempre.
+  # Si no, ~/Applications. NICTALOPE_APP_DIR fuerza otra carpeta.
+  if [[ -n "${NICTALOPE_APP_DIR:-}" ]]; then
+    DEST_DIR="$NICTALOPE_APP_DIR"
+  elif [[ -w /Applications ]]; then
+    DEST_DIR=/Applications
+  else
+    DEST_DIR="$HOME/Applications"
+  fi
+  mkdir -p "$DEST_DIR"
+  rm -rf "$DEST_DIR/nictalope.app"
+  cp -R "$APP" "$DEST_DIR/"
+  # Una copia vieja en la otra carpeta haría que Spotlight y el Dock abran la versión equivocada.
+  for old in /Applications "$HOME/Applications"; do
+    [[ "$old" != "$DEST_DIR" && -d "$old/nictalope.app" ]] && rm -rf "$old/nictalope.app" && echo "  (quité la copia vieja de $old)"
+  done
+  # Que aparezca ya en Spotlight y en Abrir con…, sin esperar a que macOS la descubra solo.
+  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  [[ -x "$LSREGISTER" ]] && "$LSREGISTER" -f "$DEST_DIR/nictalope.app" >/dev/null 2>&1 || true
+  mdimport "$DEST_DIR/nictalope.app" >/dev/null 2>&1 || true
+  echo "✓ instalada en $DEST_DIR/nictalope.app"
   echo "  Ábrela desde Spotlight o Launchpad. Para el Dock: clic derecho en el ícono › Opciones › Mantener en el Dock."
 
 elif [[ "$OS" == "Linux" ]]; then

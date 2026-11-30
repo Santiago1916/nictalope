@@ -220,14 +220,14 @@ Grab the package for your OS from [Releases](https://github.com/Santiago1916/nic
 
 | OS | Package | How to install |
 |---|---|---|
-| macOS (Apple Silicon and Intel) | `nictalope-vX.Y.Z-macos-universal.zip` | Unzip and move `nictalope.app` to `~/Applications` (see note below). |
+| macOS (Apple Silicon and Intel) | `nictalope-vX.Y.Z-macos-universal.zip` | Unzip and move `nictalope.app` to `/Applications` (see note below). |
 | Linux x86_64 | `nictalope-vX.Y.Z-linux-x86_64.tar.gz` | Run `tar xzf` on the archive, then `./linux/install.sh`: installs to `~/.local/bin` and adds an app menu entry. |
 | Windows x86_64 | `nictalope-vX.Y.Z-windows-x86_64.zip` | Extract into a folder and run `nictalope.exe`. |
 
 **macOS note:** the app is not notarized by Apple, so Gatekeeper blocks it on first launch. To allow it:
 
 ```bash
-xattr -dr com.apple.quarantine ~/Applications/nictalope.app
+xattr -dr com.apple.quarantine /Applications/nictalope.app
 ```
 
 **Windows note:** SmartScreen may show “Windows protected your PC”; click “More info › Run anyway”.
@@ -242,7 +242,7 @@ You need [stable Rust](https://rustup.rs). Optional: whichever agents you use (`
 git clone https://github.com/Santiago1916/nictalope.git && cd nictalope && ./scripts/install.sh
 ```
 
-- On macOS, builds `nictalope.app` with its icon and places it in `~/Applications`.
+- On macOS, builds `nictalope.app` with its icon and places it in `/Applications` (or `~/Applications` if you cannot write there), registered with Spotlight so you can find it by searching «nictalope».
 - On Linux, installs the binary to `~/.local/bin` and adds nictalope to your application menu. Install the windowing libraries first (Debian/Ubuntu):
 
 ```bash
@@ -263,7 +263,7 @@ Installs to `%LOCALAPPDATA%\Programs\nictalope` and the Start Menu. When cloning
 2. Customize everything from **⚙ Settings** (`⌘,` / `Ctrl+Shift+,`) or by editing `~/.config/nictalope/config.toml` (`%APPDATA%\nictalope\config.toml` on Windows) with `⌘⌥,` / `Ctrl+Shift+Alt+,`.
 3. **Updating:** the app notifies you when a new release is out. If you built from source: `cd nictalope && git pull && ./scripts/install.sh` (Windows: `git pull; .\scripts\install.ps1`).
 4. **Uninstalling** (agent conversations live in `~/.claude` and similar folders and are never touched):
-   - **macOS:** `rm -rf ~/Applications/nictalope.app ~/.config/nictalope ~/Library/Application\ Support/nictalope`
+   - **macOS:** `rm -rf /Applications/nictalope.app ~/Applications/nictalope.app ~/.config/nictalope ~/Library/Application\ Support/nictalope`
    - **Linux:** `rm -f ~/.local/bin/nictalope ~/.local/share/applications/nictalope.desktop && rm -rf ~/.config/nictalope ~/.local/share/nictalope`
    - **Windows:** delete `%LOCALAPPDATA%\Programs\nictalope`, `%APPDATA%\nictalope`, and the Start Menu shortcut.
 
