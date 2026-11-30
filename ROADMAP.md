@@ -59,13 +59,11 @@ Ordenada por valor para una terminal de uso diario con agentes. La dificultad va
 
 ## En curso
 
-- **Épica 007** (hecha, en `develop`): avisos OSC 9/99/777, costo por PR, puntos de control por turno, verificación al terminar el turno, freno de gasto, imágenes de kitty y sixel, ligaduras opt-in y emoji a color, y el daemon dueño de los PTY (`[daemon] enabled`, opt-in en macOS y Linux).
+- **Épica 007** (hecha, en `develop`): avisos OSC 9/99/777, costo por PR, puntos de control por turno, verificación al terminar el turno, freno de gasto, consumo fuera de Claude, quick terminal en Wayland, imágenes de kitty y sixel, ligaduras opt-in y emoji a color, y el daemon dueño de los PTY (`[daemon] enabled`, opt-in en macOS y Linux).
 - **Siguiente del daemon:** hardened runtime y claves en el llavero para que deje de confiar en cualquier proceso del mismo usuario.
 
 ## Después
 
-- **Consumo por sesión fuera de Claude:** Codex, agy y opencode ya tienen estado exacto por hooks, pero no tokens ni costo. *(media)*
-- **Quick terminal en Wayland** mediante el portal `GlobalShortcuts`. *(media)*
 - **Pruebas a mano** en Linux y Windows, y con sesiones reales de Codex y opencode.
 
 ## Ideas propias (ninguna terminal las tiene, según lo revisado)

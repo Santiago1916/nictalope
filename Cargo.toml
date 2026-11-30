@@ -64,9 +64,10 @@ rustix-openpty = "0.2.0"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAppearance", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSVisualEffectView", "NSWorkspace", "libc", "objc2-core-foundation"] }
 
-# Linux: ventana nativa en X11 y Wayland.
+# Linux: ventana nativa en X11 y Wayland, y el portal GlobalShortcuts por D-Bus (zbus ya venía en el árbol).
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "x11", "wayland"] }
+zbus = "5.19.0"
 
 [profile.release]
 lto = "fat"
