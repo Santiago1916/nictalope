@@ -9,6 +9,7 @@
 //! (GNOME, KDE, Hyprland…); si el escritorio no ofrece ese portal, avisa con `HotkeyError::Wayland`.
 
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 use eframe::egui;
 use egui::{Pos2, Vec2, vec2};
@@ -31,11 +32,14 @@ pub struct QuickConfig {
     pub hide_on_escape: bool,
     /// Se esconde sola al pasar el foco a otra ventana.
     pub autohide: bool,
+    /// Baja y sube deslizándose desde el borde superior. Sin animación si el sistema pide reducir
+    /// el movimiento (en macOS, Accesibilidad → Pantalla → Reducir movimiento).
+    pub animate: bool,
 }
 
 impl Default for QuickConfig {
     fn default() -> Self {
-        Self { enabled: false, hotkey: "ctrl+grave".into(), height: 40.0, hide_on_escape: true, autohide: true }
+        Self { enabled: false, hotkey: "ctrl+grave".into(), height: 40.0, hide_on_escape: true, autohide: true, animate: true }
     }
 }
 
@@ -50,6 +54,68 @@ pub fn frame(area: (Pos2, Vec2), pct: f32) -> (Pos2, Vec2) {
     let (pos, size) = area;
     let h = (size.y * height_fraction(pct)).round().max(120.0).min(size.y.max(120.0));
     (pos, vec2(size.x.max(320.0), h))
+}
+
+/// Lo que dura el deslizamiento completo (de escondida a la vista o al revés).
+pub const SLIDE: Duration = Duration::from_millis(180);
+
+/// El deslizamiento de la ventana: `0` es escondida sobre el borde superior y `1`, en su lugar.
+/// Baja frenando (ease-out) y sube acelerando (ease-in); si se da vuelta a mitad de camino, sigue
+/// desde donde estaba, en el tiempo que le falta.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    /// Hacia dónde va: a la vista (`true`) o a esconderse.
+    pub showing: bool,
+    from: f32,
+    length: Duration,
+}
+
+impl Slide {
+    /// Arranca hacia `showing` desde `from` (lo que se veía en ese momento, 0 a 1).
+    pub fn new(showing: bool, from: f32, full: Duration) -> Self {
+        let from = from.clamp(0.0, 1.0);
+        let left = if showing { 1.0 - from } else { from };
+        Self { showing, from, length: full.mul_f32(left) }
+    }
+
+    /// Cuánto se ve a los `elapsed` de empezar (0 a 1).
+    pub fn at(&self, elapsed: Duration) -> f32 {
+        let t = if self.length.is_zero() { 1.0 } else { (elapsed.as_secs_f32() / self.length.as_secs_f32()).min(1.0) };
+        if self.showing {
+            let e = 1.0 - (1.0 - t).powi(3);
+            self.from + (1.0 - self.from) * e
+        } else {
+            self.from * (1.0 - t.powi(3))
+        }
+    }
+
+    pub fn done(&self, elapsed: Duration) -> bool {
+        elapsed >= self.length
+    }
+}
+
+/// El alto de la ventana cuando se ve `shown` (0 a 1). macOS no deja subir una ventana por encima
+/// de la barra de menú, así que en vez de moverla se la hace crecer hacia abajo desde el borde
+/// superior, con el panel pegado a su borde de abajo: se ve bajar la terminal desde ahí.
+pub fn slide_height(full: f32, shown: f32) -> f32 {
+    (full * shown.clamp(0.0, 1.0)).round().clamp(1.0, full.max(1.0))
+}
+
+/// ¿Se anima? Apagada en la config, o con el sistema pidiendo reducir el movimiento: aparece de una.
+pub fn animates(cfg: &QuickConfig) -> bool {
+    cfg.animate && !reduce_motion()
+}
+
+/// El sistema pide reducir el movimiento (macOS: Accesibilidad → Pantalla → Reducir movimiento).
+#[cfg(target_os = "macos")]
+pub fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// En los demás sistemas manda la opción `animate` de la config.
+#[cfg(not(target_os = "macos"))]
+pub fn reduce_motion() -> bool {
+    false
 }
 
 /// Qué hace el atajo según cómo esté la terminal.
@@ -679,6 +745,40 @@ mod tests {
     }
 
     #[test]
+    fn slides_down_and_back_up() {
+        let full = Duration::from_millis(180);
+        let show = Slide::new(true, 0.0, full);
+        assert_eq!(show.at(Duration::ZERO), 0.0);
+        assert_eq!(show.at(full), 1.0);
+        assert!(show.done(full) && !show.done(Duration::from_millis(90)));
+        // Baja frenando: a mitad de tiempo ya hizo casi todo el camino; nunca se pasa.
+        let mid = show.at(Duration::from_millis(90));
+        assert!(mid > 0.8 && mid < 1.0, "{mid}");
+        assert_eq!(show.at(Duration::from_secs(5)), 1.0);
+        // Sube acelerando: a mitad de tiempo todavía se ve casi toda.
+        let hide = Slide::new(false, 1.0, full);
+        let mid = hide.at(Duration::from_millis(90));
+        assert!(mid > 0.8 && mid < 1.0, "{mid}");
+        assert_eq!(hide.at(full), 0.0);
+        // Se da vuelta a mitad de camino: sigue desde ahí, en lo que le falta.
+        let back = Slide::new(false, 0.5, full);
+        assert_eq!(back.at(Duration::ZERO), 0.5);
+        assert!(back.done(Duration::from_millis(90)));
+        assert_eq!(back.at(Duration::from_millis(90)), 0.0);
+        // Ya en su lugar: no hay nada que animar.
+        assert!(Slide::new(true, 1.0, full).done(Duration::ZERO));
+        assert_eq!(Slide::new(true, 1.0, full).at(Duration::ZERO), 1.0);
+    }
+
+    #[test]
+    fn the_slide_grows_from_the_top_edge() {
+        assert_eq!(slide_height(380.0, 0.0), 1.0);
+        assert_eq!(slide_height(380.0, 0.5), 190.0);
+        assert_eq!(slide_height(380.0, 1.0), 380.0);
+        assert_eq!(slide_height(380.0, 7.0), 380.0);
+    }
+
+    #[test]
     fn toggle_cycles() {
         assert_eq!(toggle(false, false), Toggle::Show);
         assert_eq!(toggle(true, true), Toggle::Hide);
@@ -728,6 +828,8 @@ mod tests {
         assert!(c.enabled);
         assert_eq!(c.height, 55.0);
         assert_eq!(c.hotkey, "ctrl+grave");
+        assert!(c.animate);
+        assert!(!toml::from_str::<QuickConfig>("animate = false").unwrap().animate);
     }
 
     #[test]

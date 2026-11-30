@@ -838,6 +838,7 @@ hotkey = "ctrl+grave"           # ctrl, alt (opt), shift, cmd + tecla; grave es 
 height = 40                     # alto en % de la pantalla (10 a 100)
 hide_on_escape = true           # Esc la esconde si el panel está en el prompt (sin programa corriendo)
 autohide = true                 # se esconde sola al pasar a otra ventana
+animate = true                  # baja y sube deslizándose (nunca si el sistema pide reducir el movimiento)
 
 # Distribución con que nacen las pestañas nuevas (⌘T): destacado, columnas, mosaico o pila abren los
 # shells que hagan falta en la misma carpeta. Vacío = un panel. Se elige en ⚙ Ajustes → Distribución.
