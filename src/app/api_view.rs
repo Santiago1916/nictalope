@@ -48,7 +48,7 @@ impl App {
                 if let Some(c) = cwd.as_ref().filter(|c| !c.is_dir()) {
                     return Err(format!("no existe la carpeta {}", c.display()));
                 }
-                let id = self.split_at(at, if down { Dir::Column } else { Dir::Row }, cwd, command.as_deref(), focus)?;
+                let id = self.split_at(caller, at, if down { Dir::Column } else { Dir::Row }, cwd, command.as_deref(), focus)?;
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.opened_by = Some(caller);
                 }
@@ -110,6 +110,7 @@ impl App {
     /// no, el foco no se mueve (el agente que lo pidió sigue en lo suyo).
     fn split_at(
         &mut self,
+        caller: PaneId,
         at: PaneId,
         dir: Dir,
         cwd: Option<PathBuf>,
@@ -117,14 +118,15 @@ impl App {
         focus: bool,
     ) -> Result<PaneId, String> {
         let ti = self.tabs.iter().position(|t| leaves(&t.root).contains(&at)).ok_or("el panel no está en ninguna pestaña")?;
-        let cwd = cwd.or_else(|| self.procs.get(&at).and_then(|p| p.cwd.clone()));
+        let inherit_from = split_inherit_from(caller, at, self.cfg.api.send_other_panes);
+        let cwd = cwd.or_else(|| self.procs.get(&inherit_from).and_then(|p| p.cwd.clone()));
         let a = self.last_area;
         let half = match dir {
             Dir::Row => Rect::from_min_size(a.min, vec2(a.width() / 2.0, a.height())),
             Dir::Column => Rect::from_min_size(a.min, vec2(a.width(), a.height() / 2.0)),
         };
         let size = self.grid_size(half);
-        let profile = self.panes.get(&at).and_then(|p| p.profile.clone());
+        let profile = self.panes.get(&inherit_from).and_then(|p| p.profile.clone());
         let id = self.spawn_pane(cwd, command, size, profile).ok_or("no se pudo abrir el panel")?;
         let tab = &mut self.tabs[ti];
         tab.root.split(at, id, dir);
@@ -179,5 +181,24 @@ impl App {
             }
         }
         out
+    }
+}
+
+/// De qué panel hereda el nuevo split su perfil y su carpeta por defecto.
+/// Si `caller` divide otro panel sin `send_other_panes`, hereda de `caller` (no de `at`) para no
+/// tomar el perfil ni los secretos de otro panel.
+fn split_inherit_from(caller: PaneId, at: PaneId, send_other_panes: bool) -> PaneId {
+    if at != caller && !send_other_panes { caller } else { at }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_other_pane_inherits_from_caller_without_send_other_panes() {
+        assert_eq!(split_inherit_from(1, 1, false), 1);
+        assert_eq!(split_inherit_from(1, 2, false), 1);
+        assert_eq!(split_inherit_from(1, 2, true), 2);
     }
 }

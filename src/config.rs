@@ -201,7 +201,7 @@ pub struct CauceConfig {
 
 impl Default for CauceConfig {
     fn default() -> Self {
-        Self { enabled: true, interval_secs: 30 }
+        Self { enabled: false, interval_secs: 30 }
     }
 }
 
@@ -709,7 +709,7 @@ warn = true                     # confirma antes de copiarlos, pegarlos o mandar
 # cauce (https://github.com/ingeniomaps/cauce): si un repo tiene una instancia, el sidebar muestra
 # qué tarea tiene cada agente y lo que espera decisión humana. Solo lectura; necesita Node.js.
 [integrations.cauce]
-enabled = true
+enabled = false
 interval_secs = 30
 
 # Claude Code abierto desde nictalope recibe hooks y statusLine por sesión (tu settings.json no se toca):
@@ -1099,5 +1099,7 @@ mod tests {
         assert_eq!(cfg.daemon.buffer_kib, d.daemon.buffer_kib);
         assert_eq!(cfg.daemon.linger_secs, d.daemon.linger_secs);
         assert_eq!(cfg.terminal.cursor_blink, d.terminal.cursor_blink);
+        assert_eq!(cfg.integrations.cauce.enabled, d.integrations.cauce.enabled);
+        assert!(!d.integrations.cauce.enabled);
     }
 }

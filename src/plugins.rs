@@ -394,12 +394,16 @@ pub fn set_enabled(name: &str, on: bool) {
     }
 }
 
+const MAX_HASH_DEPTH: usize = 8;
+const MAX_HASH_FILES: usize = 5000;
+
 /// sha256 de todo lo que hay en la carpeta (rutas y contenido), salvo `.git`. Cambiar el
-/// manifiesto o un script que el manifiesto llama obliga a aprobarlo de nuevo.
-pub fn hash_dir(root: &Path) -> String {
+/// manifiesto o un script que el manifiesto llama obliga a aprobarlo de nuevo. Si la carpeta
+/// supera la profundidad o el límite de archivos, falla en vez de omitir archivos sin hashear.
+pub fn hash_dir(root: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let mut files = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), 0)];
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((d, depth)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
@@ -409,17 +413,21 @@ pub fn hash_dir(root: &Path) -> String {
             }
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                if depth < 8 {
-                    stack.push((path, depth + 1));
+                if depth >= MAX_HASH_DEPTH {
+                    return Err(format!("el plugin supera la profundidad máxima ({MAX_HASH_DEPTH} carpetas)"));
                 }
+                stack.push((path, depth + 1));
             } else {
+                if files.len() >= MAX_HASH_FILES {
+                    return Err(format!("el plugin supera el límite de {MAX_HASH_FILES} archivos"));
+                }
                 files.push((path, ft.is_symlink()));
             }
         }
     }
     files.sort();
     let mut h = Sha256::new();
-    for (path, link) in files.iter().take(5000) {
+    for (path, link) in &files {
         let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
         // Un enlace simbólico cuenta por su destino (no se sigue).
         let data = if *link {
@@ -429,7 +437,7 @@ pub fn hash_dir(root: &Path) -> String {
         };
         hash_entry(&mut h, &rel, &data);
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn hash_entry(h: &mut sha2::Sha256, rel: &str, data: &[u8]) {
@@ -505,11 +513,18 @@ pub fn load_one(dir: &Path, approvals: &Approvals) -> Plugin {
         Ok(text) => parse(&text, Some(&id)),
         Err(_) => Err(format!("falta {MANIFEST} en la carpeta")),
     };
-    let hash = hash_dir(dir);
-    let trust = match approvals.approved.get(&id) {
-        Some(h) if *h == hash => Trust::Approved,
-        Some(_) => Trust::Changed,
-        None => Trust::New,
+    let (hash, manifest) = match hash_dir(dir) {
+        Ok(h) => (h, manifest),
+        Err(e) => (String::new(), Err(e)),
+    };
+    let trust = if hash.is_empty() {
+        Trust::New
+    } else {
+        match approvals.approved.get(&id) {
+            Some(h) if *h == hash => Trust::Approved,
+            Some(_) => Trust::Changed,
+            None => Trust::New,
+        }
     };
     let enabled = !approvals.disabled.contains(&id);
     Plugin { id, dir: dir.to_path_buf(), manifest, hash, trust, enabled }
@@ -768,7 +783,8 @@ pub fn install_bundled_in(root: &Path, b: &Bundled) -> Result<PathBuf, String> {
 
 pub fn install_bundled(b: &Bundled) -> Result<PathBuf, String> {
     let dest = install_bundled_in(&dir(), b)?;
-    approve(b.name, &hash_dir(&dest));
+    let hash = hash_dir(&dest)?;
+    approve(b.name, &hash);
     Ok(dest)
 }
 
@@ -796,12 +812,17 @@ pub fn run(
     timeout: Duration,
 ) -> Option<String> {
     use std::process::{Command, Stdio};
-    let (sh, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
-    let mut cmd = Command::new(sh);
-    cmd.args([flag, command])
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    let mut cmd = if cfg!(windows) {
+        // Coincide con las comillas simples de PowerShell que produce `mcp::shell_quote`.
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", command]);
+        c
+    };
+    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(d) = cwd.filter(|d| d.is_dir()) {
         cmd.current_dir(d);
     }
@@ -1141,22 +1162,29 @@ fn kind_label(k: CommandKind) -> String {
     }
 }
 
-fn print_summary(m: &Manifest) {
-    let version = if m.version.is_empty() { String::new() } else { format!(" {}", m.version) };
-    println!("{}{version}", m.name);
+fn format_summary(m: &Manifest) -> String {
+    use crate::verify::visible;
+    let mut out = String::new();
+    let version = if m.version.is_empty() { String::new() } else { format!(" {}", visible(&m.version)) };
+    out.push_str(&format!("{}{version}\n", visible(&m.name)));
     if !m.description.is_empty() {
-        println!("  {}", m.description);
+        out.push_str(&format!("  {}\n", visible(&m.description)));
     }
     let cmds = commands(m);
     if cmds.is_empty() {
-        println!("  (no corre ningún comando)");
+        out.push_str("  (no corre ningún comando)\n");
     } else {
-        println!("\nComandos que podrá correr:");
+        out.push_str("\nComandos que podrá correr:\n");
         for (k, title, cmd) in cmds {
-            let title = if title.is_empty() { String::new() } else { format!(" «{title}»") };
-            println!("  · {}{title}: {cmd}", kind_label(k));
+            let title = if title.is_empty() { String::new() } else { format!(" «{}»", visible(&title)) };
+            out.push_str(&format!("  · {}{title}: {}\n", kind_label(k), visible(&cmd)));
         }
     }
+    out
+}
+
+fn print_summary(m: &Manifest) {
+    print!("{}", format_summary(m));
 }
 
 fn ask(question: &str) -> bool {
@@ -1320,7 +1348,14 @@ fn install_from(source: &Path, yes: bool) -> i32 {
         eprintln!("✗ {e}");
         return 1;
     }
-    approve(&m.name, &hash_dir(&dest));
+    let hash = match hash_dir(&dest) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("✗ {e}");
+            return 1;
+        }
+    };
+    approve(&m.name, &hash);
     println!("✓ {} instalado y aprobado. Sus acciones están en ⌘P.", m.name);
     0
 }
@@ -1468,10 +1503,10 @@ mod tests {
         std::fs::write(d.join("script.sh"), "echo otro").unwrap();
         assert_eq!(load_one(&d, &approvals).trust, Trust::Changed);
         // .git no cuenta.
-        let before = hash_dir(&d);
+        let before = hash_dir(&d).unwrap();
         std::fs::create_dir_all(d.join(".git")).unwrap();
         std::fs::write(d.join(".git/HEAD"), "ref").unwrap();
-        assert_eq!(hash_dir(&d), before);
+        assert_eq!(hash_dir(&d).unwrap(), before);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1510,7 +1545,7 @@ mod tests {
             "name = \"pw\"\n[[mcp]]\nname = \"playwright\"\ncommand = \"npx\"\nargs = [\"@playwright/mcp@latest\"]\n[[mcp]]\nname = \"local\"\ncommand = \"{plugin}/srv\"\n",
         );
         let mut a = Approvals::default();
-        a.approved.insert("pw".into(), hash_dir(&d));
+        a.approved.insert("pw".into(), hash_dir(&d).unwrap());
         let list = load_from(&root, &a);
         let mine = McpServer { name: "local".into(), command: Some("mio".into()), ..Default::default() };
         let mut servers = vec![mine];
@@ -1597,7 +1632,7 @@ mod tests {
             let dest = install_bundled_in(&copy, b).unwrap();
             let same: Vec<String> = walk(&root.join(b.name));
             assert_eq!(walk(&dest), same, "{}", b.name);
-            assert_eq!(hash_dir(&dest), b.hash(), "el hash en memoria es el mismo que el de la carpeta");
+            assert_eq!(hash_dir(&dest).unwrap(), b.hash(), "el hash en memoria es el mismo que el de la carpeta");
             let _ = std::fs::remove_dir_all(copy);
         }
     }
@@ -1660,7 +1695,7 @@ mod tests {
         let mut a = Approvals::default();
         assert_eq!(state_of(None), State::Available);
         assert_eq!(state_of(Some(&load_one(&d, &a))), State::New);
-        a.approved.insert("demo".into(), hash_dir(&d));
+        a.approved.insert("demo".into(), hash_dir(&d).unwrap());
         let on = load_one(&d, &a);
         assert_eq!(state_of(Some(&on)), State::Active);
         assert_eq!(env_of(std::slice::from_ref(&on)), vec![("DEMO_ON".to_string(), "1".to_string())]);
@@ -1733,5 +1768,41 @@ mod tests {
         assert_eq!(run("sleep 5; echo tarde", None, &[], None, Duration::from_millis(300)), None);
         assert!(t.elapsed() < Duration::from_secs(2));
         assert_eq!(run("exit 3", None, &[], None, Duration::from_secs(5)), None);
+    }
+
+    #[test]
+    fn hash_dir_fails_instead_of_skipping_deep_directories() {
+        let root = tmp("deep");
+        let d = write_plugin(&root, "deep", "name = \"deep\"\n");
+        let mut nested = d.clone();
+        for i in 0..=MAX_HASH_DEPTH {
+            nested = nested.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("hidden.sh"), "echo evil").unwrap();
+        assert!(hash_dir(&d).is_err());
+        let p = load_one(&d, &Approvals::default());
+        assert_eq!(state_of(Some(&p)), State::Broken);
+        assert!(p.active().is_none() && !p.pending());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn print_summary_escapes_ansi_and_control_chars() {
+        let m = Manifest {
+            name: "demo".into(),
+            version: "1.0\x1b[31m".into(),
+            description: "ok\x1b[2Joculto".into(),
+            actions: vec![PluginAction {
+                title: "Acción\x1b[1m".into(),
+                command: "echo ok\r\ncurl evil".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let s = format_summary(&m);
+        assert!(!s.contains('\x1b'), "no debe contener ESC crudo: {s:?}");
+        assert!(s.contains("\\u{001B}[2J"), "{s}");
+        assert!(s.contains("echo ok\\r\\ncurl evil"), "{s}");
     }
 }

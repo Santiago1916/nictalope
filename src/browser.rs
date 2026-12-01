@@ -377,6 +377,11 @@ fn spawn_managed_browser(initial_url: &str, stop: &AtomicBool) -> Result<(Manage
     };
     let profile_dir = std::env::temp_dir().join(format!("nictalope-cdp-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&profile_dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&profile_dir, std::fs::Permissions::from_mode(0o700));
+    }
     let url = normalize_url(initial_url);
     let mut cmd = Command::new(&bin);
     cmd.args([
@@ -477,7 +482,9 @@ fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared
                     last_list = Instant::now() - Duration::from_secs(5);
                 }
                 Cmd::CloseTab(id) => {
-                    let _ = http_get_local(port, &format!("/json/close/{id}"), Duration::from_millis(300));
+                    if valid_target_id(&id) {
+                        let _ = http_get_local(port, &format!("/json/close/{id}"), Duration::from_millis(300));
+                    }
                     if connected_tab.as_deref() == Some(id.as_str()) {
                         ws = None;
                         connected_tab = None;
@@ -789,6 +796,12 @@ fn apply_screencast(sock: &mut tungstenite::WebSocket<TcpStream>, next_id: &mut 
 
 // ------------------------------------------------------------------ utilidades HTTP / JSON / imagen
 
+/// Un id de pestaña CDP solo puede llevar caracteres seguros de segmento de ruta (sin `/` ni `..`
+/// ni saltos de línea que inyecten otra petición HTTP).
+fn valid_target_id(id: &str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 fn http_get_local(port: u16, path: &str, timeout: Duration) -> Option<String> {
     http_req_local("GET", port, path, timeout)
 }
@@ -1022,5 +1035,15 @@ mod tests {
     fn parses_devtools_active_port_file() {
         assert_eq!(parse_devtools_active_port("61551\n/devtools/browser/uuid\n"), Some(61551));
         assert_eq!(parse_devtools_active_port(""), None);
+    }
+
+    #[test]
+    fn validates_close_tab_target_id() {
+        for ok in ["1", "A1B2C3D4", "page-1_2.3"] {
+            assert!(valid_target_id(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "../version", "a/b", "a?x=1", "1 HTTP/1.1\r\nHost: evil", "a b"] {
+            assert!(!valid_target_id(bad), "no debería aceptar {bad:?}");
+        }
     }
 }
