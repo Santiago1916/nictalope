@@ -194,46 +194,115 @@ impl App {
         }
     }
 
+    pub(super) fn check_updates_now(&mut self) {
+        if self.update_check_rx.is_some()
+            || matches!(
+                self.update_state,
+                Some(InstallProgress::Downloading | InstallProgress::Verifying | InstallProgress::Installing)
+            )
+        {
+            return;
+        }
+        self.update_check_rx = Some(updates::spawn_check_now(self.ctx.clone()));
+        self.toast(t("update.checking"));
+    }
+
     pub(super) fn update_card(&mut self, ui: &mut egui::Ui) {
         let Some(r) = self.update.clone() else { return };
+        enum UpdateAction {
+            Install,
+            ViewRelease,
+            Skip,
+            Restart(PathBuf),
+        }
         let mut action = None;
         let kit = self.kit();
+        let state = self.update_state.clone();
         self.kit().side_card(self.ui.done.gamma_multiply(0.6)).show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 ui.label(ui_kit::bold(tf("update.available", &[("v", &r.version)]), 12.0).color(self.ui.done));
                 ui.label(RichText::new(tf("update.current", &[("v", updates::CURRENT)])).size(11.0).color(self.ui.muted));
-                if !r.notes.is_empty() {
+                if state.is_none() && !r.notes.is_empty() {
                     ui.label(RichText::new(&r.notes).size(11.0).color(self.ui.text.gamma_multiply(0.85)));
                 }
                 ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add(kit.small_button(t("update.how"))).clicked() {
-                        action = Some(0);
+                match &state {
+                    None => {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add(kit.small_button(tf("update.install", &[("v", &r.version)]))).clicked() {
+                                action = Some(UpdateAction::Install);
+                            }
+                            if ui
+                                .add(egui::Button::new(RichText::new(t("update.view_release")).size(11.0)).frame(false))
+                                .clicked()
+                            {
+                                action = Some(UpdateAction::ViewRelease);
+                            }
+                            if ui.add(kit.link_button(t("update.skip"))).clicked() {
+                                action = Some(UpdateAction::Skip);
+                            }
+                        });
                     }
-                    if ui.add(egui::Button::new(RichText::new(t("update.notes")).size(11.0)).frame(false)).clicked() {
-                        action = Some(1);
+                    Some(InstallProgress::Downloading) => {
+                        ui.label(RichText::new(t("update.downloading")).size(11.0).color(self.ui.accent));
                     }
-                    if ui.add(kit.link_button(t("update.skip"))).clicked() {
-                        action = Some(2);
+                    Some(InstallProgress::Verifying) => {
+                        ui.label(RichText::new(t("update.verifying")).size(11.0).color(self.ui.accent));
                     }
-                });
+                    Some(InstallProgress::Installing) => {
+                        ui.label(RichText::new(t("update.installing")).size(11.0).color(self.ui.accent));
+                    }
+                    Some(InstallProgress::ReadyToRestart { version, relaunch_target }) => {
+                        ui.label(RichText::new(tf("update.ready", &[("v", version)])).size(11.0).color(self.ui.done));
+                        ui.add_space(2.0);
+                        if ui.add(kit.small_button(t("update.restart"))).clicked() {
+                            action = Some(UpdateAction::Restart(relaunch_target.clone()));
+                        }
+                    }
+                    Some(InstallProgress::Failed(err)) => {
+                        ui.label(RichText::new(err).size(11.0).color(self.ui.waiting));
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add(kit.small_button(t("update.retry"))).clicked() {
+                                action = Some(UpdateAction::Install);
+                            }
+                            if ui
+                                .add(egui::Button::new(RichText::new(t("update.view_release")).size(11.0)).frame(false))
+                                .clicked()
+                            {
+                                action = Some(UpdateAction::ViewRelease);
+                            }
+                            if ui.add(kit.link_button(t("update.skip"))).clicked() {
+                                action = Some(UpdateAction::Skip);
+                            }
+                        });
+                    }
+                }
             });
         });
         match action {
-            Some(0) => {
-                let cmd = platform::update_command(env!("CARGO_MANIFEST_DIR"));
-                self.ctx.copy_text(cmd);
-                self.toast(t("update.copied"));
+            Some(UpdateAction::Install) => {
+                self.update_state = Some(InstallProgress::Downloading);
+                self.update_install_rx = Some(updates::spawn_install(r, self.ctx.clone()));
             }
-            Some(1) => {
+            Some(UpdateAction::ViewRelease) => {
                 platform::open(&r.url);
             }
-            Some(2) => {
+            Some(UpdateAction::Skip) => {
                 updates::skip(&r.version);
                 self.update = None;
+                self.update_state = None;
+                self.update_install_rx = None;
             }
-            _ => {}
+            Some(UpdateAction::Restart(target)) => {
+                self.save_state(true);
+                match updates::relaunch(&target) {
+                    Ok(()) => self.ctx.send_viewport_cmd(ViewportCommand::Close),
+                    Err(e) => self.toast(tf("update.relaunch_failed", &[("e", &e)])),
+                }
+            }
+            None => {}
         }
     }
 }

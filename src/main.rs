@@ -123,6 +123,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    updates::cleanup_old_binary();
     scrub_host_agent_env();
     // TERM / COLORTERM para los procesos hijos.
     alacritty_terminal::tty::setup_env();

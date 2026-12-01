@@ -32,7 +32,7 @@ use crate::state::{self, SavedNode, State};
 use crate::themes;
 use crate::tips::{TIPS, TipAction};
 use crate::ui_kit;
-use crate::updates::{self, Release};
+use crate::updates::{self, CheckResult, InstallProgress, Release};
 
 mod a11y_view;
 mod agy_view;
@@ -239,7 +239,10 @@ pub struct App {
     /// El recorrido de bienvenida mientras está abierto (welcome_view.rs).
     tour: Option<welcome_view::Tour>,
     update_rx: Option<Receiver<Release>>,
+    update_check_rx: Option<Receiver<CheckResult>>,
+    update_install_rx: Option<Receiver<InstallProgress>>,
     update: Option<Release>,
+    update_state: Option<InstallProgress>,
     /// Seguridad de pegado y secretos: lo retenido hasta confirmar y lo que se tapa en pantalla.
     guard: secrets_view::Guard,
     /// Imágenes pegadas en los paneles y sus miniaturas (ver image_preview_view.rs).
@@ -434,7 +437,10 @@ impl App {
             },
             tour: None,
             update_rx: None,
+            update_check_rx: None,
+            update_install_rx: None,
             update: None,
+            update_state: None,
             guard: Default::default(),
             images: Default::default(),
             palette: Palette::default(),
@@ -1057,6 +1063,44 @@ impl App {
             self.toast(tf("toast.update", &[("v", &r.version)]));
             self.update = Some(r);
         }
+        if let Some(res) = self.update_check_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.update_check_rx = None;
+            match res {
+                CheckResult::Available(r) => {
+                    self.toast(tf("toast.update", &[("v", &r.version)]));
+                    self.update = Some(r);
+                    self.update_state = None;
+                    self.sidebar_visible = true;
+                }
+                CheckResult::UpToDate => {
+                    self.toast(tf("update.up_to_date", &[("v", updates::CURRENT)]));
+                }
+                CheckResult::Error(e) => {
+                    self.toast(tf("update.check_failed", &[("e", &e)]));
+                }
+            }
+        }
+        if let Some(rx) = self.update_install_rx.as_ref() {
+            let mut done = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(progress) => {
+                        if matches!(progress, InstallProgress::ReadyToRestart { .. } | InstallProgress::Failed(_)) {
+                            done = true;
+                        }
+                        self.update_state = Some(progress);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            if done {
+                self.update_install_rx = None;
+            }
+        }
         if self.cfg.terminal.close_on_exit {
             for id in exited {
                 self.close_pane(id);
@@ -1244,6 +1288,7 @@ impl App {
             Action::Awake => self.awake_cycle(),
             Action::Browser => self.toggle_browser(),
             Action::Notes => self.toggle_notes(),
+            Action::CheckUpdates => self.check_updates_now(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;

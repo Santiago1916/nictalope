@@ -429,7 +429,7 @@ impl App {
             h += 118.0;
         }
         if self.update.is_some() {
-            h += 110.0;
+            h += if self.update_state.is_some() { 136.0 } else { 110.0 };
         }
         h
     }
