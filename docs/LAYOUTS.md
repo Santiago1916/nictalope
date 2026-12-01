@@ -5,7 +5,7 @@ abren, cómo se dividen y qué corre en cada panel. Por ejemplo, Claude a la izq
 arriba a la derecha y los tests abajo. Con el archivo en el repo, todo el equipo abre lo mismo con
 un clic.
 
-![Layout de tres paneles abierto desde .nictalope.toml](img/layout-proyecto.png)
+![Layout de tres paneles abierto desde .nictalope.toml](img/layout-proyecto.webp)
 
 ## Cómo se abre
 
