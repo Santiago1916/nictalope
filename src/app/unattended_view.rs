@@ -235,31 +235,33 @@ impl App {
             hover = format!("{hover}\n⚠ {e}");
         }
         hover = format!("{hover}\n{}", t("awake.hover_click"));
-        let size = if active { 12.5 } else { 15.0 };
+        let size = if active { 12.5 } else { 14.5 };
         let galley = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(size), color);
-        let pad = if active { vec2(8.0, 2.0) } else { vec2(2.0, 0.0) };
-        let (rect, resp) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::click());
+        let pad = vec2(8.0, 3.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 2.0 * pad.x, 22.0), Sense::click());
         if ui.is_rect_visible(rect) {
             let p = ui.painter();
             if active {
-                p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), color.gamma_multiply(0.2));
+                p.rect_filled(rect, CornerRadius::same(5), color.gamma_multiply(0.18));
+                p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+            } else {
+                let fill = if resp.hovered() { lift(self.ui.surface, 0.10) } else { lift(self.ui.surface, 0.04) };
+                p.rect_filled(rect, CornerRadius::same(5), fill);
                 p.rect_stroke(
                     rect,
-                    CornerRadius::same((rect.height() / 2.0) as u8),
-                    Stroke::new(1.0, color.gamma_multiply(0.55)),
+                    CornerRadius::same(5),
+                    Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22)),
                     egui::StrokeKind::Inside,
                 );
-            } else if resp.hovered() {
-                p.rect_filled(rect.expand(2.0), CornerRadius::same(4), self.ui.surface);
             }
-            p.galley(rect.min + pad, galley, color);
+            let text_pos = egui::pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5);
+            p.galley(text_pos, galley, color);
         }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("awake.title")));
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hover);
         if resp.clicked() {
             self.unattended.click.set(true);
         }
-        ui.label(RichText::new("·").size(11.0).color(self.ui.muted));
     }
 
     pub(super) fn schedule_open(&self) -> bool {

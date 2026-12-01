@@ -47,6 +47,8 @@ pub enum Action {
     Settings,
     Schedule,
     Awake,
+    Browser,
+    Notes,
     GotoTab(usize),
 }
 
@@ -94,6 +96,8 @@ impl Action {
             "settings" => Self::Settings,
             "schedule" => Self::Schedule,
             "awake" => Self::Awake,
+            "browser" | "toggle_browser" => Self::Browser,
+            "notes" | "toggle_notes" => Self::Notes,
             _ => return None,
         })
     }

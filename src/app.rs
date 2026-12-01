@@ -19,7 +19,9 @@ use crate::config::{self, Config, hex};
 use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
 use crate::keys::{Action, Combo, parse_list};
-use crate::layout::{Dir, Divider, Node, PaneId};
+use crate::layout::{
+    Dir, Divider, Node, PaneId, Tab, Zone, attach_node_to_active, attach_tab, detach_pane_from_tabs, reorder_tabs,
+};
 use crate::palette::{Choice, Item, Palette};
 use crate::pane::{Mark, Pane, Status, Theme, View};
 use crate::pet::{self, Mood, Pet};
@@ -36,6 +38,7 @@ mod a11y_view;
 mod agy_view;
 mod api_view;
 mod attempts_view;
+mod browser_view;
 mod budget_view;
 mod cauce_view;
 mod checkpoints_view;
@@ -47,6 +50,7 @@ mod git_info_view;
 mod ide_view;
 mod image_preview_view;
 mod metrics_view;
+mod notes_view;
 mod orchestrate_view;
 mod osc_notify_view;
 mod plugin_agent_view;
@@ -72,33 +76,26 @@ mod verify_view;
 mod welcome_view;
 mod workflow_view;
 
-pub struct Tab {
-    pub root: Node,
-    pub focused: PaneId,
-}
-
-/// Lo que se arrastra hacia el terminal para verlo en vista dividida.
+/// Lo que se arrastra hacia el terminal o la barra de pestañas.
 #[derive(Clone, Copy, Debug)]
 enum DragItem {
     Tab(usize),
     Pane(PaneId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Zone {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-/// Acciones de los menús contextuales (se aplican después de dibujar).
+/// Acciones de reordenado y vista dividida (se aplican después de dibujar).
 #[derive(Clone, Copy, Debug)]
 enum Arrange {
     /// Trae una pestaña (o un panel) junto a la pestaña activa.
     Attach(DragItem, Zone),
+    /// Trae una pestaña (o un panel) al lado de un panel concreto de la pestaña activa.
+    AttachAt(DragItem, Option<PaneId>, Zone),
+    /// Reordena una pestaña dentro de la barra de pestañas (`from`, `slot`).
+    ReorderTab(usize, usize),
     /// Saca un panel a su propia pestaña.
     Detach(PaneId),
+    /// Saca un panel a una posición concreta de la barra de pestañas.
+    DetachAt(PaneId, usize),
     CloseTab(usize),
 }
 
@@ -275,6 +272,12 @@ pub struct App {
     budget: HashMap<PaneId, crate::budget::Brake>,
     /// Paneles que viven en el daemon (ver daemon.rs).
     daemon: daemon_view::DaemonSide,
+    /// Visor de navegador headless por CDP (Playwright MCP y localhost).
+    browser: browser_view::BrowserSide,
+    /// Panel lateral de notas y checklists de procesos.
+    notes: notes_view::NotesSide,
+    /// Cuando Notas y Navegador están ambos abiertos a la derecha, cuál pestaña mostrar arriba.
+    inspector_prefer_notes: bool,
 }
 
 struct Approval {
@@ -445,6 +448,9 @@ impl App {
             quick: quick_view::Quick::new(&ctx),
             unattended: Default::default(),
             daemon: Default::default(),
+            browser: Default::default(),
+            notes: Default::default(),
+            inspector_prefer_notes: false,
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -876,9 +882,15 @@ impl App {
             detail: String::new(),
             cat: "cat.action",
         });
-        for (a, key) in [(Action::Schedule, "act.schedule"), (Action::Awake, "act.awake")] {
+        for (a, key) in [
+            (Action::Schedule, "act.schedule"),
+            (Action::Awake, "act.awake"),
+            (Action::Browser, "act.browser"),
+            (Action::Notes, "act.notes"),
+        ] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
+        items.extend(self.note_palette_items());
         items.push(Item {
             choice: Choice::Welcome,
             title: t("act.show_welcome").into(),
@@ -1015,6 +1027,14 @@ impl App {
             Choice::Workflow(w) => self.start_workflow(*w),
             Choice::SaveWorkflow => self.open_save_workflow(),
             Choice::OpenWorkflows => self.open_workflows_dir(),
+            Choice::NoteOpen(path) => {
+                if alt {
+                    platform::open_text(&path);
+                } else {
+                    self.open_notes(Some(path));
+                }
+            }
+            Choice::NoteNew(project) => self.start_new_note(project),
             Choice::Cauce(cmd) => {
                 let repo =
                     self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).map(|c| c.repo.clone());
@@ -1362,75 +1382,55 @@ impl App {
 
     /// Quita un panel de su pestaña sin cerrarlo. Si la pestaña queda vacía, se elimina.
     fn detach_pane(&mut self, id: PaneId) -> bool {
-        let Some(ti) = self.tabs.iter().position(|t| leaves(&t.root).contains(&id)) else { return false };
-        let root = std::mem::replace(&mut self.tabs[ti].root, Node::Leaf(0));
-        match root.remove(id) {
-            Some(rest) => {
-                let first = leaves(&rest)[0];
-                let tab = &mut self.tabs[ti];
-                tab.root = rest;
-                if tab.focused == id {
-                    tab.focused = first;
-                }
-            }
-            None => {
-                self.tabs.remove(ti);
-                if self.active > ti || self.active >= self.tabs.len() {
-                    self.active = self.active.saturating_sub(1);
-                }
-            }
-        }
-        true
+        detach_pane_from_tabs(&mut self.tabs, &mut self.active, id)
     }
 
-    /// Pone `node` al lado del contenido de la pestaña activa.
-    fn attach_to_active(&mut self, node: Node, zone: Zone, focus: PaneId) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
-            self.tabs.push(Tab { root: node, focused: focus });
-            self.active = self.tabs.len() - 1;
-            return;
-        };
-        let old = std::mem::replace(&mut tab.root, Node::Leaf(0));
-        let (dir, first) = match zone {
-            Zone::Left => (Dir::Row, true),
-            Zone::Right => (Dir::Row, false),
-            Zone::Top => (Dir::Column, true),
-            Zone::Bottom => (Dir::Column, false),
-        };
-        let (a, b) = if first { (node, old) } else { (old, node) };
-        tab.root = Node::Split { dir, ratio: 0.5, a: Box::new(a), b: Box::new(b) };
-        tab.focused = focus;
+    /// ¿Se puede acoplar `item` como split en la vista actual?
+    fn can_attach(&self, item: DragItem) -> bool {
+        match item {
+            DragItem::Tab(i) => i < self.tabs.len() && self.tabs.len() >= 2,
+            DragItem::Pane(id) => {
+                let active_leaves = self.tabs.get(self.active).map(|t| leaves(&t.root)).unwrap_or_default();
+                self.panes.contains_key(&id) && active_leaves != vec![id]
+            }
+        }
     }
 
     fn apply_arrange(&mut self, a: Arrange) {
         match a {
-            Arrange::Attach(DragItem::Tab(i), zone) => {
-                if i == self.active || i >= self.tabs.len() {
-                    return;
+            Arrange::Attach(item, zone) => self.apply_arrange(Arrange::AttachAt(item, None, zone)),
+            Arrange::AttachAt(DragItem::Tab(i), target, zone) => {
+                if attach_tab(&mut self.tabs, &mut self.active, i, target, zone) {
+                    self.toast(t("toast.split_tabs"));
                 }
-                let moved = self.tabs.remove(i);
-                if i < self.active {
-                    self.active -= 1;
-                }
-                self.attach_to_active(moved.root, zone, moved.focused);
-                self.toast(t("toast.split_tabs"));
             }
-            Arrange::Attach(DragItem::Pane(id), zone) => {
-                // Si es el único panel de la pestaña activa no hay con qué dividir.
-                let active_leaves = self.tabs.get(self.active).map(|t| leaves(&t.root)).unwrap_or_default();
-                if active_leaves == vec![id] {
+            Arrange::AttachAt(DragItem::Pane(id), target, zone) => {
+                if !self.can_attach(DragItem::Pane(id)) {
                     return;
                 }
+                let target = target.filter(|t| *t != id);
                 if self.detach_pane(id) {
-                    self.attach_to_active(Node::Leaf(id), zone, id);
+                    attach_node_to_active(&mut self.tabs, &mut self.active, Node::Leaf(id), target, zone, id);
                     self.toast(t("toast.split_session"));
                 }
+            }
+            Arrange::ReorderTab(from, slot) => {
+                reorder_tabs(&mut self.tabs, &mut self.active, from, slot);
             }
             Arrange::Detach(id) => {
                 let alone = self.tabs.iter().any(|t| leaves(&t.root) == vec![id]);
                 if !alone && self.detach_pane(id) {
                     self.tabs.push(Tab { root: Node::Leaf(id), focused: id });
                     self.active = self.tabs.len() - 1;
+                }
+            }
+            Arrange::DetachAt(id, slot) => {
+                if let Some(existing) = self.tabs.iter().position(|t| leaves(&t.root) == vec![id]) {
+                    reorder_tabs(&mut self.tabs, &mut self.active, existing, slot);
+                } else if self.detach_pane(id) {
+                    let pos = slot.min(self.tabs.len());
+                    self.tabs.insert(pos, Tab { root: Node::Leaf(id), focused: id });
+                    self.active = pos;
                 }
             }
             Arrange::CloseTab(i) => {
@@ -2210,6 +2210,8 @@ impl App {
             Action::QuickTerminal => self.quick_toggle(),
             Action::Schedule => self.toggle_schedule(),
             Action::Awake => self.awake_cycle(),
+            Action::Browser => self.toggle_browser(),
+            Action::Notes => self.toggle_notes(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
@@ -2419,6 +2421,7 @@ impl App {
         let mut acts = sidebar_rail_view::CardActs::default();
         let mut cauce_req: Option<(PathBuf, crate::cauce::Op, String, String)> = None;
         let mut new_here = None;
+        let mut open_port_panel: Option<(PaneId, u16, bool)> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height() - self.sidebar_reserved(ui.available_width()))
@@ -2606,8 +2609,10 @@ impl App {
                         if self.is_picked(e.id) {
                             self.paint_picked(painter, rect);
                         }
-                        if let Some(g) = &git {
-                            self.git_chips(ui, rect, 36.0 + stuck_row, e.id, g);
+                        if let Some(g) = &git
+                            && let Some(req) = self.git_chips(ui, rect, 36.0 + stuck_row, e.id, g)
+                        {
+                            open_port_panel = Some(req);
                         }
                         if let Some(pct) = ctx_warn
                             && self.paint_context_row(ui, rect, e.id, pct)
@@ -2637,6 +2642,13 @@ impl App {
             });
         if let Some(id) = clicked {
             self.focus_pane(id);
+        }
+        if let Some((pane_id, port, is_cdp)) = open_port_panel {
+            if is_cdp {
+                self.attach_browser_cdp(pane_id, port);
+            } else {
+                self.open_browser_url(&format!("http://127.0.0.1:{port}"));
+            }
         }
         if let Some((root, op, task, runner)) = cauce_req {
             self.open_cauce(root, op, task, runner);
@@ -2704,18 +2716,12 @@ impl App {
 
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let bar = ui.max_rect();
-        let bg = ui.interact(bar, Id::unique("tabbar-drag"), Sense::click_and_drag());
-        if IS_MAC && bg.drag_started() {
-            self.ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-        if bg.double_clicked() {
-            let max = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            self.ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
-        }
         let mut select = None;
         let mut close = None;
         let mut add = false;
         let mut arrange: Option<Arrange> = None;
+        let mut tab_rects: Vec<Rect> = Vec::with_capacity(self.tabs.len());
+        let mut occupied: Vec<Rect> = Vec::with_capacity(self.tabs.len() + 1);
         ui.horizontal_centered(|ui| {
             a11y_view::name_node(ui.ctx(), ui.unique_id(), Some(Role::TabList), || t("a11y.tabs").into(), None);
             if let Some(lead) = self.tabs_lead() {
@@ -2725,6 +2731,7 @@ impl App {
                 let name = truncate(&self.display_name(tab.focused), 26);
                 let active = i == self.active;
                 let status = self.panes.get(&tab.focused).map(|p| p.status).unwrap_or(Status::Idle);
+                let mut close_rect = None;
                 let frame = egui::Frame::new()
                     .fill(if active { self.ui.surface } else { Color32::TRANSPARENT })
                     .corner_radius(CornerRadius::same(6))
@@ -2740,28 +2747,36 @@ impl App {
                                 r.on_hover_text(t("rec.active"));
                             }
                             ui.label(RichText::new(&name).size(12.0).color(if active { self.ui.text } else { self.ui.muted }));
-                            if ui
+                            let close_resp = ui
                                 .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
-                                .accessible_name(tf("a11y.close_tab", &[("name", &name)]))
-                                .clicked()
-                            {
+                                .accessible_name(tf("a11y.close_tab", &[("name", &name)]));
+                            close_rect = Some(close_resp.rect);
+                            if close_resp.clicked() {
                                 close = Some(tab.focused);
                             }
                         });
                     })
                     .response;
-                let resp = ui.interact(r.rect, Id::unique(("tab", i)), Sense::click_and_drag());
+                tab_rects.push(r.rect);
+                occupied.push(r.rect);
+                let hit_right = close_rect.map(|cr| (cr.left() - 2.0).max(r.rect.left() + 8.0)).unwrap_or(r.rect.right());
+                let hit_rect = Rect::from_min_max(r.rect.min, egui::pos2(hit_right, r.rect.max.y));
+                let tab_key = leaves(&tab.root).first().copied().unwrap_or(tab.focused);
+                let resp = ui.interact(hit_rect, Id::unique(("tab", tab_key)), Sense::click_and_drag());
                 a11y_view::name_node(ui.ctx(), resp.id, Some(Role::Tab), || name.clone(), Some(active));
                 if resp.clicked() {
                     select = Some(i);
                 }
-                // Arrastrar una pestaña al terminal la pone en vista dividida (como en el navegador).
+                // Arrastrar una pestaña en la barra la reordena; hacia la terminal la pone en vista dividida.
                 resp.dnd_set_drag_payload(DragItem::Tab(i));
+                if resp.hovered() && !egui::DragAndDrop::has_any_payload(ui.ctx()) {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
                 let many = leaves(&tab.root).len() > 1;
-                let is_active = i == self.active;
+                let can_split_tab = self.tabs.len() > 1;
                 let focused_pane = tab.focused;
                 resp.context_menu(|ui| {
-                    if !is_active {
+                    if can_split_tab {
                         ui.label(RichText::new(t("menu.beside")).size(11.0).color(self.ui.muted));
                         for (label, z) in [
                             ("menu.right", Zone::Right),
@@ -2786,14 +2801,71 @@ impl App {
                     }
                 });
             }
-            if ui
+            let plus = ui
                 .add(egui::Button::new(RichText::new("+").size(14.0).color(self.ui.muted)).frame(false))
-                .accessible_name(t("a11y.new_tab"))
-                .clicked()
-            {
+                .accessible_name(t("a11y.new_tab"));
+            occupied.push(plus.rect);
+            if plus.clicked() {
                 add = true;
             }
         });
+
+        // Soltar una pestaña o panel sobre la barra de pestañas: reordena o saca el panel como pestaña.
+        let drag_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
+        if let Some(item) = egui::DragAndDrop::payload::<DragItem>(ui.ctx())
+            && let Some(pos) = drag_pos.filter(|p| bar.expand2(vec2(0.0, 6.0)).contains(*p))
+        {
+            let slot = tab_rects.iter().position(|tr| pos.x < tr.center().x).unwrap_or(tab_rects.len());
+            let valid = match *item {
+                DragItem::Tab(from) => slot != from && slot != from + 1,
+                DragItem::Pane(id) => match self.tabs.iter().position(|t| leaves(&t.root) == vec![id]) {
+                    Some(ti) => slot != ti && slot != ti + 1,
+                    None => self.panes.contains_key(&id),
+                },
+            };
+            if valid {
+                let x = if tab_rects.is_empty() {
+                    bar.left() + 12.0
+                } else if slot == 0 {
+                    (tab_rects[0].left() - 3.0).max(bar.left() + 2.0)
+                } else if slot >= tab_rects.len() {
+                    tab_rects.last().map(|r| r.right() + 3.0).unwrap_or(bar.left() + 12.0)
+                } else {
+                    (tab_rects[slot - 1].right() + tab_rects[slot].left()) * 0.5
+                };
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("tab-drop-line")));
+                let indicator = Rect::from_center_size(egui::pos2(x, bar.center().y), vec2(3.0, (bar.height() - 6.0).max(16.0)));
+                painter.rect_filled(indicator, CornerRadius::same(2), self.ui.accent);
+                if ui.input(|i| i.pointer.any_released()) {
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                    arrange = Some(match *item {
+                        DragItem::Tab(from) => Arrange::ReorderTab(from, slot),
+                        DragItem::Pane(id) => Arrange::DetachAt(id, slot),
+                    });
+                }
+            }
+        } else {
+            // Arrastrar la ventana (macOS) o maximizar con doble clic solo en el hueco libre de la barra,
+            // nunca encima de una pestaña ni del botón `+`.
+            let origin_on_widget = ui
+                .input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos()))
+                .is_some_and(|p| occupied.iter().any(|r| r.expand(2.0).contains(p)));
+            if !origin_on_widget && !egui::DragAndDrop::has_any_payload(ui.ctx()) {
+                let free_left = occupied.last().map(|r| (r.right() + 4.0).min(bar.right())).unwrap_or(bar.left());
+                let free = Rect::from_min_max(egui::pos2(free_left, bar.top()), bar.max);
+                if free.width() > 8.0 {
+                    let bg = ui.interact(free, Id::unique("tabbar-drag"), Sense::click_and_drag());
+                    if IS_MAC && bg.drag_started() {
+                        self.ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    if bg.double_clicked() {
+                        let max = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        self.ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+                    }
+                }
+            }
+        }
+
         if let Some(i) = select {
             self.active = i;
         }
@@ -2813,78 +2885,132 @@ impl App {
         }
     }
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.focused_id() else { return };
-        let Some(p) = self.panes.get(&id) else { return };
-        let proc = self.procs.get(&id);
-        ui.horizontal_centered(|ui| {
-            let kit = self.kit();
-            let muted = kit.muted;
-            let small = |t: String| RichText::new(t).size(ui_kit::TEXT_SMALL).color(muted);
-            if let (Some(agent), Some(c)) = (proc.and_then(|x| x.agent), proc.and_then(|x| x.cauce.as_ref()))
-                && let Some(task) = c.task_for(agent)
-            {
-                kit.chip(ui, &format!("◆ {task}"), kit.accent);
-            }
-            if !p.mcp_servers.is_empty() {
-                ui.label(
-                    RichText::new(tf("status.mcp", &[("n", &p.mcp_servers.len().to_string())])).size(11.0).color(self.ui.muted),
-                )
-                .on_hover_text(p.mcp_servers.join(", "));
-            }
-            if let Some(name) = &p.profile {
-                let prof = profiles::by_name(&self.cfg, name);
-                let color = prof.and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.accent);
-                let gh = prof.and_then(|x| x.github_user.as_deref()).map(|u| format!(" · gh {u}")).unwrap_or_default();
-                kit.chip(ui, &format!("{name}{gh}"), color);
-            }
-            if let Some(cwd) = proc.and_then(|x| x.cwd.as_ref()) {
-                ui.label(small(short_path(cwd)));
-            }
-            if let Some(fg) = proc.and_then(|x| x.foreground.clone()) {
-                ui.label(small(format!("· {fg}")));
-            }
-            self.plugin_segments(ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.awake_indicator(ui);
-                ui.label(small(format!("{}×{}", p.cols, p.rows)));
-                if let Some(q) = p.hook.as_ref().map(|h| &h.quota) {
-                    let warn = kit.warn;
-                    for (key, value) in [("quota.seven", q.seven_day), ("quota.five", q.five_hour)] {
-                        if let Some((pct, reset)) = value {
-                            let color = if pct >= 80.0 { warn } else { muted };
-                            ui.label(
-                                RichText::new(format!("{} ·", tf(key, &[("p", &format!("{pct:.0}"))]))).size(11.0).color(color),
-                            )
-                            .on_hover_text(tf("quota.resets", &[("t", &until(reset))]));
+        let mut toggle_notes = false;
+        let mut toggle_browser = false;
+        {
+            let Some(p) = self.panes.get(&id) else { return };
+            let proc = self.procs.get(&id);
+            ui.horizontal_centered(|ui| {
+                let kit = self.kit();
+                let muted = kit.muted;
+                let small = |t: String| RichText::new(t).size(ui_kit::TEXT_SMALL).color(muted);
+                if let (Some(agent), Some(c)) = (proc.and_then(|x| x.agent), proc.and_then(|x| x.cauce.as_ref()))
+                    && let Some(task) = c.task_for(agent)
+                {
+                    kit.chip(ui, &format!("◆ {task}"), kit.accent);
+                }
+                if !p.mcp_servers.is_empty() {
+                    ui.label(
+                        RichText::new(tf("status.mcp", &[("n", &p.mcp_servers.len().to_string())]))
+                            .size(11.0)
+                            .color(self.ui.muted),
+                    )
+                    .on_hover_text(p.mcp_servers.join(", "));
+                }
+                if let Some(name) = &p.profile {
+                    let prof = profiles::by_name(&self.cfg, name);
+                    let color = prof.and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.accent);
+                    let gh = prof.and_then(|x| x.github_user.as_deref()).map(|u| format!(" · gh {u}")).unwrap_or_default();
+                    kit.chip(ui, &format!("{name}{gh}"), color);
+                }
+                if let Some(cwd) = proc.and_then(|x| x.cwd.as_ref()) {
+                    ui.label(small(short_path(cwd)));
+                }
+                if let Some(fg) = proc.and_then(|x| x.foreground.clone()) {
+                    ui.label(small(format!("· {fg}")));
+                }
+                self.plugin_segments(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    self.awake_indicator(ui);
+                    if self.cfg.notes.enabled {
+                        let on = self.notes_visible();
+                        let col = if on { self.ui.accent } else { self.ui.text };
+                        let fill = if on { self.ui.accent.gamma_multiply(0.18) } else { lift(self.ui.surface, 0.04) };
+                        let stroke = if on {
+                            Stroke::new(1.0, self.ui.accent.gamma_multiply(0.6))
+                        } else {
+                            Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22))
+                        };
+                        let btn = egui::Button::new(RichText::new(format!("✎ {}", t("notes.title"))).size(12.0).color(col))
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(CornerRadius::same(5))
+                            .min_size(vec2(0.0, 22.0));
+                        if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t("notes.status_tip")).clicked() {
+                            toggle_notes = true;
                         }
                     }
-                    if let Some(c) = q.cost_usd {
-                        ui.label(self.budget_cost_text(id, c));
+                    if self.cfg.browser.enabled {
+                        let active_cdp = !self.browser.cdp_ports.is_empty();
+                        let on = self.browser_open();
+                        let col = if on || active_cdp { self.ui.accent } else { self.ui.text };
+                        let fill = if on { self.ui.accent.gamma_multiply(0.18) } else { lift(self.ui.surface, 0.04) };
+                        let stroke = if on || active_cdp {
+                            Stroke::new(1.0, self.ui.accent.gamma_multiply(0.6))
+                        } else {
+                            Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22))
+                        };
+                        let btn = egui::Button::new(RichText::new(format!("🌐 {}", t("browser.tab"))).size(12.0).color(col))
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(CornerRadius::same(5))
+                            .min_size(vec2(0.0, 22.0));
+                        if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t("browser.status_tip")).clicked()
+                        {
+                            toggle_browser = true;
+                        }
                     }
-                }
-                let claude = proc.and_then(|x| x.claude.as_ref());
-                let q = p.hook.as_ref().map(|h| &h.quota);
-                let total_tokens = claude
-                    .map(|c| c.total_tokens)
-                    .filter(|&n| n > 0)
-                    .or_else(|| q.and_then(|q| q.total_tokens).filter(|&n| n > 0));
-                let context_tokens = claude.and_then(|c| c.context_tokens).or_else(|| q.and_then(|q| q.context_tokens));
-                let model = claude.and_then(|c| c.model.as_deref()).or_else(|| q.and_then(|q| q.model.as_deref()));
-                if let Some(n) = total_tokens {
-                    ui.label(small(format!("Σ {} tokens ·", fmt_tokens(n))));
-                }
-                if let Some(t) = context_tokens {
-                    ui.label(RichText::new(tf("status.context", &[("n", &fmt_tokens(t))])).size(11.0).color(self.ui.accent));
-                }
-                if let Some(m) = model {
-                    ui.label(small(format!("{m} ·")));
-                }
-                if let Some(e) = &self.error {
-                    kit.error(ui, e);
-                }
+                    ui.add_space(2.0);
+                    ui.label(small(format!("{}×{}", p.cols, p.rows)));
+                    if let Some(q) = p.hook.as_ref().map(|h| &h.quota) {
+                        let warn = kit.warn;
+                        for (key, value) in [("quota.seven", q.seven_day), ("quota.five", q.five_hour)] {
+                            if let Some((pct, reset)) = value {
+                                let color = if pct >= 80.0 { warn } else { muted };
+                                ui.label(
+                                    RichText::new(format!("{} ·", tf(key, &[("p", &format!("{pct:.0}"))])))
+                                        .size(11.0)
+                                        .color(color),
+                                )
+                                .on_hover_text(tf("quota.resets", &[("t", &until(reset))]));
+                            }
+                        }
+                        if let Some(c) = q.cost_usd {
+                            ui.label(self.budget_cost_text(id, c));
+                        }
+                    }
+                    let claude = proc.and_then(|x| x.claude.as_ref());
+                    let q = p.hook.as_ref().map(|h| &h.quota);
+                    let total_tokens = claude
+                        .map(|c| c.total_tokens)
+                        .filter(|&n| n > 0)
+                        .or_else(|| q.and_then(|q| q.total_tokens).filter(|&n| n > 0));
+                    let context_tokens = claude.and_then(|c| c.context_tokens).or_else(|| q.and_then(|q| q.context_tokens));
+                    let model = claude.and_then(|c| c.model.as_deref()).or_else(|| q.and_then(|q| q.model.as_deref()));
+                    if let Some(n) = total_tokens {
+                        ui.label(small(format!("Σ {} tokens ·", fmt_tokens(n))));
+                    }
+                    if let Some(t) = context_tokens {
+                        ui.label(RichText::new(tf("status.context", &[("n", &fmt_tokens(t))])).size(11.0).color(self.ui.accent));
+                    }
+                    if let Some(m) = model {
+                        ui.label(small(format!("{m} ·")));
+                    }
+                    if let Some(e) = &self.error {
+                        kit.error(ui, e);
+                    }
+                });
             });
-        });
+        }
+        if toggle_notes {
+            self.toggle_notes();
+        }
+        if toggle_browser {
+            self.toggle_browser();
+        }
     }
 
     fn terminals(&mut self, ui: &mut egui::Ui) {
@@ -3214,23 +3340,26 @@ impl App {
             self.paint_pets(&painter, strip, mood, click);
         }
 
-        // Soltar una pestaña o sesión arrastrada: la mitad iluminada muestra dónde va a quedar.
+        // Soltar una pestaña o sesión arrastrada: la mitad iluminada del panel (o del área completa si
+        // se arrastra la propia pestaña activa) muestra dónde va a quedar.
+        let drag_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
         if let Some(item) = egui::DragAndDrop::payload::<DragItem>(ui.ctx())
-            && let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p))
+            && self.can_attach(*item)
+            && let Some(pos) = drag_pos.filter(|p| area.contains(*p))
         {
-            let fx = (pos.x - area.left()) / area.width();
-            let fy = (pos.y - area.top()) / area.height();
-            let zone = [(fx, Zone::Left), (1.0 - fx, Zone::Right), (fy, Zone::Top), (1.0 - fy, Zone::Bottom)]
-                .into_iter()
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, z)| z)
-                .unwrap_or(Zone::Right);
-            let half = match zone {
-                Zone::Left => Rect::from_min_max(area.min, egui::pos2(area.center().x, area.bottom())),
-                Zone::Right => Rect::from_min_max(egui::pos2(area.center().x, area.top()), area.max),
-                Zone::Top => Rect::from_min_max(area.min, egui::pos2(area.right(), area.center().y)),
-                Zone::Bottom => Rect::from_min_max(egui::pos2(area.left(), area.center().y), area.max),
+            let (target_pane, zone_rect) = match *item {
+                DragItem::Tab(i) if i == self.active => (None, area),
+                DragItem::Pane(id) => rects
+                    .iter()
+                    .find(|(_, r)| r.contains(pos))
+                    .map(|(pid, r)| if *pid == id { (None, area) } else { (Some(*pid), *r) })
+                    .unwrap_or((None, area)),
+                DragItem::Tab(_) => {
+                    rects.iter().find(|(_, r)| r.contains(pos)).map(|(pid, r)| (Some(*pid), *r)).unwrap_or((None, area))
+                }
             };
+            let zone = Zone::from_point(zone_rect, pos);
+            let half = zone.preview_rect(zone_rect);
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("drop-zone")));
             let r = half.shrink(6.0);
             painter.rect_filled(r, CornerRadius::same(10), self.ui.accent.gamma_multiply(0.10));
@@ -3243,7 +3372,7 @@ impl App {
             painter.text(r.center(), egui::Align2::CENTER_CENTER, t("drop.hint"), FontId::proportional(13.0), self.ui.text);
             if ui.input(|i| i.pointer.any_released()) {
                 egui::DragAndDrop::clear_payload(ui.ctx());
-                self.apply_arrange(Arrange::Attach(*item, zone));
+                self.apply_arrange(Arrange::AttachAt(*item, target_pane, zone));
                 return;
             }
         }
@@ -3995,6 +4124,7 @@ impl eframe::App for App {
         self.verify_tick(window_focused);
         self.flight_tick();
         self.unattended_tick();
+        self.browser_tick();
 
         self.measure_cell();
         self.sync_targets();
@@ -4013,10 +4143,11 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(8, 4)))
             .show(ui, |ui| self.tab_bar(ui));
         egui::Panel::bottom("status")
-            .exact_size(24.0)
+            .exact_size(30.0)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 2)))
+            .frame(egui::Frame::new().fill(ui_bg).inner_margin(Margin::symmetric(10, 3)))
             .show(ui, |ui| self.status_bar(ui));
+        self.side_panels(ui);
         let term_bg = self.theme.fill;
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| {
             if self.ide_diff_visible() {
@@ -4065,6 +4196,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_recordings();
+        self.notes_shutdown();
+        self.browser_shutdown();
         self.save_state(true);
         // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.
         self.daemon_on_exit();

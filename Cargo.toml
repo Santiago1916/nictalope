@@ -2,11 +2,11 @@
 name = "nictalope"
 version = "0.4.0"
 edition = "2024"
-description = "Terminal para macOS hecha en Rust, pensada para agentes de IA"
+description = "Terminal multiplataforma hecha en Rust, pensada para agentes de IA"
 license = "MIT"
 repository = "https://github.com/Santiago1916/nictalope"
 readme = "README.md"
-keywords = ["terminal", "claude", "ai", "agents", "macos"]
+keywords = ["terminal", "claude", "ai", "agents", "rust"]
 categories = ["command-line-utilities"]
 
 [dependencies]

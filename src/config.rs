@@ -64,6 +64,10 @@ pub struct Config {
     pub images: crate::graphics::ImagesConfig,
     /// Daemon dueño de los PTY: los procesos sobreviven al cierre de la ventana. Ver daemon.rs.
     pub daemon: crate::daemon::DaemonConfig,
+    /// Visor integrado por CDP para Playwright headless y servidores locales. Ver browser.rs.
+    pub browser: crate::browser::BrowserConfig,
+    /// Panel lateral de notas en Markdown (por proyecto y generales). Ver notes.rs.
+    pub notes: crate::notes::NotesConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -384,6 +388,8 @@ impl Default for Config {
             verify: crate::verify::VerifyConfig::default(),
             images: crate::graphics::ImagesConfig::default(),
             daemon: crate::daemon::DaemonConfig::default(),
+            browser: crate::browser::BrowserConfig::default(),
+            notes: crate::notes::NotesConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
@@ -534,6 +540,9 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("reveal_secrets", "cmd+alt+v"),
     // Grabadora de vuelo: la línea de tiempo de lo que hizo el agente del panel.
     ("flight", "cmd+shift+l"),
+    // Visor integrado por CDP (Playwright headless y puertos locales) y panel de Notas.
+    ("browser", "cmd+shift+i"),
+    ("notes", "cmd+shift+j"),
     // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘⌥, abre config.toml).
     ("settings", "cmd+,"),
     ("toggle_sidebar", "cmd+b"),
@@ -903,6 +912,19 @@ timeout_secs = 180              # corta un oneshot que tarde más que esto
 [verify]
 enabled = true
 
+# Visor integrado por CDP (⌘⇧I): cuando un agente usa Playwright MCP en modo headless, muestra la
+# página en un panel dividido sin abrir ventanas externas; también sirve para localhost, test --ui y show-report.
+[browser]
+enabled = true
+auto_open = true
+dock = "right"                  # right | bottom
+size = 540.0
+
+# Notas en Markdown (⌘⇧J): procesos, checklists (- [ ]) y bloques de comandos por proyecto o generales.
+[notes]
+enabled = true
+width = 400.0
+
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
 # background = "#0a0a0a"
@@ -952,6 +974,8 @@ enabled = true
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
+# browser = "cmd+shift+i"        # visor integrado por CDP (Playwright headless y localhost)
+# notes = "cmd+shift+j"          # notas y checklists de procesos (del proyecto y generales)
 # checkpoints = ""               # sin atajo de fábrica: puntos de control del panel (ver y restaurar)
 # quick_terminal = ""            # sin atajo de fábrica dentro de la app (el global va en [quick_terminal])
 # settings = "cmd+,"             # panel de Ajustes: diseños, colores, mascota y transparencia
