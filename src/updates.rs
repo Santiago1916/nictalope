@@ -200,6 +200,7 @@ fn is_dir_writable(dir: &Path) -> bool {
 
 /// Resuelve la ruta del paquete `.app` de macOS a partir del ejecutable actual.
 /// Rechaza builds de desarrollo (`target/debug` o `target/release`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn detect_app_bundle(exe: &Path) -> Result<PathBuf, String> {
     if is_dev_build(exe) {
         return Err(dev_build_error());
