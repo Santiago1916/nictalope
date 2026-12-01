@@ -1,0 +1,13 @@
+{
+  "browser": {
+    "browserName": "chromium",
+    "launchOptions": {
+      "channel": "chrome",
+      "headless": true,
+      "args": [
+        "--remote-debugging-port=0",
+        "--remote-debugging-address=127.0.0.1"
+      ]
+    }
+  }
+}

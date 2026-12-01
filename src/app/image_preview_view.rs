@@ -283,56 +283,91 @@ impl App {
                     strip_items.iter().filter(|u| matches!(st.store.shots.get(u.idx), Some(Shot::Ready(_)))).count();
 
                 if show_previews {
+                    let strip_ids: Vec<usize> = strip_items.iter().map(|u| u.idx).collect();
+                    let resolved: Vec<(usize, Marker, usize)> =
+                        found.into_iter().filter_map(|(vl, m)| st.store.shot_for(&m).map(|idx| (vl, m, idx))).collect();
+                    let mut groups = pi::group_inline_markers(resolved, &strip_ids);
                     let inline_cap = pi::MAX_CACHED_PER_PANE.saturating_sub(strip_ready).clamp(2, pi::MAX_CACHED_PER_PANE);
-                    if found.len() > inline_cap {
-                        found.drain(..found.len() - inline_cap);
+                    if groups.len() > inline_cap {
+                        groups.drain(..groups.len() - inline_cap);
                     }
                     let painter = ui.painter_at(*inner);
-                    for (vl, m) in found {
-                        let Some(idx) = st.store.shot_for(&m) else { continue };
+                    for g in groups {
+                        let idx = g.idx;
                         let Some(tex_id) = ensure_tex(ui.ctx(), st, *id, idx, now) else { continue };
                         let Some(Shot::Ready(l)) = st.store.shots.get(idx) else { continue };
                         let (tw_px, th_px) = l.thumb_size;
                         let orig_size = l.size;
                         let path = l.path.clone();
-                        let row_top = inner.top() + vl as f32 * cell.y;
-                        let marker = Rect::from_min_size(
-                            egui::pos2(inner.left() + m.cols.start as f32 * cell.x, row_top),
-                            vec2(m.cols.len() as f32 * cell.x, cell.y),
-                        );
-                        // La miniatura va justo encima de la línea (o debajo si es la primera): no tapa lo que se escribe.
-                        let th = (cell.y * 2.2).clamp(22.0, 56.0);
-                        let aspect = tw_px as f32 / th_px.max(1) as f32;
-                        let tw = (th * aspect).clamp(th * 0.6, th * 3.0);
-                        let y = if row_top - th - 3.0 >= inner.top() { row_top - th - 3.0 } else { row_top + cell.y + 3.0 };
-                        let mut thumb = Rect::from_min_size(egui::pos2(marker.left(), y), vec2(tw, th));
-                        thumb = thumb.translate(vec2((inner.right() - thumb.right() - 2.0).min(0.0), 0.0));
-                        let fit = fit_rect(thumb, aspect);
-                        painter.rect_filled(thumb.expand(2.0), CornerRadius::same(4), bg);
-                        painter.image(tex_id, fit, uv, Color32::WHITE);
-                        painter.rect_stroke(
-                            thumb.expand(2.0),
-                            CornerRadius::same(4),
-                            Stroke::new(1.0, accent),
-                            egui::StrokeKind::Inside,
-                        );
-                        painter.line_segment(
-                            [marker.left_bottom() - vec2(0.0, 1.0), marker.right_bottom() - vec2(0.0, 1.0)],
-                            Stroke::new(1.0, accent.gamma_multiply(0.7)),
-                        );
-                        let n = m.number.map(|n| n.to_string()).unwrap_or_else(|| (idx + 1).to_string());
-                        let on_marker = ui.rect_contains_pointer(marker);
-                        if let Some(p) = interact_thumb(
-                            ui,
-                            thumb.intersect(*inner),
-                            Id::unique(("pasted-image", *id, idx, vl)),
-                            on_marker,
-                            &n,
-                            tex_id,
-                            (tw_px, th_px),
-                            orig_size,
-                            path.as_ref(),
-                        ) {
+
+                        // Subraya todas las apariciones del grupo (`❯ [Image #2]` y `⎿ [Image #2]`) y activa
+                        // el tooltip ampliado al pasar por cualquiera de ellas.
+                        let mut any_marker_hovered = false;
+                        let mut primary_rect = Rect::NOTHING;
+                        for (i, (vl, cols)) in g.spans.iter().enumerate() {
+                            let r_top = inner.top() + *vl as f32 * cell.y;
+                            let mr = Rect::from_min_size(
+                                egui::pos2(inner.left() + cols.start as f32 * cell.x, r_top),
+                                vec2(cols.len() as f32 * cell.x, cell.y),
+                            );
+                            if i == 0 {
+                                primary_rect = mr;
+                            }
+                            painter.line_segment(
+                                [mr.left_bottom() - vec2(0.0, 1.0), mr.right_bottom() - vec2(0.0, 1.0)],
+                                Stroke::new(1.0, accent.gamma_multiply(0.7)),
+                            );
+                            if ui.rect_contains_pointer(mr) {
+                                any_marker_hovered = true;
+                            }
+                        }
+
+                        let n = g.number.map(|n| n.to_string()).unwrap_or_else(|| (idx + 1).to_string());
+                        let (vl, _) = g.primary;
+                        if g.floating {
+                            // Una sola miniatura flotante por grupo, justo encima de la primera línea del marcador.
+                            let row_top = primary_rect.top();
+                            let th = (cell.y * 2.2).clamp(22.0, 56.0);
+                            let aspect = tw_px as f32 / th_px.max(1) as f32;
+                            let tw = (th * aspect).clamp(th * 0.6, th * 3.0);
+                            let y = if row_top - th - 3.0 >= inner.top() { row_top - th - 3.0 } else { row_top + cell.y + 3.0 };
+                            let mut thumb = Rect::from_min_size(egui::pos2(primary_rect.left(), y), vec2(tw, th));
+                            thumb = thumb.translate(vec2((inner.right() - thumb.right() - 2.0).min(0.0), 0.0));
+                            let fit = fit_rect(thumb, aspect);
+                            painter.rect_filled(thumb.expand(2.0), CornerRadius::same(4), bg);
+                            painter.image(tex_id, fit, uv, Color32::WHITE);
+                            painter.rect_stroke(
+                                thumb.expand(2.0),
+                                CornerRadius::same(4),
+                                Stroke::new(1.0, accent),
+                                egui::StrokeKind::Inside,
+                            );
+                            if let Some(p) = interact_thumb(
+                                ui,
+                                thumb.intersect(*inner),
+                                Id::unique(("pasted-image", *id, idx, vl)),
+                                any_marker_hovered,
+                                &n,
+                                tex_id,
+                                (tw_px, th_px),
+                                orig_size,
+                                path.as_ref(),
+                            ) {
+                                open = Some(p);
+                            }
+                        } else if any_marker_hovered
+                            && let Some(p) = interact_thumb(
+                                ui,
+                                primary_rect.intersect(*inner),
+                                Id::unique(("pasted-image-marker", *id, idx, vl)),
+                                true,
+                                &n,
+                                tex_id,
+                                (tw_px, th_px),
+                                orig_size,
+                                path.as_ref(),
+                            )
+                        {
                             open = Some(p);
                         }
                     }

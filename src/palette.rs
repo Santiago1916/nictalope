@@ -41,6 +41,9 @@ pub enum Choice {
     Workflow(Box<crate::workflows::Workflow>),
     SaveWorkflow,
     OpenWorkflows,
+    /// Notas (notes.rs).
+    NoteOpen(PathBuf),
+    NoteNew(bool),
 }
 
 pub struct Item {
@@ -133,6 +136,7 @@ impl Palette {
                         | Choice::AgySync
                         | Choice::SaveWorkflow
                         | Choice::OpenWorkflows
+                        | Choice::NoteNew(_)
                 ),
                 Some('@') => matches!(it.choice, Choice::Session(_)),
                 Some('/') => matches!(it.choice, Choice::File(_)),

@@ -86,13 +86,19 @@ impl App {
         let vars = self.plugin_vars(input.as_deref());
         let Some(p) = self.plugins.get(id) else { return };
         let Some(a) = p.active().and_then(|m| m.actions.get(i)) else { return };
-        let (command, open) = (p.expand(&crate::plugins::expand_vars(&a.command, &vars, true)), a.open);
+        let (command, open, watch_browser) = (p.expand(&crate::plugins::expand_vars(&a.command, &vars, true)), a.open, a.browser);
         let cwd = self.focused_cwd();
         let target = self.focused_id();
         let dir = match (open, target) {
             (Open::Right, Some(_)) => Dir::Row,
             (Open::Down, Some(_)) => Dir::Column,
-            _ => return self.new_tab_in(cwd, Some(&command), None),
+            _ => {
+                self.new_tab_in(cwd, Some(&command), None);
+                if watch_browser && let Some(pane) = self.focused_id() {
+                    self.watch_pane_for_browser(pane);
+                }
+                return;
+            }
         };
         let Some(target) = target else { return };
         let a = self.last_area;
@@ -106,6 +112,9 @@ impl App {
             let tab = &mut self.tabs[self.active];
             tab.root.split(target, new, dir);
             tab.focused = new;
+            if watch_browser {
+                self.watch_pane_for_browser(new);
+            }
         }
     }
 
