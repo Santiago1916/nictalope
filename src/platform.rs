@@ -39,15 +39,69 @@ pub fn symbol_fonts() -> &'static [&'static str] {
     }
 }
 
+/// Valida un destino para [`open`]: solo esquemas seguros (`http://`, `https://`, `mailto:`,
+/// `file://`) o rutas locales existentes, sin caracteres de control ni inyección de opciones (`-`).
+fn sanitize_open_target(target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.is_empty() || target.chars().any(char::is_control) {
+        return None;
+    }
+    let lower = target.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("file://")
+    {
+        return Some(target.to_string());
+    }
+    if Path::new(target).exists() {
+        if target.starts_with('-') {
+            return Some(Path::new(".").join(target).to_string_lossy().into_owned());
+        }
+        return Some(target.to_string());
+    }
+    None
+}
+
+#[cfg(windows)]
+fn open_windows(target: &str) {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `op` y `file` son cadenas UTF-16 terminadas en NUL; los punteros nulos son válidos.
+    unsafe {
+        ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+
 /// Abre una URL o un archivo con la app predeterminada.
 pub fn open(target: &str) {
-    let _ = if cfg!(target_os = "macos") {
-        Command::new("open").arg(target).spawn()
-    } else if cfg!(windows) {
-        Command::new("cmd").args(["/C", "start", "", target]).spawn()
-    } else {
-        Command::new("xdg-open").arg(target).spawn()
+    let Some(safe) = sanitize_open_target(target) else {
+        return;
     };
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(&safe).spawn();
+    }
+    #[cfg(windows)]
+    {
+        open_windows(&safe);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(&safe).spawn();
+    }
 }
 
 /// Abre `archivo:línea:columna`: con el comando de `[terminal] editor` si hay uno, si no con
@@ -373,6 +427,40 @@ mod tests {
         // Un cuerpo `@/etc/passwd` nunca es un argumento: curl lee el cuerpo de la entrada estándar.
         assert_eq!(&args[5..], ["--data-binary", "@-", "--", "https://ntfy.sh/tema"]);
         assert!(!args.iter().any(|a| a == "-d"));
+    }
+
+    #[test]
+    fn sanitize_open_target_blocks_flags_and_unsafe_schemes() {
+        for ok in [
+            "https://example.com/a?b=1",
+            "http://127.0.0.1:3000",
+            "HTTPS://EXAMPLE.COM",
+            "mailto:test@example.com",
+            "file:///tmp/demo.html",
+        ] {
+            assert_eq!(sanitize_open_target(ok).as_deref(), Some(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "   ",
+            "-a Calculator",
+            "--help",
+            "-n",
+            "javascript:alert(1)",
+            "ms-msdt:/id",
+            "smb://evil/share",
+            "https://example.com\nwhoami",
+            "https://example.com\0bad",
+            "/ruta/que/no/existe/jamas",
+        ] {
+            assert!(sanitize_open_target(bad).is_none(), "no debería aceptar {bad:?}");
+        }
+        // Una ruta local existente se acepta.
+        let tmp = std::env::temp_dir().join(format!("nictalope-open-{}.txt", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&tmp, "ok").unwrap();
+        let s = tmp.to_string_lossy().into_owned();
+        assert_eq!(sanitize_open_target(&s).as_deref(), Some(s.as_str()));
+        let _ = std::fs::remove_file(&tmp);
     }
 
     /// El mecanismo de verdad: `osascript` devuelve el argumento tal cual, sin interpretarlo.

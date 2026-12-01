@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tungstenite::Message;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::protocol::WebSocketConfig;
 
 use crate::layout::PaneId;
 use crate::review::{FileDiff, FileStatus, Line, LineKind};
@@ -43,6 +44,10 @@ const MAX_LINES: usize = 4000;
 const MAX_EDIT: usize = 2000;
 /// Archivos más grandes no se leen para el diff.
 const MAX_FILE: u64 = 4 * 1024 * 1024;
+/// Conexiones WebSocket simultáneas por servidor.
+const MAX_CONNECTIONS: usize = 16;
+/// Tamaño máximo de mensaje/trama WebSocket.
+const MAX_WS_MESSAGE: usize = 8 * 1024 * 1024;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -150,6 +155,25 @@ pub struct Server {
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 
+/// Cuenta una conexión mientras vive.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(active: &Arc<AtomicUsize>) -> Option<Self> {
+        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            active.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self(active.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Server {
     /// Abre el servidor del panel `pane` y escribe su lock file en `lock_dir` (`…/.claude/ide`).
     pub fn start(pane: PaneId, folder: PathBuf, lock_dir: &Path, tx: Sender<Event>, wake: Wake) -> io::Result<Self> {
@@ -159,6 +183,7 @@ impl Server {
         let lock = write_lock(lock_dir, port, &folder, &token)?;
         let shared = Arc::new(Mutex::new(Shared { folder, ..Default::default() }));
         let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicUsize::new(0));
         let (sh, st) = (shared.clone(), stop.clone());
         let spawned = std::thread::Builder::new().name(format!("nictalope-ide-{pane}")).spawn(move || {
             for stream in listener.incoming() {
@@ -166,6 +191,7 @@ impl Server {
                     break;
                 }
                 let Ok(stream) = stream else { continue };
+                let Some(slot) = Slot::take(&active) else { continue };
                 let conn = Conn {
                     pane,
                     client: NEXT_CLIENT.fetch_add(1, Ordering::Relaxed),
@@ -175,7 +201,10 @@ impl Server {
                     stop: st.clone(),
                 };
                 let token = token.clone();
-                let _ = std::thread::Builder::new().name("nictalope-ide-conn".into()).spawn(move || conn.serve(stream, &token));
+                let _ = std::thread::Builder::new().name("nictalope-ide-conn".into()).spawn(move || {
+                    let _slot = slot;
+                    conn.serve(stream, &token);
+                });
             }
         });
         if let Err(e) = spawned {
@@ -364,7 +393,8 @@ impl Conn {
                 Err(deny)
             }
         };
-        let mut ws = match tungstenite::accept_hdr(stream, auth) {
+        let ws_cfg = WebSocketConfig::default().max_message_size(Some(MAX_WS_MESSAGE)).max_frame_size(Some(MAX_WS_MESSAGE));
+        let mut ws = match tungstenite::accept_hdr_with_config(stream, auth, Some(ws_cfg)) {
             Ok(ws) => ws,
             Err(e) => {
                 debug(&format!("handshake fallido: {e}"));
@@ -476,7 +506,8 @@ impl Conn {
                     |k: &str| args[k].as_str().map(str::to_string).ok_or((-32602, format!("Missing required parameter: {k}")));
                 let (old, new, contents, tab) =
                     (s("old_file_path")?, s("new_file_path")?, s("new_file_contents")?, s("tab_name")?);
-                let diff = build_request(Path::new(&old), Path::new(&new), contents, tab.clone(), &folder);
+                let old_path = confine_to_workspace(&folder, Path::new(&old))?;
+                let diff = build_request(&old_path, Path::new(&new), contents, tab.clone(), &folder);
                 lock(&self.shared).tabs.push((self.client, tab.clone()));
                 let reply = Reply { id, out: out.clone(), tab: Some((self.shared.clone(), self.client, tab)) };
                 self.emit(Event::OpenDiff { pane: self.pane, client: self.client, diff: Box::new(diff), reply });
@@ -502,7 +533,7 @@ impl Conn {
                 let Some(path) = path_arg("filePath") else {
                     return Err((-32602, "Missing required parameter: filePath".into()));
                 };
-                let path = if path.is_absolute() { path } else { folder.join(path) };
+                let path = confine_to_workspace(&folder, &path)?;
                 let front = args["makeFrontmost"].as_bool().unwrap_or(true);
                 let needle = args["startText"].as_str().filter(|s| !s.is_empty());
                 let body = if needle.is_some() || !front {
@@ -555,6 +586,42 @@ impl Conn {
         };
         Ok(Some(r))
     }
+}
+
+/// Verifica que `target` (relativa a `folder` o absoluta) quede dentro de `folder`, resolviendo
+/// enlaces simbólicos. Para archivos que todavía no existen (p. ej. `openDiff` de un archivo nuevo),
+/// resuelve el ancestro existente más cercano y rechaza `..` en el tramo inexistente.
+fn confine_to_workspace(folder: &Path, target: &Path) -> Result<PathBuf, (i64, String)> {
+    let root = folder.canonicalize().map_err(|_| (-32602, "Invalid workspace folder".into()))?;
+    let resolved = if target.is_absolute() { target.to_path_buf() } else { folder.join(target) };
+    let canon = if let Ok(c) = resolved.canonicalize() {
+        c
+    } else {
+        let mut cur = resolved.as_path();
+        let mut tail = Vec::new();
+        let base = loop {
+            if let Ok(c) = cur.canonicalize() {
+                break c;
+            }
+            let Some(name) = cur.file_name() else {
+                return Err((-32602, "Path is outside workspace".into()));
+            };
+            tail.push(name.to_os_string());
+            let Some(parent) = cur.parent() else {
+                return Err((-32602, "Path is outside workspace".into()));
+            };
+            cur = parent;
+        };
+        let mut out = base;
+        for seg in tail.into_iter().rev() {
+            out.push(seg);
+        }
+        out
+    };
+    if !canon.starts_with(&root) {
+        return Err((-32602, "Path is outside workspace".into()));
+    }
+    Ok(canon)
 }
 
 /// Con `NICTALOPE_IDE_DEBUG=1`, el protocolo se anota en la salida de error (sin contenidos largos).
@@ -1068,5 +1135,69 @@ mod tests {
         // Myers encuentra el camino mínimo.
         let ops = diff_ops(&["a", "b", "c", "a", "b", "b", "a"], &["c", "b", "a", "b", "a", "c"]);
         assert_eq!(ops.iter().filter(|o| !matches!(o, Op::Eq(..))).count(), 5);
+    }
+
+    #[test]
+    fn rejects_paths_outside_workspace_in_open_file_and_open_diff() {
+        let (s, rx, dir) = start("confine");
+        let outside_dir = temp("outside");
+        let outside_file = outside_dir.join("secret.txt");
+        std::fs::write(&outside_file, "top-secret\n").unwrap();
+        let mut ws = connect(s.port, Some(&token_of(s.lock_path()))).unwrap();
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+
+        // openFile fuera del workspace (absoluta y relativa con ..).
+        let r1 =
+            rpc(&mut ws, 1, "tools/call", json!({"name": "openFile", "arguments": {"filePath": outside_file.to_string_lossy()}}));
+        assert_eq!(r1["error"]["code"], -32602, "{r1}");
+        let r2 = rpc(&mut ws, 2, "tools/call", json!({"name": "openFile", "arguments": {"filePath": "../escape.txt"}}));
+        assert_eq!(r2["error"]["code"], -32602, "{r2}");
+
+        // openDiff fuera del workspace (existente e inexistente).
+        let r3 = rpc(
+            &mut ws,
+            3,
+            "tools/call",
+            json!({"name": "openDiff", "arguments": {
+                "old_file_path": outside_file.to_string_lossy(),
+                "new_file_path": outside_file.to_string_lossy(),
+                "new_file_contents": "x\n",
+                "tab_name": "evil1"
+            }}),
+        );
+        assert_eq!(r3["error"]["code"], -32602, "{r3}");
+        let r4 = rpc(
+            &mut ws,
+            4,
+            "tools/call",
+            json!({"name": "openDiff", "arguments": {
+                "old_file_path": outside_dir.join("new.txt").to_string_lossy(),
+                "new_file_path": outside_dir.join("new.txt").to_string_lossy(),
+                "new_file_contents": "x\n",
+                "tab_name": "evil2"
+            }}),
+        );
+        assert_eq!(r4["error"]["code"], -32602, "{r4}");
+
+        // openDiff de un archivo nuevo dentro del workspace sí está permitido.
+        let new_inside = dir.join("sub/nuevo.rs");
+        let call = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "openDiff", "arguments": {
+            "old_file_path": new_inside.to_string_lossy(),
+            "new_file_path": new_inside.to_string_lossy(),
+            "new_file_contents": "fn main() {}\n",
+            "tab_name": "ok-new"
+        }}});
+        ws.send(Message::text(call.to_string())).unwrap();
+        let (diff, reply) = loop {
+            match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                Event::OpenDiff { diff, reply, .. } => break (diff, reply),
+                _ => continue,
+            }
+        };
+        assert_eq!(diff.file.status, FileStatus::Added);
+        reply.reject("ok-new");
+
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&outside_dir);
     }
 }
