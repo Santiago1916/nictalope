@@ -8,7 +8,7 @@
 
 Terminal para macOS, Linux y Windows hecha en Rust, pensada para trabajar con agentes de IA (Claude Code, Codex, Antigravity `agy`, Gemini, opencode, aider…). Liviana, sin telemetría y configurable de punta a punta.
 
-![nictalope: Claude Code a la izquierda, los tests a la derecha, y el sidebar con las sesiones, la tarea de cauce, el perfil y las mascotas](docs/img/hero.png)
+![nictalope: Claude Code a la izquierda, los tests a la derecha, y el sidebar con las sesiones, la tarea de cauce, el perfil y las mascotas](docs/img/hero.webp)
 
 <p align="center"><i>Claude Code trabajando en vista dividida junto a los tests. El sidebar muestra cada sesión con su estado exacto, la tarea que tiene tomada en cauce y el perfil de cuenta, y la barra de abajo las cuotas reales de 5 h y 7 días.</i></p>
 
@@ -19,9 +19,9 @@ Terminal para macOS, Linux y Windows hecha en Rust, pensada para trabajar con ag
 ### Te necesitan: aprueba desde el sidebar
 Cuando un agente pide permiso, aparece en el sidebar con **Permitir**, **En la sesión** y **Denegar**, sin buscar en qué pestaña está. Si no respondes, el agente pregunta en su terminal como siempre.
 
-<p align="center"><img src="docs/img/approvals-card.png" width="380" alt="Tarjeta Te necesitan con un pedido de Write"></p>
+<p align="center"><img src="docs/img/approvals-card.webp" width="380" alt="Tarjeta Te necesitan con un pedido de Write"></p>
 
-![Claude pide permiso para crear un archivo y nictalope lo muestra en la bandeja](docs/img/approvals.png)
+![Claude pide permiso para crear un archivo y nictalope lo muestra en la bandeja](docs/img/approvals.webp)
 
 ### Rama, PR, puertos y contexto en cada tarjeta
 Cada tarjeta del sidebar dice:
@@ -34,7 +34,7 @@ Todo se consulta en segundo plano (el PR con `gh`, si tienes sesión) y cada dat
 
 Cuando la conversación pasa el 80 % de su ventana de contexto (`[sidebar] context_warn`), la tarjeta avisa en naranja y ofrece mandarle `/compact`. Cada carpeta del sidebar tiene además un **＋** (o clic derecho › *Nueva sesión de Claude aquí*).
 
-![Tarjetas del sidebar con rama, PR y su CI, puertos y costo](docs/img/sidebar-git.png)
+![Tarjetas del sidebar con rama, PR y su CI, puertos y costo](docs/img/sidebar-git.webp)
 
 ### Avisa cuando un agente da vueltas
 nictalope lee de a poco el transcript de cada sesión de Claude Code y marca la tarjeta cuando el agente se atasca en el turno actual:
@@ -44,14 +44,14 @@ nictalope lee de a poco el transcript de cada sesión de Claude Code y marca la 
 
 Con clic derecho le mandas «Para y dime qué intentaste y qué falló» o ignoras el aviso. Se limpia solo al editar un archivo o empezar otro turno. Los umbrales van en `[stuck]`.
 
-![Tarjeta de un agente atascado con el motivo del aviso](docs/img/stuck-agent.png)
+![Tarjeta de un agente atascado con el motivo del aviso](docs/img/stuck-agent.webp)
 
 ### Busca lo que sea con Ctrl+Espacio
 Acciones, sesiones, archivos, temas, distribuciones, mascotas, idiomas, flujos, plugins, secretos y servidores MCP (`Ctrl+Espacio` o `⌘P`). Admite prefijos (`>` acciones, `@` sesiones, `/` archivos, `#` temas); si eliges un archivo con Claude en el panel inserta `@ruta`, y en un shell pega la ruta.
 
 | Archivos | Temas |
 |---|---|
-| ![Barra de búsqueda con archivos de src](docs/img/palette.png) | ![Barra de búsqueda filtrando temas](docs/img/palette-themes.png) |
+| ![Barra de búsqueda con archivos de src](docs/img/palette.webp) | ![Barra de búsqueda filtrando temas](docs/img/palette-themes.webp) |
 
 ### Busca, abre y copia sin soltar el teclado
 - **⌘F** busca en todo el historial, con contador de coincidencias (`Enter` anterior, `⇧Enter` siguiente).
@@ -60,13 +60,13 @@ Acciones, sesiones, archivos, temas, distribuciones, mascotas, idiomas, flujos, 
 - **Arrastra archivos o imágenes** sobre un panel y su ruta escapada queda en el prompt.
 - **Ves lo que pegaste:** al pegar una imagen (`⌃V` o `⌘V`) o soltarla sobre el panel, queda en una tira inferior mientras escribes el prompt y su miniatura aparece encima del marcador `[Image #1]`; al pasar el ratón se agranda y con un clic se abre (Ajustes › Ventana o `[terminal] image_previews` e `image_strip`).
 
-![Búsqueda en el historial con las coincidencias resaltadas](docs/img/search.png)
+![Búsqueda en el historial con las coincidencias resaltadas](docs/img/search.webp)
 
-![Selección rápida: una etiqueta sobre cada ruta, link, hash e IP](docs/img/hints.png)
+![Selección rápida: una etiqueta sobre cada ruta, link, hash e IP](docs/img/hints.webp)
 
-![Miniaturas de dos imágenes pegadas sobre sus marcadores [Image #1] y [Image #2], con la primera agrandada](docs/img/image-previews.png)
+![Miniaturas de dos imágenes pegadas sobre sus marcadores [Image #1] y [Image #2], con la primera agrandada](docs/img/image-previews.webp)
 
-![Tira inferior de imágenes pegadas mientras escribes el prompt, sin tapar el texto y con vista ampliada al pasar el ratón](docs/img/image-strip.png)
+![Tira inferior de imágenes pegadas mientras escribes el prompt, sin tapar el texto y con vista ampliada al pasar el ratón](docs/img/image-strip.webp)
 
 ### Salta entre comandos y copia su salida
 nictalope reconoce las marcas de prompt OSC 133, y en zsh y bash las inyecta sin tocar tu `~/.zshrc` ni `~/.bashrc` (`[shell] integration = false` lo apaga).
@@ -75,7 +75,7 @@ nictalope reconoce las marcas de prompt OSC 133, y en zsh y bash las inyecta sin
 - Si un comando tarda más de 15 s y estás en otra ventana, avisa al terminar con su código de salida (`[shell] notify_after_secs`).
 - Dibuja subrayados ondulados, dobles, punteados y rayados con su color propio.
 
-![Marcas de prompt: saltar entre comandos y copiar la salida de uno](docs/img/shell-marks.png)
+![Marcas de prompt: saltar entre comandos y copiar la salida de uno](docs/img/shell-marks.webp)
 
 ### Tapa las API keys antes de que se escapen
 Reconoce en local keys de GitHub, OpenAI, Anthropic, AWS, Slack, Google y Stripe, claves privadas PEM, JWT y asignaciones `*_KEY=valor` / `TOKEN` / `SECRET` / `PASSWORD` con valor aleatorio, y las dibuja tapadas (`ghp_••••2Ua4`).
@@ -83,14 +83,14 @@ Reconoce en local keys de GitHub, OpenAI, Anthropic, AWS, Slack, Google y Stripe
 - Antes de copiar, pegar o mandar una a un agente (compositor, difusión, acciones de plugins, `nictalope send`), pide confirmación y ofrece mandarla tapada.
 - `nictalope read-screen`, los lectores de pantalla y las notificaciones también las reciben tapadas. Se configura con `mask` y `warn` en `[secrets]`.
 
-![Guardia de secretos: una key tapada en pantalla y el aviso antes de pegarla](docs/img/secret-guard.png)
+![Guardia de secretos: una key tapada en pantalla y el aviso antes de pegarla](docs/img/secret-guard.webp)
 
 ### Revisa lo que hizo el agente y coméntale por línea
 **⌘⇧R** (o clic derecho › *Revisar cambios*) abre el diff de todo lo que cambió en el repo desde que arrancó la sesión de Claude, incluido lo ya commiteado (en otros agentes o shells compara contra `HEAD`). Los archivos tocados por ese agente van primero, con filtro propio.
 - **Clic en una línea** la comenta (los borradores se conservan por panel); **doble clic** la abre en tu editor.
 - **Enviar al agente** manda todos los comentarios en un solo prompt con `archivo:línea` y el fragmento de código.
 
-![Revisión de cambios con comentarios por línea](docs/img/review.png)
+![Revisión de cambios con comentarios por línea](docs/img/review.webp)
 
 ### Escribe prompts largos sin pelear con la TUI
 **⌘⇧E** abre un editor multilínea sobre el panel:
@@ -98,15 +98,15 @@ Reconoce en local keys de GitHub, OpenAI, Anthropic, AWS, Slack, Google y Stripe
 - **Biblioteca** (`~/.config/nictalope/prompts/*.md`, prompts de plugins y comandos `/nombre` de Claude) e **historial** de envíos.
 - **⌘⏎ envía** (o **Encolar** si el agente está trabajando); **Esc** guarda el borrador de ese panel.
 
-![Compositor de prompts con @archivo](docs/img/compose.png)
+![Compositor de prompts con @archivo](docs/img/compose.webp)
 
 ### Lee las respuestas en markdown y mira la línea de tiempo
 - **Lector en markdown (⌘⇧M):** muestra las respuestas de Claude con títulos, tablas y bloques de código completos con botón de copiar (`←` / `→` cambian de turno y se actualiza solo).
 - **Grabadora de vuelo (⌘⇧L):** dibuja la sesión como línea de tiempo (tramos trabajando, esperando e inactivo; cada herramienta con comando, duración y error; tus mensajes y tokens por turno). Clic en un mensaje lo abre en el lector.
 
-![Lector en markdown con tabla y bloque de código](docs/img/reader.png)
+![Lector en markdown con tabla y bloque de código](docs/img/reader.webp)
 
-![Grabadora de vuelo: la línea de tiempo de una sesión de Claude](docs/img/flight.png)
+![Grabadora de vuelo: la línea de tiempo de una sesión de Claude](docs/img/flight.webp)
 
 ### nictalope como IDE de Claude y puente para Codex, agy y opencode
 El `claude` abierto desde nictalope recibe hooks, `statusLine` (`--settings`, sin tocar tu `settings.json`) y un servidor WebSocket local (`~/.claude/ide/`, `/ide` muestra «nictalope»):
@@ -114,9 +114,9 @@ El `claude` abierto desde nictalope recibe hooks, `statusLine` (`--settings`, si
 - **Diffs y contexto de IDE:** con `--permission-mode default`, cada edición llega como diff nativo con **Aceptar** (`⌘⏎`) y **Rechazar** (`⌘⌫`); **⌘⌥K** manda a Claude la selección del terminal o una línea de la revisión (`[integrations.claude]`).
 - **Codex, `agy` y `opencode`** usan el mismo puente sin tocar su configuración global (`[integrations.agents]`): hooks por `-c` en Codex, carpeta temporal con `--add-dir` en `agy` y plugin por entorno en `opencode`. Los tres reportan estado, archivos editados, último mensaje, tokens y costo por sesión, y pedidos de permiso en «Te necesitan» (`agy` por `OSC 7501`, verificando que coincida con el prompt en pantalla antes de mostrarlo o responder; su menú se lee por la estructura, en inglés, español o portugués).
 
-![Diff de Claude en nictalope con Aceptar y Rechazar](docs/img/claude-ide.png)
+![Diff de Claude en nictalope con Aceptar y Rechazar](docs/img/claude-ide.webp)
 
-![Un pedido de permiso de agy en la bandeja Te necesitan](docs/img/agy-approvals.png)
+![Un pedido de permiso de agy en la bandeja Te necesitan](docs/img/agy-approvals.webp)
 
 ### Los agentes manejan la terminal
 Desde cualquier panel, un agente o script puede abrir paneles, escribir en ellos, leer su pantalla, avisar y listar lo abierto:
@@ -131,7 +131,7 @@ nictalope list --json                         # paneles abiertos
 
 Viaja por el canal local (`127.0.0.1`) y **cada panel recibe su propio token** al abrirse (revocado al cerrarlo), así que ningún panel puede hacerse pasar por otro. Leer o escribir en paneles ajenos viene apagado (`read_other_panes = false`, `send_other_panes = false`; los paneles creados por ese mismo panel con `nictalope split` sí cuentan como suyos) y se cambia en **⚙ Ajustes › Privacidad** o `[api]`. Detalle en [docs/API.md](docs/API.md).
 
-![Un agente abre un panel, le manda los tests y lee su salida](docs/img/api.png)
+![Un agente abre un panel, le manda los tests y lee su salida](docs/img/api.webp)
 
 ### Orquestación, intentos en paralelo y layouts por proyecto
 - **Difusión, cola y relevo:** `⌘ + clic` (`Ctrl + clic` en Linux/Windows) elige tarjetas en el sidebar para enviarles el mismo texto con confirmación previa; el compositor encola prompts mientras el agente trabaja; clic derecho › *Pasar la última respuesta a…* se la manda a otro panel.
@@ -141,18 +141,18 @@ Viaja por el canal local (`127.0.0.1`) y **cada panel recibe su propio token** a
 - **Freno de gasto por panel (`[budget] session_usd`):** con el costo de Claude, Codex, `agy` u `opencode`, aviso al 80 % y, al 100 %, la sesión queda retenida (permisos, cola, relevos y `nictalope send`) hasta subir el presupuesto o elegir «Seguir».
 - **Mismo prompt a varios agentes (⌘⇧N):** lanza la misma tarea en 2–4 agentes (Claude, Codex, `agy`, `opencode`), cada uno en su worktree (`<repo>-intentos/<slug>-<n>`, rama `intento/<slug>-<n>`). Compara sus diffs, fusiona el elegido (`git merge --no-ff`) mostrando antes los comandos exactos y descarta el resto; los grupos sobreviven al reinicio.
 
-![Layout del proyecto con Claude, el dev server y los tests](docs/img/layout-proyecto.png)
+![Layout del proyecto con Claude, el dev server y los tests](docs/img/layout-proyecto.webp)
 
-![Comparar los intentos de varios agentes](docs/img/intentos.png)
+![Comparar los intentos de varios agentes](docs/img/intentos.webp)
 
 ### Grabar, compartir, flujos y métricas
 - **Grabar (⌘⇧O) y compartir:** graba el panel en [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/) en `~/Movies/nictalope` (`~/Videos/nictalope` en Linux/Windows; lo tecleado no se graba salvo `[recording] input = true`). «Compartir esta sesión» guarda en `~/Pictures/nictalope` y copia al portapapeles una tarjeta PNG con agente, modelo, duración, tokens, costo, archivos y mascota.
 - **Flujos guardados:** comandos con `{{parámetros}}` en `~/.config/nictalope/workflows/` o `.nictalope/workflows/` del repo, ejecutables desde `⌘P` ([docs/WORKFLOWS.md](docs/WORKFLOWS.md)).
 - **Métricas (⌘⇧U):** indexa en segundo plano los transcripts de `~/.claude` y de cada perfil para mostrar tokens y costo estimado por día, proyecto, modelo, agente y perfil, con ventanas de 5 h y 7 días (`[metrics.prices]`).
 
-![Tarjeta para compartir una sesión](docs/img/share-card.png)
+![Tarjeta para compartir una sesión](docs/img/share-card.webp)
 
-![Métricas de uso de Claude Code](docs/img/metrics.png)
+![Métricas de uso de Claude Code](docs/img/metrics.webp)
 
 ### Plugins: suma lo que quieras sin que pese
 Un plugin es una carpeta con `plugin.toml` en `~/.config/nictalope/plugins/` ([docs/PLUGINS.md](docs/PLUGINS.md)). Sin motor de scripts: declara comandos externos, acciones o pedidos al agente (`prompt` / `ask`) en `⌘P`, servidores MCP, prompts para el compositor, hooks ante eventos (`stop`, `file_edit`, `permission`), segmentos en la barra de estado, variables `env` y patrones de archivos generados (`[[outputs]]`) para ofrecer abrirlos cuando están listos. Nada corre sin tu aprobación explícita (revalida si cambia algún archivo).
@@ -165,30 +165,30 @@ nictalope plugin list             # también: approve | enable | disable | revok
 
 **Playwright** suma tests con UI, `codegen`, el último reporte y `@playwright/mcp` en modo headless con visor integrado por CDP (`⌘⇧I`, `[browser]`), donde ves e interactúas con la página, `localhost`, `playwright test --ui` o `show-report` sin ventanas sueltas. **[Archify](https://github.com/tt-a1i/archify)** instala el skill solo en el proyecto actual y le pide al agente diagramas HTML interactivos del repo, de la rama o de una pregunta, avisando con un botón para abrir el HTML apenas queda escrito. También se gestionan desde **⚙ Ajustes › Plugins**.
 
-![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.png)
+![Acciones de Playwright en la barra de búsqueda](docs/img/plugins.webp)
 
 ### Terminal rápida con un atajo global
 Un atajo del sistema (`⌃\`` por defecto; `Ctrl+\`` en Linux/Windows) baja una terminal desde el borde superior encima de cualquier app y al repetirlo devuelve el foco a donde estabas (`Esc` también la esconde si el shell está en su prompt). Viene apagada para no pisar atajos de otras apps: actívala y graba otro atajo (p. ej. `⌥Espacio`) en **⚙ Ajustes › Privacidad** o `[quick_terminal]`. Sin activarla igual abre desde `⌘P`. En macOS no pide permisos de accesibilidad; en Linux funciona en X11 y en Wayland (mediante el portal XDG `GlobalShortcuts` de GNOME, KDE o Hyprland; si el escritorio no lo ofrece, avisa). Baja y sube deslizándose en 180 ms (respeta «Reducir movimiento» de macOS; `[quick_terminal] animate = false` la saca de una).
 
-![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.png)
+![Terminal rápida bajando desde el borde superior de la pantalla](docs/img/quick-terminal.webp)
 
 ### Ajustes en vivo, diseños y distribuciones
 **⚙ Ajustes** (`⌘,`) reúne nueve secciones: **Diseño** (8 diseños —Nictálope, Papel, Neón, Mínimo, Vidrio, Retro, Nórdico y Pastel— que se previsualizan en toda la ventana al pasar el ratón), **Distribución** (Clásico, Enfoque, Compacto, Sidebar a la derecha, Destacado, Columnas, Mosaico 2×2 y Pila, para la pestaña actual o para pestañas nuevas con `[layout] default`), **Colores**, **Mascota**, **Ventana**, **Privacidad**, **Claves**, **Horario** y **Plugins**. «Guardar» modifica en `config.toml` únicamente las claves tocadas, conservando tus comentarios; `Esc` revierte.
 
-![Panel de ajustes con la galería de diseños](docs/img/settings.png)
+![Panel de ajustes con la galería de diseños](docs/img/settings.webp)
 
-![Distribución Destacado con tres paneles y la galería de distribuciones](docs/img/layouts.png)
+![Distribución Destacado con tres paneles y la galería de distribuciones](docs/img/layouts.webp)
 
 **Compacto** deja el sidebar como un riel de solo íconos (`[sidebar] style = "rail"`, `⌘⌥B` alterna con el normal): una fila por panel con el ícono del agente en el color de su estado (trabajando, esperándote, listo, atascado, contexto alto, pide permiso), un punto si te necesita y la tarjeta completa en el tooltip; respeta el lado (`side`) y la transparencia.
 
-![Riel de solo íconos con siete paneles en estados distintos: inactivo, trabajando, pide permiso, listo, contexto alto, atascado y esperando](docs/img/sidebar-rail.png)
+![Riel de solo íconos con siete paneles en estados distintos: inactivo, trabajando, pide permiso, listo, contexto alto, atascado y esperando](docs/img/sidebar-rail.webp)
 
 ### Horario y modo despierto
 Las ventanas de 5 h del modelo empiezan con tu primer mensaje. Con `[[schedule]]`, nictalope manda uno corto a la hora programada: en `mode = "oneshot"` lanza un proceso barato sin herramientas ni MCP (`claude -p` con haiku, respetando el perfil); en `mode = "pane"` abre un panel nuevo en esa carpeta sin tocar paneles existentes. Si la app estaba cerrada o el equipo dormido y pasó `grace_mins`, queda «saltado» (no dispara tarde), y con varias ventanas abiertas solo una ejecuta. La vista **Horario** (`⌘P` o Ajustes › Horario) muestra tu jornada, las ventanas de 5 h, la próxima corrida y «Probar ahora»; en CLI: `nictalope schedule list | run <nombre o id>` (`run` solo con los `oneshot`).
 
 El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awake] mode = "off" | "on" | "auto"`; un clic en el `☕` pasa de apagado a siempre y a auto, y mientras actúa se ve como una pastilla «☕ despierto» en el color de acento) inhibe el reposo por inactividad mientras trabaja un agente o se acerca un activador (IOKit en macOS, `SetThreadExecutionState` en Windows, `systemd-inhibit` en Linux) y se libera solo al cerrar.
 
-![Horario con la jornada y las ventanas de 5 h](docs/img/schedule.png)
+![Horario con la jornada y las ventanas de 5 h](docs/img/schedule.webp)
 
 ### Transparencia, temas, mascotas, idiomas y lector de pantalla
 - **Fondo translúcido:** `[window] opacity` de `0.3` a `1.0` (0–70 % de transparencia en Ajustes › Ventana) manteniendo el texto opaco; `blur = true` desenfoca el fondo en macOS y en Windows 11 22H2+ (Acrylic o Mica con `[window] backdrop`; en Windows 10 y Linux solo hay opacidad), y en Linux/Windows activarlo o bajar de `1.0` la primera vez pide reiniciar.
@@ -198,13 +198,13 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 - **Cursor quieto:** el cursor no parpadea ni titila aunque el programa lo esconda y lo muestre a cada rato (un spinner); `[terminal] cursor_blink = true` lo hace parpadear suave, cada 530 ms, y se queda fijo mientras escribes.
 - **Accesibilidad:** expone cada panel y control a VoiceOver, Narrador y Orca mediante AccessKit (`[ui] accessibility = "auto" | "on" | "off"`), respetando los secretos tapados.
 
-![Ventana translúcida que deja ver lo que hay detrás](docs/img/translucent.png)
+![Ventana translúcida que deja ver lo que hay detrás](docs/img/translucent.webp)
 
-![Cuatro temas lado a lado](docs/img/themes.png)
+![Cuatro temas lado a lado](docs/img/themes.webp)
 
-<p align="center"><img src="docs/img/pets.png" width="520" alt="Las trece mascotas en pixel art, dormidas en el pie del sidebar"></p>
+<p align="center"><img src="docs/img/pets.webp" width="520" alt="Las trece mascotas en pixel art, dormidas en el pie del sidebar"></p>
 
-![Primer paso de la bienvenida: idioma y lo que hace nictalope, con sus atajos](docs/img/welcome.png)
+![Primer paso de la bienvenida: idioma y lo que hace nictalope, con sus atajos](docs/img/welcome.webp)
 
 ## Qué hace hoy
 
@@ -392,7 +392,7 @@ Las referencias `secret:nombre` (en `mcp.toml` o en el `env` de `[[profiles]]`) 
 - **Desde la app:** **⚙ Ajustes › Claves** (o `⌘P` › «Guardar un secreto») muestra los nombres guardados, dónde se usa cada uno y las referencias que faltan, para agregar (el valor se escribe oculto y se limpia de memoria), reemplazar, borrar o copiar `secret:nombre`.
 - **Desde la terminal:** `nictalope secret set bitbucket < token.txt`, `nictalope secret list` y `nictalope secret rm bitbucket`.
 
-![Sección Claves del panel de ajustes con claves de prueba, dónde se usan y una que falta](docs/img/settings-vault.png)
+![Sección Claves del panel de ajustes con claves de prueba, dónde se usan y una que falta](docs/img/settings-vault.webp)
 
 > **Importante:** un agente puede leer las variables de su entorno y enviarlas a su proveedor; usa tokens acotados y revocables. En macOS, elige «Permitir siempre» cuando el llavero pida permiso tras instalar o actualizar.
 
@@ -402,7 +402,7 @@ Si un repo usa [cauce](https://github.com/ingeniomaps/cauce) (planificación ver
 - **Sidebar y barra de estado:** muestra **◆ cauce** con decisiones humanas pendientes, ideas del inbox, recurrentes vencidos y la tarea tomada por cada agente.
 - **Acciones (siempre con confirmación):** lanzar `/onboard`, `/flow` o `/autobuild`; **tomar** o **soltar** una tarea; **abrir su worktree**; o **Cerrar…**, que valida y ejecuta `ops done` con su formulario de evidencia (`tests` precargado por criterio `CN → ` y último `commit` de `task/<tarea>`).
 
-![Formulario para cerrar una tarea de cauce con su evidencia](docs/img/cauce-done.png)
+![Formulario para cerrar una tarea de cauce con su evidencia](docs/img/cauce-done.webp)
 
 Refresca con los comandos `--json` de su CLI cada 30 s en segundo plano (requiere Node.js; `[integrations.cauce] enabled = false` lo apaga).
 

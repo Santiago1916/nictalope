@@ -12,7 +12,7 @@ parte del nombre, de la descripción o de una etiqueta y pulsa Enter.
 - Si el comando final parece traer una clave o un token (`[secrets] warn = true`), la guardia de
   secretos pregunta antes de pegarlo o ejecutarlo.
 
-![El cuadro de parámetros de un flujo](img/workflows.png)
+![El cuadro de parámetros de un flujo](img/workflows.webp)
 
 ## Dónde van
 

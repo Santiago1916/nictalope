@@ -5,7 +5,7 @@ terminal: abrir paneles, escribir en ellos, leer lo que muestran, avisarte y ver
 misma de `kitty @`, `cmux` o `herdr`: un agente que lanza un servidor en otro panel y lee su salida, o que reparte
 trabajo entre varios agentes.
 
-![Un script abre un panel, le manda un comando y lee su pantalla](img/api.png)
+![Un script abre un panel, le manda un comando y lee su pantalla](img/api.webp)
 
 ```sh
 nictalope split [--right|--down] [--pane ID] [--cwd DIR] [--focus] [--json] [-- comando...]

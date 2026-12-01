@@ -53,7 +53,7 @@ uno con una línea de descripción y su estado: *disponible*, *pendiente de apro
 
 Todo se aplica al momento: no hace falta «Guardar».
 
-![La pestaña Plugins de Ajustes, con Archify activo y Playwright disponible](img/settings-plugins.png)
+![La pestaña Plugins de Ajustes, con Archify activo y Playwright disponible](img/settings-plugins.webp)
 
 ## Instalar, listar y quitar
 
