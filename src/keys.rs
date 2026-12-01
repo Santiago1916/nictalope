@@ -49,6 +49,7 @@ pub enum Action {
     Awake,
     Browser,
     Notes,
+    CheckUpdates,
     GotoTab(usize),
 }
 
@@ -98,6 +99,7 @@ impl Action {
             "awake" => Self::Awake,
             "browser" | "toggle_browser" => Self::Browser,
             "notes" | "toggle_notes" => Self::Notes,
+            "check_updates" => Self::CheckUpdates,
             _ => return None,
         })
     }
