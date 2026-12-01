@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.0](https://github.com/Santiago1916/nictalope/compare/v0.4.0...v0.5.0) (2026-12-01)
+
+
+### Añadido
+
+* **browser:** add embedded headless CDP browser for Playwright and localhost ([42ca121](https://github.com/Santiago1916/nictalope/commit/42ca12130839fd71b22888f18a37a5bdcadfccb6))
+* **notes:** add project and global Markdown notes with live checklists ([42ca121](https://github.com/Santiago1916/nictalope/commit/42ca12130839fd71b22888f18a37a5bdcadfccb6))
+* **tabs:** reorder tabs horizontally and dock them on terminal edges ([42ca121](https://github.com/Santiago1916/nictalope/commit/42ca12130839fd71b22888f18a37a5bdcadfccb6))
+
+
+### Corregido
+
+* **terminal:** deduplicate echoed pasted image previews on adjacent lines ([42ca121](https://github.com/Santiago1916/nictalope/commit/42ca12130839fd71b22888f18a37a5bdcadfccb6))
+
+
+### Documentación
+
+* document embedded browser, notes and shortcuts in README and SECURITY ([42ca121](https://github.com/Santiago1916/nictalope/commit/42ca12130839fd71b22888f18a37a5bdcadfccb6))
+
 ## [0.4.0](https://github.com/Santiago1916/nictalope/compare/v0.3.0...v0.4.0) (2026-11-30)
 
 
