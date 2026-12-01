@@ -223,7 +223,7 @@ El **modo despierto** (`☕` en la barra de estado, Ajustes › Horario o `[awak
 
 ## Instalar
 
-Funciona en **macOS (Apple Silicon e Intel), Linux y Windows 10/11**.
+Funciona en **macOS (Apple Silicon e Intel)**, con compilaciones en **beta** para **Linux y Windows 10/11** (compiladas y verificadas con prueba de humo de interfaz en CI, pendientes de prueba manual completa en [#12](https://github.com/Santiago1916/nictalope/issues/12)).
 
 ### Descargar un release (lo más fácil)
 

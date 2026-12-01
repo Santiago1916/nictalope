@@ -221,7 +221,7 @@ Model 5-hour usage windows start with your first message. With `[[schedule]]`, n
 
 ## Install
 
-Runs on **macOS (Apple Silicon and Intel), Linux, and Windows 10/11**.
+Runs on **macOS (Apple Silicon and Intel)**, with **beta** builds for **Linux and Windows 10/11** (built and UI-smoke-tested in CI, pending full manual testing in [#12](https://github.com/Santiago1916/nictalope/issues/12)).
 
 ### Download a release (easiest)
 
