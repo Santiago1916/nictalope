@@ -31,7 +31,7 @@ jobs:
           lipo -create -output target/universal/nictalope \
             target/aarch64-apple-darwin/release/nictalope target/x86_64-apple-darwin/release/nictalope
       - name: nictalope.app
-        run: NICTALOPE_BIN=target/universal/nictalope ./scripts/install.sh --no-install
+        run: NICTALOPE_PREBUILT_BIN=target/universal/nictalope ./scripts/install.sh --no-install
       - name: Empaquetar
         run: |
           cd target/bundle
@@ -53,7 +53,7 @@ jobs:
       - run: cargo build --release
       - name: Empaquetar
         run: |
-          NICTALOPE_BIN=target/release/nictalope ./scripts/install.sh --no-install
+          NICTALOPE_PREBUILT_BIN=target/release/nictalope ./scripts/install.sh --no-install
           cp scripts/install.sh target/bundle/linux/
           tar -C target/bundle -czf "target/bundle/nictalope-${{ inputs.tag }}-linux-x86_64.tar.gz" linux
       - uses: actions/upload-artifact@v6

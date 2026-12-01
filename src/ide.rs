@@ -271,6 +271,11 @@ pub fn lock_dir(claude_dir: Option<&Path>) -> Option<PathBuf> {
 /// Escribe `<dir>/<puerto>.lock` (0600, en una carpeta 0700) de una vez: primero a un temporal.
 fn write_lock(dir: &Path, port: u16, folder: &Path, token: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     let body = json!({
         "pid": std::process::id(),
         "workspaceFolders": [folder.to_string_lossy()],
@@ -278,17 +283,35 @@ fn write_lock(dir: &Path, port: u16, folder: &Path, token: &str) -> io::Result<P
         "transport": "ws",
         "runningInWindows": cfg!(windows),
         "authToken": token,
-    });
+    })
+    .to_string();
     let path = dir.join(format!("{port}.lock"));
-    let tmp = dir.join(format!(".{port}.lock.{}", std::process::id()));
-    std::fs::write(&tmp, body.to_string())?;
+    let tmp = dir.join(format!(".{port}.lock.{}.{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+    write_private_file(&tmp, body.as_bytes())?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(path)
+}
+
+/// Crea un archivo nuevo con permisos `0600` desde el inicio (sin ventana bajo `umask` ni seguir enlaces).
+fn write_private_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    std::fs::rename(&tmp, &path)?;
-    Ok(path)
+    let mut file = opts.open(path)?;
+    if let Err(e) = file.write_all(data) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Comparación de tokens que no se corta en el primer byte distinto.
@@ -915,6 +938,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("ide")).unwrap().permissions().mode() & 0o777, 0o700);
             assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o600);
         }
         drop(s);
