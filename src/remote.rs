@@ -124,6 +124,7 @@ struct Shared {
     active_conns: Arc<AtomicUsize>,
     ws_clients: AtomicUsize,
     state_json: Mutex<(u64, String)>,
+    voice_json: Mutex<(u64, String)>,
     screens: Mutex<HashMap<PaneId, (u64, String)>>,
     subs: Mutex<HashMap<u64, Sub>>,
     next_sub: AtomicU64,
@@ -203,6 +204,7 @@ impl RemoteServer {
             active_conns: Arc::new(AtomicUsize::new(0)),
             ws_clients: AtomicUsize::new(0),
             state_json: Mutex::new((0, String::new())),
+            voice_json: Mutex::new((0, String::new())),
             screens: Mutex::new(HashMap::new()),
             subs: Mutex::new(HashMap::new()),
             next_sub: AtomicU64::new(1),
@@ -259,6 +261,14 @@ impl RemoteServer {
         if let Ok(mut guard) = self.shared.state_json.lock()
             && guard.1 != json
         {
+            guard.0 = guard.0.wrapping_add(1);
+            guard.1 = json;
+        }
+    }
+
+    /// Broadcasts a spoken agent reply or approval announcement to connected remote clients.
+    pub fn publish_voice(&self, json: String) {
+        if let Ok(mut guard) = self.shared.voice_json.lock() {
             guard.0 = guard.0.wrapping_add(1);
             guard.1 = json;
         }
@@ -604,6 +614,7 @@ fn handle_ws(stream: TcpStream, ip: IpAddr, shared: Arc<Shared>) {
     (shared.wake)();
 
     let mut sent_state_ver = 0u64;
+    let mut sent_voice_ver = shared.voice_json.lock().map(|g| g.0).unwrap_or(0);
     let mut watched_pane: Option<PaneId> = None;
     let mut sent_screen_ver = 0u64;
 
@@ -619,6 +630,19 @@ fn handle_ws(stream: TcpStream, ip: IpAddr, shared: Arc<Shared>) {
                 break;
             }
             sent_state_ver = ver;
+        }
+
+        // Push spoken reply/approval announcement if a new one arrived.
+        let next_voice = shared
+            .voice_json
+            .lock()
+            .ok()
+            .and_then(|g| if g.0 != sent_voice_ver && !g.1.is_empty() { Some((g.0, g.1.clone())) } else { None });
+        if let Some((ver, payload)) = next_voice {
+            if ws.send(Message::Text(payload.into())).is_err() {
+                break;
+            }
+            sent_voice_ver = ver;
         }
 
         // Push latest screen for the subscribed pane if changed.

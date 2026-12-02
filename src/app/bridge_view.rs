@@ -165,6 +165,7 @@ impl App {
                                 platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
                             }
                         }
+                        self.voice_on_approval(ev.pane, &name, &tool);
                         self.approvals.push(Approval {
                             pane: ev.pane,
                             tool,
@@ -273,6 +274,9 @@ impl App {
         }
         // Cola «cuando termines, haz X»: sale lo siguiente.
         if stopped {
+            if let Some(msg) = pay["last_assistant_message"].as_str().filter(|s| !s.trim().is_empty()) {
+                self.voice_on_agent_reply(ev.pane, msg);
+            }
             self.on_agent_stop(ev.pane);
             self.attempts_on_stop(ev.pane);
             self.verify_on_stop(ev.pane, stop_cwd);

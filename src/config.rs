@@ -70,6 +70,8 @@ pub struct Config {
     pub notes: crate::notes::NotesConfig,
     /// Terminal web remota local (LAN / Tailscale, sin nube) para usar desde el celular. Ver remote.rs.
     pub remote: crate::remote::RemoteConfig,
+    /// Modo voz: dictado por micrófono y lectura en voz alta de respuestas de agentes. Ver voice.rs.
+    pub voice: crate::voice::VoiceConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -393,6 +395,7 @@ impl Default for Config {
             browser: crate::browser::BrowserConfig::default(),
             notes: crate::notes::NotesConfig::default(),
             remote: crate::remote::RemoteConfig::default(),
+            voice: crate::voice::VoiceConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },

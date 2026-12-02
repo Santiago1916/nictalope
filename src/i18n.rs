@@ -1353,6 +1353,18 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("remote.lan_warn", "En Wi-Fi local el tráfico va sin TLS; fuera de casa usa Tailscale.", "On local Wi-Fi traffic is unencrypted HTTP; away from home use Tailscale.", "No Wi-Fi local o tráfego vai sem TLS; fora de casa use Tailscale."),
     ("remote.tailscale_ok", "Cifrado extremo a extremo por Tailscale, sin nube ni puertos abiertos.", "End-to-end encrypted over Tailscale, no cloud or open ports.", "Criptografado ponta a ponta pelo Tailscale, sem nuvem nem portas abertas."),
     ("remote.off_desc", "Controla tus sesiones de nictalope desde el celular: ve la terminal en vivo, escribe prompts, aprueba permisos («Te necesitan») y abre nuevos agentes. Sin nube ni telemetría.", "Control your nictalope sessions from your phone: watch terminals live, send prompts, approve permissions and spawn agents. No cloud or telemetry.", "Controle suas sessões do nictalope pelo celular: veja o terminal ao vivo, envie prompts, aprove permissões e abra novos agentes. Sem nuvem nem telemetria."),
+    ("act.voice", "Modo voz (micrófono y lectura)", "Voice mode (mic & speech)", "Modo voz (microfone e leitura)"),
+    ("voice.title", "Voz", "Voice", "Voz"),
+    ("voice.modal_title", "Modo voz (micrófono y respuestas habladas)", "Voice mode (mic & spoken replies)", "Modo voz (microfone e respostas faladas)"),
+    ("voice.status_tip", "Dictar por micrófono o escuchar respuestas de los agentes", "Dictate via microphone or hear agent replies aloud", "Ditar pelo microfone ou ouvir respostas dos agentes"),
+    ("voice.start_mic", "Hablar ahora", "Speak now", "Falar agora"),
+    ("voice.stop_mic", "Detener y enviar", "Stop & send", "Parar e enviar"),
+    ("voice.listening", "Escuchando… habla ahora", "Listening… speak now", "Ouvindo… fale agora"),
+    ("voice.mute_now", "Silenciar", "Mute", "Silenciar"),
+    ("voice.speak_replies", "Leer respuestas del agente en voz alta al terminar", "Read agent replies aloud when a turn finishes", "Ler respostas do agente em voz alta ao terminar"),
+    ("voice.speak_approvals", "Avisar por voz cuando un agente pida permiso", "Announce permission requests aloud", "Avisar por voz quando um agente pedir permissão"),
+    ("voice.auto_send", "Enviar automáticamente al terminar de dictar", "Auto-send prompt when dictation finishes", "Enviar automaticamente ao terminar de ditar"),
+    ("voice.mobile_hint", "En el celular, activa 🔊 arriba y usa 🎙️ en la caja de texto (requiere HTTPS, p. ej. tailscale serve --bg 7681).", "On mobile, toggle 🔊 at the top and tap 🎙️ in the input bar (requires HTTPS, e.g. tailscale serve --bg 7681).", "No celular, ative 🔊 no topo e toque 🎙️ na barra de texto (requer HTTPS, ex. tailscale serve --bg 7681)."),
 ];
 
 #[cfg(test)]

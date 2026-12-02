@@ -50,6 +50,7 @@ pub enum Action {
     Browser,
     Notes,
     Remote,
+    Voice,
     CheckUpdates,
     GotoTab(usize),
 }
@@ -101,6 +102,7 @@ impl Action {
             "browser" | "toggle_browser" => Self::Browser,
             "notes" | "toggle_notes" => Self::Notes,
             "remote" | "toggle_remote" => Self::Remote,
+            "voice" | "toggle_voice" => Self::Voice,
             "check_updates" => Self::CheckUpdates,
             _ => return None,
         })
