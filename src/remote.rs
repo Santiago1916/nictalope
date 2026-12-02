@@ -44,6 +44,7 @@ const MANIFEST_JSON: &str = r##"{"name":"nictalope remote","short_name":"nictalo
 const COOKIE_NAME: &str = "nictalope_remote";
 const MAX_CONNECTIONS: usize = 16;
 const MAX_HTTP_REQ: usize = 16 * 1024;
+const MAX_AUDIO_REQ: usize = 4 * 1024 * 1024;
 const MAX_WS_MSG: usize = 256 * 1024;
 const MAX_AUTH_FAILS: u32 = 10;
 const AUTH_WINDOW: Duration = Duration::from_secs(60);
@@ -413,11 +414,7 @@ fn handle_connection(stream: TcpStream, ip: IpAddr, shared: Arc<Shared>) {
 // ------------------------------------------------------------------ HTTP handler
 
 fn handle_http(mut stream: TcpStream, ip: IpAddr, shared: Arc<Shared>) {
-    let Some(raw) = read_http_request(&mut stream) else { return };
-    let (head, body) = match raw.find("\r\n\r\n") {
-        Some(i) => (&raw[..i], &raw[i + 4..]),
-        None => (raw.as_str(), ""),
-    };
+    let Some((head, body)) = read_http_raw(&mut stream) else { return };
     let mut lines = head.lines();
     let Some(req_line) = lines.next() else { return };
     let mut parts = req_line.split_whitespace();
@@ -426,11 +423,14 @@ fn handle_http(mut stream: TcpStream, ip: IpAddr, shared: Arc<Shared>) {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
 
     let mut cookie_tok = None;
+    let mut content_type = String::new();
     for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("cookie")
-        {
-            cookie_tok = extract_cookie(v, COOKIE_NAME);
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("cookie") {
+                cookie_tok = extract_cookie(v, COOKIE_NAME);
+            } else if k.trim().eq_ignore_ascii_case("content-type") {
+                content_type = v.trim().to_ascii_lowercase();
+            }
         }
     }
 
@@ -438,8 +438,47 @@ fn handle_http(mut stream: TcpStream, ip: IpAddr, shared: Arc<Shared>) {
         ("GET", "/manifest.webmanifest") => {
             write_http(&mut stream, "200 OK", "application/manifest+json; charset=utf-8", &[], MANIFEST_JSON);
         }
+        ("POST", "/voice") => {
+            let authed = cookie_tok.as_deref().is_some_and(|c| shared.verify_token(ip, c).is_ok());
+            if !authed {
+                write_http(&mut stream, "401 Unauthorized", "application/json", &[], r#"{"ok":false,"error":"unauthorized"}"#);
+                return;
+            }
+            if shared.read_only.load(Ordering::Relaxed) {
+                write_http(&mut stream, "403 Forbidden", "application/json", &[], r#"{"ok":false,"error":"read_only"}"#);
+                return;
+            }
+            let ext = if content_type.contains("mp4") || content_type.contains("m4a") {
+                "m4a"
+            } else if content_type.contains("wav") {
+                "wav"
+            } else if content_type.contains("ogg") {
+                "ogg"
+            } else {
+                "webm"
+            };
+            let locale = extract_query_param(query, "lang").unwrap_or_else(|| "es-ES".into());
+            let tmp = std::env::temp_dir().join(format!("nictalope-voice-{}.{ext}", uuid::Uuid::new_v4().simple()));
+            if std::fs::write(&tmp, &body).is_err() {
+                write_http(&mut stream, "500 Internal Server Error", "application/json", &[], r#"{"ok":false,"error":"io"}"#);
+                return;
+            }
+            let res = crate::voice::transcribe_file(&tmp, &locale);
+            let _ = std::fs::remove_file(&tmp);
+            match res {
+                Ok(text) => {
+                    let payload = serde_json::json!({"ok": true, "text": text}).to_string();
+                    write_http(&mut stream, "200 OK", "application/json; charset=utf-8", &[], &payload);
+                }
+                Err(err) => {
+                    let payload = serde_json::json!({"ok": false, "error": err}).to_string();
+                    write_http(&mut stream, "422 Unprocessable Entity", "application/json; charset=utf-8", &[], &payload);
+                }
+            }
+        }
         ("POST", "/auth") => {
-            let tok = serde_json::from_str::<Value>(body)
+            let body_str = String::from_utf8_lossy(&body);
+            let tok = serde_json::from_str::<Value>(&body_str)
                 .ok()
                 .and_then(|v| v["token"].as_str().map(str::to_string))
                 .unwrap_or_default();
@@ -508,11 +547,12 @@ fn handle_http(mut stream: TcpStream, ip: IpAddr, shared: Arc<Shared>) {
     }
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<String> {
+fn read_http_raw(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let mut buf = Vec::with_capacity(2048);
-    let mut tmp = [0u8; 2048];
+    let mut tmp = [0u8; 4096];
     let mut content_len = 0usize;
     let mut header_end = None;
+    let mut max_total = MAX_HTTP_REQ;
     loop {
         let n = match stream.read(&mut tmp) {
             Ok(0) => break,
@@ -520,7 +560,7 @@ fn read_http_request(stream: &mut TcpStream) -> Option<String> {
             Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => break,
             Err(_) => return None,
         };
-        if buf.len() + n > MAX_HTTP_REQ {
+        if buf.len() + n > max_total {
             return None;
         }
         buf.extend_from_slice(&tmp[..n]);
@@ -529,11 +569,14 @@ fn read_http_request(stream: &mut TcpStream) -> Option<String> {
         {
             header_end = Some(pos + 4);
             let head = String::from_utf8_lossy(&buf[..pos]);
+            if head.starts_with("POST /voice") {
+                max_total = MAX_AUDIO_REQ;
+            }
             for line in head.lines() {
                 if let Some((k, v)) = line.split_once(':')
                     && k.trim().eq_ignore_ascii_case("content-length")
                 {
-                    content_len = v.trim().parse().unwrap_or(0).min(MAX_HTTP_REQ);
+                    content_len = v.trim().parse().unwrap_or(0).min(max_total);
                 }
             }
         }
@@ -543,7 +586,11 @@ fn read_http_request(stream: &mut TcpStream) -> Option<String> {
             break;
         }
     }
-    String::from_utf8(buf).ok()
+    let end = header_end.unwrap_or(buf.len());
+    let head_len = end.saturating_sub(4).min(buf.len());
+    let head = String::from_utf8(buf[..head_len].to_vec()).ok()?;
+    let body = if end <= buf.len() { buf[end..].to_vec() } else { Vec::new() };
+    Some((head, body))
 }
 
 fn write_http(stream: &mut TcpStream, status: &str, content_type: &str, extra: &[(&str, &str)], body: &str) {

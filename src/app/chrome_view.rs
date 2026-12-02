@@ -241,11 +241,11 @@ impl App {
                             Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22))
                         };
                         let icon = if listening {
-                            "⏹"
+                            "●"
                         } else if speaking_on {
-                            "🔊"
+                            "◉"
                         } else {
-                            "🎙"
+                            "◎"
                         };
                         let btn = egui::Button::new(RichText::new(format!("{icon} {}", t("voice.title"))).size(12.0).color(col))
                             .fill(fill)
@@ -267,9 +267,9 @@ impl App {
                             Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22))
                         };
                         let lbl = if on && clients > 0 {
-                            format!("📱 {} · {clients}", t("remote.title"))
+                            format!("◈ {} · {clients}", t("remote.title"))
                         } else {
-                            format!("📱 {}", t("remote.title"))
+                            format!("◇ {}", t("remote.title"))
                         };
                         let btn = egui::Button::new(RichText::new(lbl).size(12.0).color(col))
                             .fill(fill)

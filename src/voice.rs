@@ -412,7 +412,10 @@ import AVFoundation
 import Speech
 
 setbuf(stdout, nil)
-let localeId = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "es-ES"
+let args = CommandLine.arguments
+let isFileMode = args.count > 2 && args[1] == "--file"
+let filePath = isFileMode ? args[2] : ""
+let localeId = isFileMode ? (args.count > 3 ? args[3] : "es-ES") : (args.count > 1 ? args[1] : "es-ES")
 let sem = DispatchSemaphore(value: 0)
 var authStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
 SFSpeechRecognizer.requestAuthorization { status in
@@ -427,6 +430,32 @@ guard authStatus == .authorized else {
 guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId)), recognizer.isAvailable else {
     print("ERR:Reconocedor de voz no disponible para \(localeId).")
     exit(1)
+}
+
+if isFileMode {
+    let url = URL(fileURLWithPath: filePath)
+    let req = SFSpeechURLRecognitionRequest(url: url)
+    let fileSem = DispatchSemaphore(value: 0)
+    var best = ""
+    var done = false
+    recognizer.recognitionTask(with: req) { result, error in
+        if let r = result {
+            best = r.bestTranscription.formattedString
+            if r.isFinal && !done {
+                done = true
+                print("FINAL:\(best)")
+                fileSem.signal()
+            }
+        }
+        if let _ = error, !done {
+            done = true
+            print("FINAL:\(best)")
+            fileSem.signal()
+        }
+    }
+    _ = fileSem.wait(timeout: .now() + 25.0)
+    if !done { print("FINAL:\(best)") }
+    exit(0)
 }
 
 let engine = AVAudioEngine()
@@ -502,7 +531,36 @@ const MACOS_VOICE_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 "#;
 
 #[cfg(target_os = "macos")]
-const MACOS_VOICE_VER: &str = "v1";
+const MACOS_VOICE_VER: &str = "v2";
+
+/// Transcribes a recorded audio file (m4a/mp4/webm/wav) locally on macOS using `NictalopeVoice.app`
+/// (`SFSpeechURLRecognitionRequest`). Used when a mobile browser (like iOS Safari) sends recorded
+/// audio via `POST /voice` instead of Web Speech API.
+pub fn transcribe_file(path: &std::path::Path, locale: &str) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let bin = ensure_macos_voice_helper()?;
+        let out = Command::new(bin)
+            .args(["--file", &path.to_string_lossy(), locale])
+            .output()
+            .map_err(|e| format!("no se pudo transcribir audio: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines() {
+            if let Some(f) = line.strip_prefix("FINAL:") {
+                return Ok(f.trim().to_string());
+            }
+            if let Some(e) = line.strip_prefix("ERR:") {
+                return Err(e.trim().to_string());
+            }
+        }
+        Err("no se pudo reconocer texto en el audio".into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, locale);
+        Err("La transcripción de audio en servidor solo está disponible en macOS por ahora.".into())
+    }
+}
 
 /// Compiles and caches `<data_dir>/voice/NictalopeVoice.app` with `Info.plist` privacy keys so
 /// macOS TCC prompts cleanly instead of aborting an unbundled `swift` process.
