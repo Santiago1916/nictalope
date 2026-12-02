@@ -316,7 +316,6 @@ pub(super) enum InspectorTab {
     #[default]
     Browser,
     Notes,
-    System,
 }
 
 struct Approval {

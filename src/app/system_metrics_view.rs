@@ -14,8 +14,8 @@ use crate::platform;
 use crate::system_metrics::{self, Monitor, PaneInput, SystemSnapshot};
 use crate::ui_kit;
 
+use super::App;
 use super::helpers::{leaves, truncate};
-use super::{App, InspectorTab};
 
 pub(super) struct SystemMetricsSide {
     pub(super) visible: bool,
@@ -43,16 +43,11 @@ impl App {
             return;
         }
         if self.sysmetrics.visible {
-            if self.other_right_inspector_open(InspectorTab::System) && self.inspector_tab != InspectorTab::System {
-                self.inspector_tab = InspectorTab::System;
-                return;
-            }
             self.sysmetrics.visible = false;
             self.sysmetrics.monitor = None;
             return;
         }
         self.sysmetrics.visible = true;
-        self.inspector_tab = InspectorTab::System;
         let inputs = self.collect_sysmetrics_inputs();
         self.sysmetrics.monitor = Some(Monitor::start(self.ctx.clone(), inputs));
     }
@@ -163,7 +158,7 @@ impl App {
                 let work_s = self.sysmetrics.working_secs as u64;
                 let idle_s = self.sysmetrics.idle_secs as u64;
 
-                let card_w = ((ui.available_width() - 8.0) / 2.0).max(120.0);
+                let card_w = ((ui.available_width() - 32.0) / 2.0).max(108.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
 

@@ -29,7 +29,7 @@ pub struct SystemMetricsConfig {
 
 impl Default for SystemMetricsConfig {
     fn default() -> Self {
-        Self { enabled: true, width: 350.0 }
+        Self { enabled: true, width: 400.0 }
     }
 }
 
@@ -155,23 +155,8 @@ impl Monitor {
 
             while !stop_t.load(Ordering::Relaxed) {
                 let pane_inputs = inputs_t.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let do_disk =
-                    force_t.swap(false, Ordering::Relaxed) || last_disk.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
 
-                if do_disk {
-                    if let Ok(mut s) = snap_t.lock() {
-                        s.scanning_disk = true;
-                    }
-                    ctx.request_repaint();
-
-                    let (dt, de) = scan_data_dir(&data_dir);
-                    cached_data_total = dt;
-                    cached_data_entries = de;
-                    cached_projects = scan_open_projects(&pane_inputs);
-                    cached_volume = query_disk_volume(&data_dir);
-                    last_disk = Some(Instant::now());
-                }
-
+                // 1. Sample processes & RAM FIRST so the panel populates immediately (< 50 ms).
                 let proc_snap = match sys.as_mut() {
                     Some(s) => sample_processes(s, &pane_inputs),
                     None => ProcSample::default(),
@@ -189,10 +174,40 @@ impl Monitor {
                     s.data_entries = cached_data_entries.clone();
                     s.projects = cached_projects.clone();
                     s.volume = cached_volume;
-                    s.scanning_disk = false;
                     s.updated_at = Some(Instant::now());
                 }
                 ctx.request_repaint();
+
+                // 2. Periodically scan disk: fast data_dir + volume first, then open projects.
+                let do_disk =
+                    force_t.swap(false, Ordering::Relaxed) || last_disk.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+
+                if do_disk && !stop_t.load(Ordering::Relaxed) {
+                    if let Ok(mut s) = snap_t.lock() {
+                        s.scanning_disk = true;
+                    }
+                    ctx.request_repaint();
+
+                    let (dt, de) = scan_data_dir(&data_dir);
+                    cached_data_total = dt;
+                    cached_data_entries = de;
+                    cached_volume = query_disk_volume(&data_dir);
+                    if let Ok(mut s) = snap_t.lock() {
+                        s.data_total_bytes = cached_data_total;
+                        s.data_entries = cached_data_entries.clone();
+                        s.volume = cached_volume;
+                    }
+                    ctx.request_repaint();
+
+                    cached_projects = scan_open_projects(&pane_inputs);
+                    last_disk = Some(Instant::now());
+                    if let Ok(mut s) = snap_t.lock() {
+                        s.projects = cached_projects.clone();
+                        s.scanning_disk = false;
+                        s.updated_at = Some(Instant::now());
+                    }
+                    ctx.request_repaint();
+                }
 
                 // Sleep up to 4 seconds in small increments so stop/refresh reacts immediately.
                 for _ in 0..20 {

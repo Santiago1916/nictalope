@@ -238,11 +238,9 @@ impl App {
     pub(super) fn other_right_inspector_open(&self, me: InspectorTab) -> bool {
         let right_browser = self.browser_right_open();
         let notes_on = self.notes_visible();
-        let sys_on = self.sysmetrics_visible();
         match me {
-            InspectorTab::Browser => notes_on || sys_on,
-            InspectorTab::Notes => right_browser || sys_on,
-            InspectorTab::System => right_browser || notes_on,
+            InspectorTab::Browser => notes_on,
+            InspectorTab::Notes => right_browser,
         }
     }
 
@@ -252,6 +250,20 @@ impl App {
         let browser_on = self.browser_open();
         let sys_on = self.sysmetrics_visible();
         let dock = self.browser_dock();
+
+        // Métricas abre en su propio panel a la izquierda (mismo ancho inicial que Notas: 400 px)
+        // para convivir en vivo con Notas y Navegador.
+        if sys_on {
+            let max_w = (ui.available_width() - 360.0).max(260.0);
+            let default_w = self.cfg.system_metrics.width.clamp(260.0, max_w);
+            egui::Panel::left("sysmetrics-panel")
+                .resizable(true)
+                .default_size(default_w)
+                .size_range(260.0..=max_w)
+                .show_separator_line(true)
+                .frame(egui::Frame::new().fill(self.ui.chrome).inner_margin(Margin::same(0)))
+                .show(ui, |ui| self.sysmetrics_body(ui));
+        }
 
         // Si el navegador va abajo, tiene su propio panel inferior con alto acotado.
         if browser_on && dock == Dock::Bottom {
@@ -267,18 +279,15 @@ impl App {
         }
 
         let right_browser = browser_on && dock == Dock::Right;
-        let open_count = usize::from(right_browser) + usize::from(notes_on) + usize::from(sys_on);
+        let open_count = usize::from(right_browser) + usize::from(notes_on);
         if open_count == 0 {
             return;
         }
-        // Asegurar que la pestaña activa apunte a uno de los paneles abiertos.
         let active = match self.inspector_tab {
             InspectorTab::Browser if right_browser => InspectorTab::Browser,
             InspectorTab::Notes if notes_on => InspectorTab::Notes,
-            InspectorTab::System if sys_on => InspectorTab::System,
             _ if right_browser => InspectorTab::Browser,
-            _ if notes_on => InspectorTab::Notes,
-            _ => InspectorTab::System,
+            _ => InspectorTab::Notes,
         };
         self.inspector_tab = active;
 
@@ -287,9 +296,8 @@ impl App {
         let pref = match active {
             InspectorTab::Browser => self.cfg.browser.size,
             InspectorTab::Notes => self.cfg.notes.width,
-            InspectorTab::System => self.cfg.system_metrics.width,
         };
-        let default_w = pref.clamp(280.0, max_w);
+        let default_w = pref.clamp(260.0, max_w);
         egui::Panel::right("side-inspector")
             .resizable(true)
             .default_size(default_w)
@@ -297,7 +305,7 @@ impl App {
             .show_separator_line(true)
             .frame(egui::Frame::new().fill(self.ui.chrome).inner_margin(Margin::same(0)))
             .show(ui, |ui| {
-                // Si hay 2+ paneles abiertos a la derecha, muestra pestañas arriba para alternar sin aplastar la terminal.
+                // Si ambos están abiertos a la derecha, muestra pestañas arriba para alternar sin aplastar la terminal.
                 if open_count > 1 {
                     let (text_col, muted, surface) = (self.ui.text, self.ui.muted, self.ui.surface);
                     egui::Frame::new().fill(self.ui.chrome).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
@@ -318,9 +326,6 @@ impl App {
                             if notes_on && tab_btn(ui, format!("✎ {}", t("notes.title")), active == InspectorTab::Notes) {
                                 self.inspector_tab = InspectorTab::Notes;
                             }
-                            if sys_on && tab_btn(ui, format!("📊 {}", t("sysmetrics.tab")), active == InspectorTab::System) {
-                                self.inspector_tab = InspectorTab::System;
-                            }
                         });
                     });
                     ui.separator();
@@ -328,7 +333,6 @@ impl App {
                 match self.inspector_tab {
                     InspectorTab::Browser if right_browser => self.browser_body(ui, Dock::Right),
                     InspectorTab::Notes if notes_on => self.notes_body(ui),
-                    InspectorTab::System if sys_on => self.sysmetrics_body(ui),
                     _ => {}
                 }
             });
