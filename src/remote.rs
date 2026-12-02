@@ -982,5 +982,11 @@ mod tests {
         let cmds = srv.take_commands();
         assert_eq!(cmds.len(), 1);
         assert!(matches!(&cmds[0], RemoteCommand::Send { pane: 1, text, enter: true } if text == "hi"));
+
+        // Voice broadcast reaches the connected WebSocket client in real time.
+        srv.publish_voice(r#"{"type":"voice","kind":"approval","pane":1,"text":"Claude necesita una decisión"}"#.into());
+        let voice_msg = ws.read().expect("voice broadcast");
+        let voice_txt = voice_msg.to_text().unwrap();
+        assert!(voice_txt.contains("\"type\":\"voice\"") && voice_txt.contains("\"kind\":\"approval\""));
     }
 }

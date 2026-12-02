@@ -62,6 +62,59 @@ pub fn resolve_locale(configured: &str, ui_lang: Lang) -> String {
     }
 }
 
+/// Maps a short spoken phrase to a permission approval decision (`"allow"`, `"session"`, or `"deny"`)
+/// when an agent is waiting for confirmation. Returns `None` for normal prompts.
+pub fn parse_voice_decision(spoken: &str) -> Option<&'static str> {
+    let norm = spoken
+        .trim()
+        .to_lowercase()
+        .replace(['.', ',', '!', '?', '¡', '¿'], "")
+        .replace('í', "i")
+        .replace('ó', "o")
+        .replace('á', "a")
+        .replace('é', "e")
+        .replace('ú', "u");
+    let norm = norm.trim();
+    match norm {
+        "si" | "permitir" | "aprobar" | "aprueba" | "dale" | "adelante" | "ok" | "yes" | "allow" | "approve" | "sim" => {
+            Some("allow")
+        }
+        "en la sesion" | "toda la sesion" | "siempre" | "para la sesion" | "for session" | "always" | "session" | "na sessao" => {
+            Some("session")
+        }
+        "no" | "denegar" | "rechazar" | "cancelar" | "para" | "deny" | "reject" | "cancel" | "nao" | "negar" => Some("deny"),
+        _ => None,
+    }
+}
+
+/// Builds a clear spoken prompt when an agent needs a decision from the user.
+pub fn format_approval_speech(agent: &str, tool: &str, summary: &str, ui_lang: Lang, mask_secrets: bool) -> String {
+    let clean_sum = clean_for_speech(summary, 120, mask_secrets);
+    match ui_lang {
+        Lang::Es => {
+            if clean_sum.is_empty() {
+                format!("{agent} necesita una decisión para {tool}. ¿Permitir, en la sesión o denegar?")
+            } else {
+                format!("{agent} necesita una decisión para {tool}: {clean_sum}. ¿Permitir, en la sesión o denegar?")
+            }
+        }
+        Lang::En => {
+            if clean_sum.is_empty() {
+                format!("{agent} needs a decision for {tool}. Allow, for session, or deny?")
+            } else {
+                format!("{agent} needs a decision for {tool}: {clean_sum}. Allow, for session, or deny?")
+            }
+        }
+        Lang::Pt => {
+            if clean_sum.is_empty() {
+                format!("{agent} precisa de uma decisão para {tool}. Permitir, na sessão ou negar?")
+            } else {
+                format!("{agent} precisa de uma decisão para {tool}: {clean_sum}. Permitir, na sessão ou negar?")
+            }
+        }
+    }
+}
+
 /// Prepares agent markdown/text for natural speech: redacts secrets if requested, drops fenced
 /// code blocks and URLs, strips markdown punctuation, and trims cleanly to `max_chars`.
 pub fn clean_for_speech(raw: &str, max_chars: usize, mask_secrets: bool) -> String {
@@ -478,5 +531,19 @@ mod tests {
         assert_eq!(resolve_locale("", Lang::En), "en-US");
         assert_eq!(resolve_locale("", Lang::Pt), "pt-BR");
         assert_eq!(resolve_locale("es-CO", Lang::En), "es-CO");
+    }
+
+    #[test]
+    fn parses_voice_decisions_and_formats_approval_speech() {
+        assert_eq!(parse_voice_decision("Sí, permitir!"), None);
+        assert_eq!(parse_voice_decision("¡Sí!"), Some("allow"));
+        assert_eq!(parse_voice_decision("Permitir."), Some("allow"));
+        assert_eq!(parse_voice_decision("En la sesión"), Some("session"));
+        assert_eq!(parse_voice_decision("Denegar"), Some("deny"));
+        assert_eq!(parse_voice_decision("revisa el archivo main.rs"), None);
+
+        let spoken = format_approval_speech("Claude", "Bash", "git status", Lang::Es, true);
+        assert!(spoken.contains("Claude necesita una decisión para Bash: git status"));
+        assert!(spoken.contains("¿Permitir, en la sesión o denegar?"));
     }
 }

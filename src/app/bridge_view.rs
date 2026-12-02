@@ -165,7 +165,7 @@ impl App {
                                 platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
                             }
                         }
-                        self.voice_on_approval(ev.pane, &name, &tool);
+                        self.voice_on_approval(ev.pane, &name, &tool, &summary);
                         self.approvals.push(Approval {
                             pane: ev.pane,
                             tool,

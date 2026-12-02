@@ -66,8 +66,38 @@ button,input,textarea,select{font:inherit;color:inherit}
 .mic-btn{min-width:42px;padding:8px 10px;font-size:15px}
 .mic-btn.rec{background:var(--err);border-color:var(--err);color:#fff;animation:pulse 1.1s infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.65}}
-.voice-toast{position:fixed;left:12px;right:12px;top:54px;background:var(--surf2);border:1px solid var(--bd);border-radius:10px;padding:8px 12px;font-size:12px;color:var(--tx);display:none;z-index:15}
+.voice-toast{position:fixed;left:12px;right:12px;top:54px;background:var(--surf2);border:1px solid var(--bd);border-radius:10px;padding:8px 12px;font-size:12px;color:var(--tx);display:none;z-index:35}
 .voice-toast.show{display:block}
+/* Full-screen Voice Orb Mode (IMG_8083 style) */
+.voice-overlay{position:fixed;inset:0;background:#000;z-index:30;display:flex;flex-direction:column;justify-content:space-between;padding:calc(14px + env(safe-area-inset-top)) 20px calc(22px + env(safe-area-inset-bottom));opacity:0;pointer-events:none;transform:scale(.97);transition:opacity .28s ease,transform .28s ease}
+.voice-overlay.open{opacity:1;pointer-events:auto;transform:scale(1)}
+.vo-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.vo-circle-btn{width:42px;height:42px;border-radius:50%;background:#18181b;border:1px solid #2a2a30;color:#fff;font-size:17px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}
+.vo-circle-btn.close{background:#fff;color:#000;border-color:#fff;font-weight:700;font-size:19px}
+.vo-circle-btn.rec{background:var(--err);border-color:var(--err);animation:pulse 1.1s infinite}
+.vo-title{font-size:17px;font-weight:600;color:#fff;text-align:center;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vo-stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;padding:12px 0;min-height:0}
+.orb-wrap{position:relative;width:196px;height:196px;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.orb-halo{position:absolute;inset:-18px;border-radius:50%;background:radial-gradient(circle,rgba(96,165,250,.32),transparent 70%);filter:blur(14px);transition:all .4s ease;animation:breathe 3.6s ease-in-out infinite}
+.orb{position:relative;width:184px;height:184px;border-radius:50%;overflow:hidden;background:radial-gradient(circle at 35% 28%,#5b8def 0%,#3b82f6 42%,#dbeafe 78%,#ffffff 100%);box-shadow:0 0 42px rgba(96,165,250,.28),inset 0 -18px 32px rgba(255,255,255,.55);transition:transform .35s ease,box-shadow .35s ease,background .45s ease}
+.orb::before,.orb::after{content:"";position:absolute;inset:-25%;border-radius:42%;background:radial-gradient(circle at 60% 65%,rgba(255,255,255,.82) 0%,rgba(219,234,254,.55) 38%,transparent 68%);animation:swirl 9s linear infinite}
+.orb::after{background:radial-gradient(circle at 30% 35%,rgba(59,130,246,.55) 0%,transparent 62%);animation:swirl 13s linear infinite reverse}
+.orb-wrap[data-state="listening"] .orb{transform:scale(1.06);box-shadow:0 0 58px rgba(74,222,128,.45),inset 0 -16px 32px rgba(255,255,255,.65);background:radial-gradient(circle at 35% 28%,#38bdf8 0%,#22c55e 48%,#dcfce7 82%,#ffffff 100%)}
+.orb-wrap[data-state="listening"] .orb-halo{background:radial-gradient(circle,rgba(74,222,128,.42),transparent 70%);animation:breathe 1.3s ease-in-out infinite}
+.orb-wrap[data-state="thinking"] .orb{transform:scale(.96);animation:breathe 1.6s ease-in-out infinite;background:radial-gradient(circle at 35% 28%,#818cf8 0%,#3b82f6 48%,#e0e7ff 82%,#ffffff 100%)}
+.orb-wrap[data-state="thinking"] .orb::before{animation-duration:3.2s}
+.orb-wrap[data-state="speaking"] .orb{transform:scale(1.05);animation:speakPulse .9s ease-in-out infinite;box-shadow:0 0 60px rgba(96,165,250,.55)}
+.orb-wrap[data-state="decision"] .orb{transform:scale(1.04);background:radial-gradient(circle at 35% 28%,#f59e0b 0%,#fbbf24 45%,#fef3c7 80%,#ffffff 100%);box-shadow:0 0 62px rgba(245,158,11,.55)}
+.orb-wrap[data-state="decision"] .orb-halo{background:radial-gradient(circle,rgba(245,158,11,.45),transparent 70%);animation:breathe 1.2s ease-in-out infinite}
+@keyframes swirl{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+@keyframes breathe{0%,100%{transform:scale(.96);opacity:.85}50%{transform:scale(1.06);opacity:1}}
+@keyframes speakPulse{0%,100%{transform:scale(1.01)}50%{transform:scale(1.09)}}
+.vo-status{font-size:14px;font-weight:600;color:#a1a1aa;letter-spacing:.2px;text-align:center}
+.vo-caption{font-size:15px;line-height:1.45;color:#f4f4f5;text-align:center;max-width:340px;max-height:120px;overflow:auto;padding:0 6px}
+.vo-decision{width:100%;max-width:360px;display:none}
+.vo-decision.show{display:block}
+.vo-bottom{display:flex;align-items:center;justify-content:center;gap:12px}
+.vo-pill{flex:1;max-width:250px;height:46px;border-radius:999px;background:#18181b;border:1px solid #2a2a30;display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-size:14px;color:#d4d4d8;cursor:pointer}
 </style>
 </head>
 <body>
@@ -86,6 +116,7 @@ button,input,textarea,select{font:inherit;color:inherit}
     <span id="connDot" class="dot"></span>
     <span id="topTitle" class="title">nictalope</span>
     <nav class="nav">
+      <button id="voiceModeBtn" type="button" title="Modo voz inmersivo">🎙️ Voz</button>
       <button id="voiceOutBtn" type="button" title="Leer respuestas en voz alta">🔇</button>
       <button id="tabTerm" class="active" type="button">Terminal</button>
       <button id="tabPanes" type="button">Sesiones</button>
@@ -95,6 +126,31 @@ button,input,textarea,select{font:inherit;color:inherit}
 
   <div id="voiceToast" class="voice-toast"></div>
   <div id="alertStrip" class="alert-strip hidden"></div>
+
+  <div id="voiceOverlay" class="voice-overlay" aria-hidden="true">
+    <div class="vo-top">
+      <button id="voSessionsBtn" class="vo-circle-btn" type="button" title="Cambiar sesión">=</button>
+      <div id="voTitle" class="vo-title">nictalope</div>
+      <button id="voAudioBtn" class="vo-circle-btn" type="button" title="Voz de respuesta">🔊</button>
+    </div>
+    <div class="vo-stage">
+      <div id="orbWrap" class="orb-wrap" data-state="idle">
+        <div class="orb-halo"></div>
+        <div class="orb"></div>
+      </div>
+      <div id="voStatus" class="vo-status">Toca el círculo para hablar</div>
+      <div id="voCaption" class="vo-caption"></div>
+      <div id="voDecision" class="vo-decision"></div>
+    </div>
+    <div class="vo-bottom">
+      <button id="voPill" class="vo-pill" type="button">
+        <span id="voPillText">Hablar</span>
+        <span id="voStateDot" class="dot ok"></span>
+      </button>
+      <button id="voMicBtn" class="vo-circle-btn" type="button" title="Micrófono">🎙️</button>
+      <button id="voCloseBtn" class="vo-circle-btn close" type="button" title="Volver a la terminal">✕</button>
+    </div>
+  </div>
 
   <section id="viewTerm" class="view active">
     <div id="term" class="term-wrap"></div>
@@ -402,6 +458,7 @@ function connect() {
       updateTitle();
       renderPanes();
       renderApprovals();
+      syncOrb();
     } else if (msg.type === 'screen') {
       renderScreen(msg);
     } else if (msg.type === 'voice') {
@@ -462,8 +519,10 @@ if (INITIAL_AUTHED) {
   $('authGate').classList.remove('hidden');
 }
 
-// ---- Voice mode: TTS replies (🔊) + Microphone dictation (🎙️) ----
+// ---- Voice mode: Full-screen Orb + TTS replies (🔊) + Microphone dictation (🎙️) ----
 let voiceOut = false;
+let voiceOpen = false;
+let speakingNow = false;
 let rec = null;
 let recActive = false;
 let toastTimer = null;
@@ -480,25 +539,110 @@ function updateVoiceBtn() {
   const b = $('voiceOutBtn');
   b.textContent = voiceOut ? '🔊' : '🔇';
   b.classList.toggle('active', voiceOut);
+  $('voAudioBtn').textContent = voiceOut ? '🔊' : '🔇';
 }
+
+function parseVoiceDecision(text) {
+  const n = text.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.,!?¡¿]/g, '').trim();
+  if (['si', 'permitir', 'aprobar', 'aprueba', 'dale', 'adelante', 'ok', 'yes', 'allow', 'approve', 'sim'].includes(n)) return 'allow';
+  if (['en la sesion', 'toda la sesion', 'siempre', 'para la sesion', 'for session', 'always', 'session', 'na sessao'].includes(n)) return 'session';
+  if (['no', 'denegar', 'rechazar', 'cancelar', 'para', 'deny', 'reject', 'cancel', 'nao', 'negar'].includes(n)) return 'deny';
+  return null;
+}
+
+function syncOrb() {
+  const p = state.panes.find((x) => x.id === activePane);
+  $('voTitle').textContent = p ? (p.title || ('Panel #' + p.id)) : 'nictalope';
+  const hasApproval = (state.approvals || []).length > 0;
+  let orbState = 'idle';
+  let statusTxt = 'Toca el círculo para hablar';
+  let pillTxt = 'Listo';
+  if (recActive) {
+    orbState = 'listening';
+    statusTxt = hasApproval ? 'Escuchando decisión (di «permitir», «en la sesión» o «denegar»)…' : 'Escuchando…';
+    pillTxt = 'Escuchando';
+  } else if (hasApproval) {
+    orbState = 'decision';
+    statusTxt = 'Decisión pendiente — toca o responde por voz';
+    pillTxt = 'Decisión';
+  } else if (speakingNow) {
+    orbState = 'speaking';
+    statusTxt = 'Hablando…';
+    pillTxt = 'Hablando';
+  } else if (p && p.status === 'working') {
+    orbState = 'thinking';
+    statusTxt = (p.agent || 'El agente') + ' está trabajando…';
+    pillTxt = 'Trabaja';
+  }
+  $('orbWrap').dataset.state = orbState;
+  $('voStatus').textContent = statusTxt;
+  $('voPillText').textContent = pillTxt;
+  $('voMicBtn').classList.toggle('rec', recActive);
+  $('voMicBtn').textContent = recActive ? '⏹' : '🎙️';
+  $('voStateDot').className = 'dot ' + (orbState === 'decision' ? 'warn' : orbState === 'listening' || orbState === 'thinking' ? 'ok' : '');
+
+  const decEl = $('voDecision');
+  if (hasApproval) {
+    decEl.classList.add('show');
+    decEl.replaceChildren(buildApprovalCard(state.approvals[0]));
+  } else {
+    decEl.classList.remove('show');
+    decEl.replaceChildren();
+  }
+}
+
+function openVoiceMode() {
+  voiceOpen = true;
+  if (!voiceOut) {
+    voiceOut = true;
+    updateVoiceBtn();
+  }
+  $('voiceOverlay').classList.add('open');
+  $('voiceOverlay').setAttribute('aria-hidden', 'false');
+  syncOrb();
+}
+
+function closeVoiceMode() {
+  voiceOpen = false;
+  stopMic();
+  $('voiceOverlay').classList.remove('open');
+  $('voiceOverlay').setAttribute('aria-hidden', 'true');
+}
+
+$('voiceModeBtn').onclick = openVoiceMode;
+$('voCloseBtn').onclick = closeVoiceMode;
+$('voSessionsBtn').onclick = () => { closeVoiceMode(); setTab('panes'); };
+$('voAudioBtn').onclick = () => $('voiceOutBtn').click();
+$('orbWrap').onclick = () => toggleMic();
+$('voMicBtn').onclick = () => toggleMic();
+$('voPill').onclick = () => toggleMic();
 
 $('voiceOutBtn').onclick = () => {
   voiceOut = !voiceOut;
   updateVoiceBtn();
   if (!voiceOut && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
+    speakingNow = false;
+    syncOrb();
   } else if (voiceOut) {
-    showVoiceToast('Voz activada: leeré las respuestas del agente y permisos.');
+    showVoiceToast('Voz activada: leeré respuestas y decisiones pendientes.');
   }
 };
 
 function handleVoiceEvent(msg) {
-  if (!voiceOut || !msg.text) return;
-  if (!('speechSynthesis' in window)) return;
+  if (!msg.text) return;
   if (msg.kind === 'reply' && activePane != null && msg.pane !== activePane) return;
+  $('voCaption').textContent = msg.text;
+  if (!voiceOut || !('speechSynthesis' in window)) {
+    syncOrb();
+    return;
+  }
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(msg.text);
   u.lang = msg.locale || (state.voice_locale || navigator.language || 'es-ES');
+  u.onstart = () => { speakingNow = true; syncOrb(); };
+  u.onend = () => { speakingNow = false; syncOrb(); };
+  u.onerror = () => { speakingNow = false; syncOrb(); };
   window.speechSynthesis.speak(u);
 }
 
@@ -506,12 +650,13 @@ function stopMic() {
   recActive = false;
   $('micBtn').classList.remove('rec');
   $('micBtn').textContent = '🎙️';
+  syncOrb();
   if (rec) {
     try { rec.stop(); } catch (_) {}
   }
 }
 
-$('micBtn').onclick = () => {
+function toggleMic() {
   if (state.read_only) return;
   if (recActive) {
     stopMic();
@@ -526,7 +671,10 @@ $('micBtn').onclick = () => {
     showVoiceToast('El micrófono requiere HTTPS o localhost (en Tailscale: tailscale serve --bg 7681).', 5500);
     return;
   }
-  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+    speakingNow = false;
+  }
   rec = new SR();
   rec.lang = state.voice_locale || navigator.language || 'es-ES';
   rec.interimResults = true;
@@ -535,6 +683,8 @@ $('micBtn').onclick = () => {
   recActive = true;
   $('micBtn').classList.add('rec');
   $('micBtn').textContent = '⏹';
+  $('voCaption').textContent = '';
+  syncOrb();
   rec.onresult = (ev) => {
     let interim = '';
     for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -542,7 +692,9 @@ $('micBtn').onclick = () => {
       if (ev.results[i].isFinal) finalText += t;
       else interim += t;
     }
-    $('promptInput').value = (finalText + interim).trim();
+    const combined = (finalText + interim).trim();
+    $('promptInput').value = combined;
+    $('voCaption').textContent = combined;
   };
   rec.onerror = (ev) => {
     stopMic();
@@ -554,7 +706,19 @@ $('micBtn').onclick = () => {
     const wasActive = recActive;
     stopMic();
     const spoken = $('promptInput').value.trim();
-    if (wasActive && spoken && (state.voice_auto_send !== false) && activePane != null) {
+    if (!wasActive || !spoken) return;
+    // If an approval decision is pending and the user answered by voice, resolve it directly!
+    if ((state.approvals || []).length > 0) {
+      const dec = parseVoiceDecision(spoken);
+      if (dec) {
+        sendWs({ type: 'approval', index: state.approvals[0].index, decision: dec });
+        $('promptInput').value = '';
+        $('voCaption').textContent = 'Decisión enviada: ' + dec;
+        syncOrb();
+        return;
+      }
+    }
+    if ((state.voice_auto_send !== false || voiceOpen) && activePane != null) {
       sendWs({ type: 'send', pane: activePane, text: spoken, enter: true });
       $('promptInput').value = '';
     }
@@ -565,7 +729,9 @@ $('micBtn').onclick = () => {
     stopMic();
     showVoiceToast('No se pudo abrir el micrófono.');
   }
-};
+}
+
+$('micBtn').onclick = toggleMic;
 </script>
 </body>
 </html>
