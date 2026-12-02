@@ -295,14 +295,27 @@ pub enum DictationEvent {
 pub struct Dictation {
     pub rx: Receiver<DictationEvent>,
     stop_tx: Mutex<Option<std::process::ChildStdin>>,
+    stop_file: Option<std::path::PathBuf>,
     child: Arc<Mutex<Option<Child>>>,
 }
 
 impl Dictation {
     /// Starts listening from the desktop microphone.
-    /// Uses `[voice] stt_cmd` if configured; otherwise native macOS `SFSpeechRecognizer`.
+    /// Uses `[voice] stt_cmd` if configured; otherwise native macOS `NictalopeVoice.app` via
+    /// LaunchServices (`open -n -W -g`) so macOS TCC uses the helper's `Info.plist`.
     pub fn start(locale: &str, stt_cmd: &str, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
-        let mut child = if !stt_cmd.trim().is_empty() { spawn_custom_stt(stt_cmd)? } else { spawn_native_stt(locale)? };
+        if stt_cmd.trim().is_empty() {
+            #[cfg(target_os = "macos")]
+            {
+                return Self::start_macos_bundle(locale, wake);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (locale, wake);
+                return Err("Configura [voice] stt_cmd (p. ej. whisper-cli) o usa el micrófono desde la terminal remota.".into());
+            }
+        }
+        let mut child = spawn_custom_stt(stt_cmd)?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("no stdout on speech recognizer")?;
         let stderr = child.stderr.take();
@@ -357,11 +370,85 @@ impl Dictation {
             })
             .map_err(|e| e.to_string())?;
 
-        Ok(Self { rx, stop_tx: Mutex::new(stdin), child: child_arc })
+        Ok(Self { rx, stop_tx: Mutex::new(stdin), stop_file: None, child: child_arc })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_macos_bundle(locale: &str, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+        let app = ensure_macos_voice_helper()?;
+        let session_dir = std::env::temp_dir().join(format!("nictalope-stt-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&session_dir).map_err(|e| e.to_string())?;
+        let out_file = session_dir.join("events.txt");
+        let stop_file = session_dir.join("stop");
+        let child = Command::new("/usr/bin/open")
+            .args(["-n", "-W", "-g"])
+            .arg(&app)
+            .arg("--args")
+            .arg("--out")
+            .arg(&out_file)
+            .arg("--stop")
+            .arg(&stop_file)
+            .arg(locale)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("no se pudo iniciar NictalopeVoice.app: {e}"))?;
+        let child_arc = Arc::new(Mutex::new(Some(child)));
+        let child_ref = child_arc.clone();
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::Builder::new()
+            .name("nictalope-voice-stt".into())
+            .spawn(move || {
+                let mut seen_lines = 0usize;
+                let mut last_partial = String::new();
+                let mut got_final = false;
+                loop {
+                    if let Ok(text) = std::fs::read_to_string(&out_file) {
+                        for line in text.lines().skip(seen_lines) {
+                            seen_lines += 1;
+                            if let Some(p) = line.strip_prefix("PARTIAL:") {
+                                last_partial = p.trim().to_string();
+                                let _ = tx.send(DictationEvent::Partial(last_partial.clone()));
+                                wake();
+                            } else if let Some(f) = line.strip_prefix("FINAL:") {
+                                got_final = true;
+                                let _ = tx.send(DictationEvent::Final(f.trim().to_string()));
+                                wake();
+                            } else if let Some(e) = line.strip_prefix("ERR:") {
+                                got_final = true;
+                                let _ = tx.send(DictationEvent::Error(e.trim().to_string()));
+                                wake();
+                            }
+                        }
+                    }
+                    if got_final {
+                        break;
+                    }
+                    let exited =
+                        child_ref.lock().ok().and_then(|mut g| g.as_mut().and_then(|c| c.try_wait().ok().flatten())).is_some();
+                    if exited {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+                if !got_final {
+                    let _ = tx.send(DictationEvent::Final(last_partial));
+                    wake();
+                }
+                let _ = std::fs::remove_dir_all(&session_dir);
+            })
+            .map_err(|e| e.to_string())?;
+
+        Ok(Self { rx, stop_tx: Mutex::new(None), stop_file: Some(stop_file), child: child_arc })
     }
 
     /// Signals the recognizer to finish and emit its `Final` transcript.
     pub fn finish(&self) {
+        if let Some(path) = &self.stop_file {
+            let _ = std::fs::write(path, b"stop");
+        }
         if let Ok(mut g) = self.stop_tx.lock()
             && let Some(mut stdin) = g.take()
         {
@@ -373,6 +460,9 @@ impl Dictation {
 
     /// Forcefully cancels dictation without waiting.
     pub fn cancel(&self) {
+        if let Some(path) = &self.stop_file {
+            let _ = std::fs::write(path, b"stop");
+        }
         let _ = self.stop_tx.lock().map(|mut g| g.take());
         if let Ok(mut g) = self.child.lock()
             && let Some(mut c) = g.take()
@@ -411,11 +501,46 @@ import Foundation
 import AVFoundation
 import Speech
 
-setbuf(stdout, nil)
 let args = CommandLine.arguments
-let isFileMode = args.count > 2 && args[1] == "--file"
-let filePath = isFileMode ? args[2] : ""
-let localeId = isFileMode ? (args.count > 3 ? args[3] : "es-ES") : (args.count > 1 ? args[1] : "es-ES")
+var outPath: String? = nil
+var stopPath: String? = nil
+var filePath: String? = nil
+var localeId = "es-ES"
+
+var i = 1
+while i < args.count {
+    switch args[i] {
+    case "--out":
+        if i + 1 < args.count { outPath = args[i + 1]; i += 2 } else { i += 1 }
+    case "--stop":
+        if i + 1 < args.count { stopPath = args[i + 1]; i += 2 } else { i += 1 }
+    case "--file":
+        if i + 1 < args.count { filePath = args[i + 1]; i += 2 } else { i += 1 }
+    default:
+        if !args[i].hasPrefix("-") { localeId = args[i] }
+        i += 1
+    }
+}
+
+let writeLock = NSLock()
+func emit(_ line: String) {
+    writeLock.lock()
+    defer { writeLock.unlock() }
+    let data = (line + "\n").data(using: .utf8)!
+    if let p = outPath {
+        if !FileManager.default.fileExists(atPath: p) {
+            FileManager.default.createFile(atPath: p, contents: nil)
+        }
+        if let fh = FileHandle(forWritingAtPath: p) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            try? fh.close()
+        }
+    } else {
+        FileHandle.standardOutput.write(data)
+    }
+}
+
 let sem = DispatchSemaphore(value: 0)
 var authStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
 SFSpeechRecognizer.requestAuthorization { status in
@@ -424,16 +549,16 @@ SFSpeechRecognizer.requestAuthorization { status in
 }
 sem.wait()
 guard authStatus == .authorized else {
-    print("ERR:Permiso de reconocimiento de voz denegado en macOS (Ajustes del Sistema > Privacidad > Reconocimiento de voz).")
+    emit("ERR:Permiso de reconocimiento de voz denegado en macOS (Ajustes del Sistema > Privacidad > Reconocimiento de voz).")
     exit(1)
 }
 guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId)), recognizer.isAvailable else {
-    print("ERR:Reconocedor de voz no disponible para \(localeId).")
+    emit("ERR:Reconocedor de voz no disponible para \(localeId).")
     exit(1)
 }
 
-if isFileMode {
-    let url = URL(fileURLWithPath: filePath)
+if let fp = filePath {
+    let url = URL(fileURLWithPath: fp)
     let req = SFSpeechURLRecognitionRequest(url: url)
     let fileSem = DispatchSemaphore(value: 0)
     var best = ""
@@ -443,18 +568,18 @@ if isFileMode {
             best = r.bestTranscription.formattedString
             if r.isFinal && !done {
                 done = true
-                print("FINAL:\(best)")
+                emit("FINAL:\(best)")
                 fileSem.signal()
             }
         }
         if let _ = error, !done {
             done = true
-            print("FINAL:\(best)")
+            emit("FINAL:\(best)")
             fileSem.signal()
         }
     }
     _ = fileSem.wait(timeout: .now() + 25.0)
-    if !done { print("FINAL:\(best)") }
+    if !done { emit("FINAL:\(best)") }
     exit(0)
 }
 
@@ -474,16 +599,16 @@ var finished = false
 let task = recognizer.recognitionTask(with: request) { result, error in
     if let r = result {
         latest = r.bestTranscription.formattedString
-        print("PARTIAL:\(latest)")
+        emit("PARTIAL:\(latest)")
         if r.isFinal && !finished {
             finished = true
-            print("FINAL:\(latest)")
+            emit("FINAL:\(latest)")
             doneSem.signal()
         }
     }
     if let _ = error, !finished {
         finished = true
-        print("FINAL:\(latest)")
+        emit("FINAL:\(latest)")
         doneSem.signal()
     }
 }
@@ -492,12 +617,18 @@ engine.prepare()
 do {
     try engine.start()
 } catch {
-    print("ERR:No se pudo abrir el micrófono: \(error.localizedDescription)")
+    emit("ERR:No se pudo abrir el micrófono: \(error.localizedDescription)")
     exit(1)
 }
 
 DispatchQueue.global().async {
-    _ = readLine()
+    if let sp = stopPath {
+        while !FileManager.default.fileExists(atPath: sp) && !finished {
+            Thread.sleep(forTimeInterval: 0.06)
+        }
+    } else {
+        _ = readLine()
+    }
     engine.stop()
     inputNode.removeTap(onBus: 0)
     request.endAudio()
@@ -505,7 +636,7 @@ DispatchQueue.global().async {
         if !finished {
             finished = true
             task.cancel()
-            print("FINAL:\(latest)")
+            emit("FINAL:\(latest)")
             doneSem.signal()
         }
     }
@@ -531,27 +662,38 @@ const MACOS_VOICE_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 "#;
 
 #[cfg(target_os = "macos")]
-const MACOS_VOICE_VER: &str = "v2";
+const MACOS_VOICE_VER: &str = "v3";
 
 /// Transcribes a recorded audio file (m4a/mp4/webm/wav) locally on macOS using `NictalopeVoice.app`
-/// (`SFSpeechURLRecognitionRequest`). Used when a mobile browser (like iOS Safari) sends recorded
-/// audio via `POST /voice` instead of Web Speech API.
+/// (`SFSpeechURLRecognitionRequest`) launched via LaunchServices so TCC uses the helper's `Info.plist`.
 pub fn transcribe_file(path: &std::path::Path, locale: &str) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
-        let bin = ensure_macos_voice_helper()?;
-        let out = Command::new(bin)
-            .args(["--file", &path.to_string_lossy(), locale])
-            .output()
+        let app = ensure_macos_voice_helper()?;
+        let out_file = std::env::temp_dir().join(format!("nictalope-vfile-{}.txt", uuid::Uuid::new_v4().simple()));
+        let status = Command::new("/usr/bin/open")
+            .args(["-n", "-W", "-g"])
+            .arg(&app)
+            .arg("--args")
+            .arg("--out")
+            .arg(&out_file)
+            .arg("--file")
+            .arg(path)
+            .arg(locale)
+            .status()
             .map_err(|e| format!("no se pudo transcribir audio: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        for line in stdout.lines() {
+        let text = std::fs::read_to_string(&out_file).unwrap_or_default();
+        let _ = std::fs::remove_file(&out_file);
+        for line in text.lines() {
             if let Some(f) = line.strip_prefix("FINAL:") {
                 return Ok(f.trim().to_string());
             }
             if let Some(e) = line.strip_prefix("ERR:") {
                 return Err(e.trim().to_string());
             }
+        }
+        if !status.success() {
+            return Err("el helper de voz terminó con error".into());
         }
         Err("no se pudo reconocer texto en el audio".into())
     }
@@ -563,7 +705,7 @@ pub fn transcribe_file(path: &std::path::Path, locale: &str) -> Result<String, S
 }
 
 /// Compiles and caches `<data_dir>/voice/NictalopeVoice.app` with `Info.plist` privacy keys so
-/// macOS TCC prompts cleanly instead of aborting an unbundled `swift` process.
+/// macOS TCC prompts cleanly when launched via LaunchServices (`open -n -W -g`).
 #[cfg(target_os = "macos")]
 fn ensure_macos_voice_helper() -> Result<std::path::PathBuf, String> {
     let base = crate::config::data_dir().join("voice");
@@ -573,7 +715,7 @@ fn ensure_macos_voice_helper() -> Result<std::path::PathBuf, String> {
     let bin = macos.join("nictalope-voice");
     let stamp = base.join("helper.ver");
     if bin.exists() && std::fs::read_to_string(&stamp).ok().as_deref() == Some(MACOS_VOICE_VER) {
-        return Ok(bin);
+        return Ok(app);
     }
     std::fs::create_dir_all(&macos).map_err(|e| format!("no se pudo crear carpeta de voz: {e}"))?;
     std::fs::write(contents.join("Info.plist"), MACOS_VOICE_PLIST)
@@ -593,22 +735,7 @@ fn ensure_macos_voice_helper() -> Result<std::path::PathBuf, String> {
     }
     let _ = Command::new("/usr/bin/codesign").args(["--force", "--deep", "--sign", "-"]).arg(&app).output();
     let _ = std::fs::write(&stamp, MACOS_VOICE_VER);
-    Ok(bin)
-}
-
-fn spawn_native_stt(locale: &str) -> Result<Child, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let bin = ensure_macos_voice_helper()?;
-        let mut cmd = Command::new(bin);
-        cmd.arg(locale).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        cmd.spawn().map_err(|e| format!("no se pudo iniciar el dictado de macOS: {e}"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = locale;
-        Err("Configura [voice] stt_cmd (p. ej. whisper-cli) o usa el micrófono desde la terminal remota.".into())
-    }
+    Ok(app)
 }
 
 #[cfg(test)]

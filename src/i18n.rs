@@ -1364,7 +1364,7 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("voice.speak_replies", "Leer respuestas del agente en voz alta al terminar", "Read agent replies aloud when a turn finishes", "Ler respostas do agente em voz alta ao terminar"),
     ("voice.speak_approvals", "Avisar por voz cuando un agente pida permiso", "Announce permission requests aloud", "Avisar por voz quando um agente pedir permissão"),
     ("voice.auto_send", "Enviar automáticamente al terminar de dictar", "Auto-send prompt when dictation finishes", "Enviar automaticamente ao terminar de ditar"),
-    ("voice.mobile_hint", "En el celular, activa 🔊 arriba y usa 🎙️ en la caja de texto (requiere HTTPS, p. ej. tailscale serve --bg 7681).", "On mobile, toggle 🔊 at the top and tap 🎙️ in the input bar (requires HTTPS, e.g. tailscale serve --bg 7681).", "No celular, ative 🔊 no topo e toque 🎙️ na barra de texto (requer HTTPS, ex. tailscale serve --bg 7681)."),
+    ("voice.mobile_hint", "En el celular, abre Voz desde la barra superior (requiere HTTPS, p. ej. tailscale serve --bg 7681).", "On mobile, open Voice from the top bar (requires HTTPS, e.g. tailscale serve --bg 7681).", "No celular, abra Voz na barra superior (requer HTTPS, ex. tailscale serve --bg 7681)."),
 ];
 
 #[cfg(test)]
