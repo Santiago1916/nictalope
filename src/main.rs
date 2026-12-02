@@ -65,6 +65,7 @@ mod sidebar_rail;
 mod sixel;
 mod state;
 mod stuck;
+mod system_metrics;
 mod themes;
 mod tips;
 mod translucency;

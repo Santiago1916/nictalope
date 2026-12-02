@@ -72,6 +72,8 @@ pub struct Config {
     pub remote: crate::remote::RemoteConfig,
     /// Modo voz: dictado por micrófono y lectura en voz alta de respuestas de agentes. Ver voice.rs.
     pub voice: crate::voice::VoiceConfig,
+    /// Panel lateral de métricas de sistema, RAM, espacio en disco y tiempos. Ver system_metrics.rs.
+    pub system_metrics: crate::system_metrics::SystemMetricsConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -416,6 +418,7 @@ impl Default for Config {
             notes: crate::notes::NotesConfig::default(),
             remote: crate::remote::RemoteConfig::default(),
             voice: crate::voice::VoiceConfig::default(),
+            system_metrics: crate::system_metrics::SystemMetricsConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },

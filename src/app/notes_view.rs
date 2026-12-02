@@ -31,9 +31,9 @@ impl App {
             return;
         }
         if self.notes.open {
-            // Si comparte el panel derecho con el navegador y estaba viéndose el navegador, pasa a Notas.
-            if self.browser_right_open() && !self.inspector_prefer_notes {
-                self.inspector_prefer_notes = true;
+            // Si comparte el panel derecho con otro inspector y no estaba activo, pasa a Notas.
+            if self.other_right_inspector_open(InspectorTab::Notes) && self.inspector_tab != InspectorTab::Notes {
+                self.inspector_tab = InspectorTab::Notes;
                 return;
             }
             self.flush_note();
@@ -50,7 +50,7 @@ impl App {
             return;
         }
         self.notes.open = true;
-        self.inspector_prefer_notes = true;
+        self.inspector_tab = InspectorTab::Notes;
         self.refresh_notes_list(true);
         if let Some(p) = target {
             self.select_note(&p);
@@ -105,7 +105,7 @@ impl App {
             return;
         }
         self.notes.open = true;
-        self.inspector_prefer_notes = true;
+        self.inspector_tab = InspectorTab::Notes;
         self.refresh_notes_list(true);
         self.notes.creating = Some((if project { NoteScope::Project } else { NoteScope::Global }, String::new(), true));
     }
