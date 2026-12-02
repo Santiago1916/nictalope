@@ -2,6 +2,8 @@
 
 ¡Gracias por sumarte! Issues y PRs en español o inglés. Antes de empezar, lee los [principios del proyecto](docs/PRINCIPLES.md) y el [código de conducta](CODE_OF_CONDUCT.md).
 
+> **Contributing in English?** Issues and pull requests are welcome in English or Spanish. Target `develop` (squash merge), follow Conventional Commits (`./scripts/check-commit.sh`), and verify locally with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
+
 ## Preparar el entorno
 
 ```bash
@@ -109,6 +111,21 @@ Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) jun
   - `NICTALOPE_DEMO_ARRANGE=1` (con `NICTALOPE_DEMO_SECOND`) arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
   - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` aíslan la configuración y el estado.
   - `NICTALOPE_DEMO_ACTION` (con `NICTALOPE_DEMO_ACTION_MS`) abre una vista (`reader`, `flight`, `metrics`, `review:archivo:línea:texto`…); `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_READER` les pasan un transcript; `NICTALOPE_DEMO_SETTINGS` (con `NICTALOPE_DEMO_SETTINGS_MS`) abre Ajustes en una pestaña (`design`, `layout`, `colors`, `pet`, `window`, `privacy`, `keys`, `schedule`, `plugins`).
+
+## Idioma del código (Code language policy)
+
+- El **código nuevo, docstrings públicos y comentarios** se escriben en **inglés** (*new code, public docstrings, and comments are written in English*).
+- Los comentarios existentes en español en módulos del núcleo se migran de forma progresiva; no mezcles traducciones no relacionadas dentro de PRs de `fix:` o `feat:`.
+
+## Política de revisión de seguridad (Security review policy)
+
+Los cambios que toquen módulos sensibles o superficies de ejecución requieren completar el bloque **Revisión de seguridad** de la plantilla de PR y contar con revisión humana explícita del mantenedor antes de fusionarse (ver [SECURITY.md](SECURITY.md) y [.github/CODEOWNERS](.github/CODEOWNERS)):
+
+- Canales locales, hooks de agentes y API: `src/bridge.rs`, `src/ide.rs`, `src/api.rs`, `src/cauce.rs`
+- Daemon y ciclo de vida de procesos: `src/daemon.rs`, `src/daemon/`
+- Plugins, integración de plataforma, actualizaciones y verificación: `src/plugins.rs`, `src/platform.rs`, `src/updates.rs`, `src/verify.rs`
+- Cualquier bloque `unsafe` o nueva invocación con `Command::new`
+- Workflows de CI/CD y release: `.github/workflows/`
 
 ## Prueba de humo de la interfaz
 
