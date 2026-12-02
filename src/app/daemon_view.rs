@@ -224,13 +224,13 @@ impl App {
 
     /// Al cerrar la ventana: lo que va al estado guardado solo se desconecta (soltar el panel ya
     /// lo hace); lo demás se mata ahora, esperando la respuesta (la app está por terminar).
-    pub(super) fn daemon_on_exit(&mut self) {
+    pub(super) fn daemon_on_exit(&mut self, keep_session: bool) {
         #[cfg(unix)]
         {
             let saved: Vec<u64> =
                 self.tabs.iter().flat_map(|t| leaves(&t.root)).filter_map(|id| self.panes.get(&id)?.daemon_id).collect();
             let all: Vec<u64> = self.panes.values().filter_map(|p| p.daemon_id).collect();
-            for id in to_kill_on_exit(self.cfg.terminal.restore_sessions, &saved, &all) {
+            for id in to_kill_on_exit(keep_session, &saved, &all) {
                 crate::daemon::kill(id);
             }
         }

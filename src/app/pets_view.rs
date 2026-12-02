@@ -296,6 +296,7 @@ impl App {
                 self.update_install_rx = None;
             }
             Some(UpdateAction::Restart(target)) => {
+                self.close_force_keep();
                 self.save_state(true);
                 match updates::relaunch(&target) {
                     Ok(()) => self.ctx.send_viewport_cmd(ViewportCommand::Close),
