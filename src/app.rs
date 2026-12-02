@@ -568,9 +568,15 @@ impl App {
 
     fn restore_node(&mut self, node: &SavedNode, focused: &mut Option<PaneId>, restored: &mut usize) -> Option<Node> {
         match node {
-            SavedNode::Leaf { cwd, command, agent, session_id, focused: f, profile, daemon } => {
+            SavedNode::Leaf { cwd, command, agent, session_id, focused: f, profile, claude_dir, daemon } => {
                 // Siguió vivo en el daemon: vuelve a su lugar tal como estaba (sin `--resume`).
                 if let Some(id) = daemon.as_ref().and_then(|d| self.daemon_attach(d, command, session_id, profile)) {
+                    if let Some(dir) = claude_dir
+                        && let Some(p) = self.panes.get_mut(&id)
+                        && p.claude_dir.is_none()
+                    {
+                        p.claude_dir = Some(dir.clone());
+                    }
                     if *f {
                         *focused = Some(id);
                     }
@@ -583,7 +589,13 @@ impl App {
                 };
                 *restored += cmd.is_some() as usize;
                 let cwd = cwd.clone().filter(|c| c.is_dir());
-                let id = self.spawn_pane(cwd, cmd.as_deref(), self.grid_size(self.last_area), profile.clone())?;
+                let id = self.spawn_pane_with_claude_dir(
+                    cwd,
+                    cmd.as_deref(),
+                    self.grid_size(self.last_area),
+                    profile.clone(),
+                    claude_dir.clone(),
+                )?;
                 if *f {
                     *focused = Some(id);
                 }
@@ -626,6 +638,10 @@ impl App {
                     .and_then(|p| p.claude.as_ref())
                     .and_then(|c| c.session_id.clone())
                     .or_else(|| pane.and_then(|p| p.session_id.clone()));
+                let claude_dir = proc
+                    .and_then(|p| p.claude.as_ref())
+                    .and_then(|c| c.claude_dir.clone())
+                    .or_else(|| pane.and_then(|p| p.claude_dir.clone()));
                 SavedNode::Leaf {
                     cwd: proc.and_then(|p| p.cwd.clone()),
                     command: pane.and_then(|p| p.command.clone()),
@@ -633,6 +649,7 @@ impl App {
                     session_id,
                     focused: *id == focused,
                     profile: pane.and_then(|p| p.profile.clone()),
+                    claude_dir,
                     daemon: pane.and_then(daemon_view::saved_ref),
                 }
             }
@@ -671,6 +688,17 @@ impl App {
         size: (usize, usize),
         profile: Option<String>,
     ) -> Option<PaneId> {
+        self.spawn_pane_with_claude_dir(cwd, command, size, profile, None)
+    }
+
+    fn spawn_pane_with_claude_dir(
+        &mut self,
+        cwd: Option<PathBuf>,
+        command: Option<&str>,
+        size: (usize, usize),
+        profile: Option<String>,
+        claude_dir_override: Option<PathBuf>,
+    ) -> Option<PaneId> {
         let prof = match profile.as_deref() {
             Some(name) => profiles::by_name(&self.cfg, name).cloned(),
             None => profiles::for_cwd(&self.cfg, cwd.as_deref()).cloned(),
@@ -684,6 +712,13 @@ impl App {
         }
         let command = inj.as_ref().map(|i| i.command.as_str()).or(command);
         let mut extra_env = inj.as_ref().map(|i| i.env.clone()).unwrap_or_default();
+        // Si el panel se restauró con otra cuenta de Claude (`CLAUDE_CONFIG_DIR`) sin perfil,
+        // conservamos su carpeta de cuenta para no caer en la cuenta por defecto (~/.claude).
+        if let Some(dir) = claude_dir_override.as_ref()
+            && profiles::claude_dir(prof.as_ref()).is_none()
+        {
+            extra_env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+        }
         // El entorno que declaran los plugins activos (`env` en plugin.toml).
         extra_env.extend(crate::plugins::env_of(&self.plugins.list));
         // Canal de los hooks: cualquier agente del panel puede avisarle a nictalope. Cada panel lleva
@@ -715,6 +750,9 @@ impl App {
         let mcp_servers = inj.as_ref().map(|i| i.servers.clone()).unwrap_or_default();
         match Pane::spawn(id, &self.cfg, cwd, command, size, prof.as_ref(), extra_env, self.tx.clone(), self.ctx.clone()) {
             Ok(mut p) => {
+                if p.claude_dir.is_none() {
+                    p.claude_dir = claude_dir_override;
+                }
                 p.mcp_servers = mcp_servers;
                 self.daemon_note_local(&p);
                 self.panes.insert(id, p);
@@ -1112,6 +1150,21 @@ impl App {
             }
         }
         while let Ok(snap) = self.mon_rx.try_recv() {
+            for (id, pr) in &snap.panes {
+                if pr.agent == Some("claude")
+                    && let Some(claude) = pr.claude.as_ref()
+                    && let Some(pane) = self.panes.get_mut(id)
+                {
+                    if let Some(sid) = claude.session_id.as_ref()
+                        && (pane.session_id.is_none() || pane.hook.is_none())
+                    {
+                        pane.session_id = Some(sid.clone());
+                    }
+                    if let Some(dir) = claude.claude_dir.as_ref() {
+                        pane.claude_dir = Some(dir.clone());
+                    }
+                }
+            }
             self.procs = snap.panes;
             self.rss_kb = snap.rss_kb;
         }
