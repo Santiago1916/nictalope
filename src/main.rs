@@ -1,4 +1,4 @@
-// En Windows, sin ventana de consola detrás de la app.
+// On Windows, hide the console window behind the app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use eframe::egui;
@@ -15,7 +15,7 @@ mod browser;
 mod budget;
 mod cauce;
 mod checkpoints;
-// Solo para activar sus fuentes de emoji (ver Cargo.toml).
+// Only to enable its emoji fonts (see Cargo.toml).
 use epaint as _;
 
 mod composer;
@@ -76,7 +76,7 @@ mod welcome;
 mod workflows;
 
 fn main() -> eframe::Result {
-    // `nictalope --export-icon icono.png 512` genera el ícono (.png, .ico o .bmp); lo usan los instaladores.
+    // `nictalope --export-icon icon.png 512` generates the icon (.png, .ico, or .bmp); used by installers.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--export-icon") {
         let path = args.get(2).cloned().unwrap_or_else(|| "icon.bmp".into());
@@ -91,30 +91,30 @@ fn main() -> eframe::Result {
         res.expect("no se pudo escribir el ícono");
         return Ok(());
     }
-    // Lado del agente: hooks de Claude, Codex, agy y opencode, y el statusLine de Claude (corren dentro de la sesión, sin ventana).
+    // Agent side: hooks for Claude, Codex, agy, and opencode, plus Claude's statusLine (run inside the session, headless).
     if args.get(1).map(String::as_str) == Some("hook") {
         std::process::exit(bridge::hook_cli(&args[2..]));
     }
-    // API para los agentes: `nictalope split|send|read-screen|notify|list` (ver docs/API.md).
+    // API for agents: `nictalope split|send|read-screen|notify|list` (see docs/API.md).
     if let Some(cmd) = args.get(1).filter(|c| api::COMMANDS.contains(&c.as_str())) {
         std::process::exit(api::cli(cmd, &args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("statusline") {
         std::process::exit(bridge::statusline_cli());
     }
-    // `nictalope secret set <nombre>` (lee el valor de la entrada estándar), `secret list`, `secret rm <nombre>`.
+    // `nictalope secret set <name>` (reads the value from stdin), `secret list`, `secret rm <name>`.
     if args.get(1).map(String::as_str) == Some("secret") {
         std::process::exit(secret_cli(&args[2..]));
     }
-    // `nictalope plugin list | add <ruta|url> [--yes] | approve <nombre> | revoke <nombre> | remove <nombre>`.
+    // `nictalope plugin list | add <path|url> [--yes] | approve <name> | revoke <name> | remove <name>`.
     if args.get(1).map(String::as_str) == Some("plugin") {
         std::process::exit(plugins::cli(&args[2..]));
     }
-    // `nictalope schedule list | run <nombre>`: los activadores programados (ver schedule.rs).
+    // `nictalope schedule list | run <name>`: scheduled triggers (see schedule.rs).
     if args.get(1).map(String::as_str) == Some("schedule") {
         std::process::exit(schedule::cli(&args[2..]));
     }
-    // `nictalope daemon run | list | kill <id> | stop`: el dueño de los PTY (ver daemon.rs).
+    // `nictalope daemon run | list | kill <id> | stop`: PTY owner (see daemon.rs).
     if args.get(1).map(String::as_str) == Some("daemon") {
         std::process::exit(daemon::cli(&args[2..]));
     }
@@ -125,10 +125,10 @@ fn main() -> eframe::Result {
 
     updates::cleanup_old_binary();
     scrub_host_agent_env();
-    // TERM / COLORTERM para los procesos hijos.
+    // TERM / COLORTERM for child processes.
     alacritty_terminal::tty::setup_env();
 
-    // Migra tema/mascotas de un state.json viejo antes de leer o crear config.toml.
+    // Migrate theme/pets from an older state.json before reading or creating config.toml.
     let _ = state::load();
     let cfg = config::load(None).unwrap_or_default();
     let mut viewport = egui::ViewportBuilder::default()
@@ -138,11 +138,11 @@ fn main() -> eframe::Result {
         .with_drag_and_drop(true)
         .with_min_inner_size([480.0, 320.0]);
     if translucency::init(&cfg.window) {
-        // Fondo translúcido: la ventana tiene que nacer transparente (no se cambia en caliente).
+        // Translucent background: the window must be created transparent (cannot be toggled at runtime).
         viewport = viewport.with_transparent(true);
     }
     if platform::IS_MAC {
-        // macOS: contenido debajo de la barra de título transparente (los botones quedan sobre el sidebar).
+        // macOS: content extends under the transparent titlebar (window buttons sit over the sidebar).
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     }
     let options = eframe::NativeOptions {
@@ -152,15 +152,15 @@ fn main() -> eframe::Result {
     eframe::run_native("nictalope", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
 }
 
-/// Si nictalope se abre desde dentro de una sesión de Claude Code (p. ej. `./nictalope` en su
-/// terminal), hereda sus marcadores internos y los `claude` de los paneles se creen "sesiones
-/// hijas": no guardan transcript (sin tokens ni retomado) y no ponen título. Se limpian antes
-/// de abrir cualquier shell. Lo que tengas en tu .zshrc se vuelve a cargar en cada panel.
+/// If nictalope is launched from inside a Claude Code session (e.g. `./nictalope` in its
+/// terminal), it inherits internal markers and `claude` instances inside panes think they are
+/// "child sessions": they skip saving transcripts (no tokens or resume) and don't set a title.
+/// Clear them before spawning any shell. Anything in your .zshrc is reloaded per pane.
 fn scrub_host_agent_env() {
-    // Las marcas de «estoy dentro de una sesión de Claude» nunca deben llegar a los paneles: con
-    // ellas el Claude de adentro se cree un subproceso y no guarda su conversación.
+    // Markers indicating "running inside a Claude session" must never reach panes: with them,
+    // Claude inside a pane assumes it's a subprocess and does not persist its conversation.
     for k in ["CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"] {
-        // Seguro: corre al inicio de main, antes de crear cualquier hilo.
+        // SAFETY: runs at the start of main, before spawning any threads.
         unsafe { std::env::remove_var(k) };
     }
     if std::env::var_os("CLAUDECODE").is_none() {
@@ -172,7 +172,7 @@ fn scrub_host_agent_env() {
         .filter(|k| k.starts_with("CLAUDE") || host_only.contains(&k.as_str()))
         .collect();
     for k in keys {
-        // Seguro: corre al inicio de main, antes de crear cualquier hilo.
+        // SAFETY: runs at the start of main, before spawning any threads.
         unsafe { std::env::remove_var(&k) };
     }
 }

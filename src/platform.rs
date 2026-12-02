@@ -1,11 +1,11 @@
-//! Todo lo que cambia entre macOS, Linux y Windows, en un solo lugar.
+//! Platform-specific differences across macOS, Linux, and Windows in one place.
 
 use std::path::Path;
 use std::process::Command;
 
 pub const IS_MAC: bool = cfg!(target_os = "macos");
 
-/// Fuentes monoespaciadas del sistema, en orden de preferencia.
+/// System monospace fonts, in order of preference.
 pub fn mono_fonts() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
         &["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc"]
@@ -23,7 +23,7 @@ pub fn mono_fonts() -> &'static [&'static str] {
     }
 }
 
-/// Fuentes de respaldo para los símbolos que usan los agentes (⏺ ✻ ⎿ ◐ ...).
+/// Fallback fonts for symbols used by agents (⏺ ✻ ⎿ ◐ ...).
 pub fn symbol_fonts() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
         &["/System/Library/Fonts/Apple Symbols.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"]
@@ -39,8 +39,8 @@ pub fn symbol_fonts() -> &'static [&'static str] {
     }
 }
 
-/// Valida un destino para [`open`]: solo esquemas seguros (`http://`, `https://`, `mailto:`,
-/// `file://`) o rutas locales existentes, sin caracteres de control ni inyección de opciones (`-`).
+/// Validates a target for [`open`]: only safe schemes (`http://`, `https://`, `mailto:`,
+/// `file://`) or existing local paths, with no control characters or flag injection (`-`).
 fn sanitize_open_target(target: &str) -> Option<String> {
     let target = target.trim();
     if target.is_empty() || target.chars().any(char::is_control) {
@@ -79,13 +79,13 @@ fn open_windows(target: &str) {
     const SW_SHOWNORMAL: i32 = 1;
     let op: Vec<u16> = "open\0".encode_utf16().collect();
     let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: `op` y `file` son cadenas UTF-16 terminadas en NUL; los punteros nulos son válidos.
+    // SAFETY: `op` and `file` are NUL-terminated UTF-16 strings; null pointers are valid.
     unsafe {
         ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
     }
 }
 
-/// Abre una URL o un archivo con la app predeterminada.
+/// Opens a URL or file with the default application.
 pub fn open(target: &str) {
     let Some(safe) = sanitize_open_target(target) else {
         return;
@@ -104,8 +104,8 @@ pub fn open(target: &str) {
     }
 }
 
-/// Abre `archivo:línea:columna`: con el comando de `[terminal] editor` si hay uno, si no con
-/// VS Code, Cursor o Zed (que saben saltar a la línea), y si no con la app del sistema.
+/// Opens `file:line:column`: uses `[terminal] editor` if configured, otherwise VS Code, Cursor, or
+/// Zed (which support jumping to a line), and falls back to the system default app.
 pub fn open_at(path: &Path, line: Option<u32>, col: Option<u32>, editor: Option<&str>) {
     let file = path.to_string_lossy().to_string();
     let (l, c) = (line.unwrap_or(1).to_string(), col.unwrap_or(1).to_string());
@@ -133,8 +133,8 @@ pub fn open_at(path: &Path, line: Option<u32>, col: Option<u32>, editor: Option<
     open(&file);
 }
 
-/// El comando de un editor aunque no esté en el PATH: VS Code y Cursor no instalan `code` / `cursor`
-/// solos, pero lo traen dentro de la app.
+/// Resolves an editor CLI even when it is not on PATH: VS Code and Cursor do not install `code` /
+/// `cursor` automatically, but bundle them inside the app.
 fn editor_cli(bin: &str) -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     if let Some(p) = which(bin) {
@@ -157,7 +157,7 @@ fn editor_cli(bin: &str) -> Option<std::path::PathBuf> {
     roots.iter().flat_map(|r| inside.iter().map(move |i| r.join(i))).find(|p| p.is_file())
 }
 
-/// Abre un archivo de texto en el editor del sistema.
+/// Opens a text file in the system editor.
 pub fn open_text(path: &Path) {
     let _ = if cfg!(target_os = "macos") {
         Command::new("open").arg("-t").arg(path).spawn()
@@ -168,35 +168,35 @@ pub fn open_text(path: &Path) {
     };
 }
 
-/// Texto que sale de la app (aviso del sistema, push): sin caracteres de control y con los secretos
-/// tapados. Lo que llega acá puede venir de un panel (título por OSC 2, comando por OSC 133, el
-/// pedido de un agente), así que nunca se mete en un script: va como dato aparte.
+/// Sanitizes outbound text (desktop notification, push): strips control characters and redacts
+/// secrets. Inputs may come from a pane (OSC 2 title, OSC 133 command, agent request), so they are
+/// never interpolated into a script—always passed separately as data.
 pub fn outgoing(s: &str) -> String {
     crate::secrets_guard::redact(&s.chars().filter(|c| !c.is_control()).collect::<String>())
 }
 
-/// El texto del aviso flotante de `nictalope notify`: limpio como la notificación del sistema
-/// (sin caracteres de control y con los secretos tapados).
+/// Formats the toast text for `nictalope notify`: sanitized like a desktop notification (no control
+/// characters, secrets redacted).
 pub fn notify_toast(title: &str, body: &str) -> String {
     if body.is_empty() { outgoing(title) } else { format!("{} — {}", outgoing(title), outgoing(body)) }
 }
 
-/// El script de AppleScript es fijo: el título y el cuerpo llegan como argumentos (`argv`).
+/// Fixed AppleScript: title and body are passed as arguments (`argv`).
 const MAC_NOTIFY: [&str; 3] = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
 
-/// El script de PowerShell es fijo: el título y el cuerpo llegan por variables de entorno.
+/// Fixed PowerShell script: title and body are passed via environment variables.
 const WINDOWS_NOTIFY: &str = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
      $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
      $x = $t.GetElementsByTagName('text'); $x[0].AppendChild($t.CreateTextNode($env:NT_TITLE)) > $null; $x[1].AppendChild($t.CreateTextNode($env:NT_BODY)) > $null; \
      [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))";
 
-/// El comando del aviso en cada sistema: programa, argumentos y variables de entorno.
+/// Notification command for each OS: program, arguments, and environment variables.
 fn notify_command(os: &str, title: &str, body: &str) -> (&'static str, Vec<String>, Vec<(&'static str, String)>) {
     let (title, body) = (outgoing(title), outgoing(body));
     match os {
         "macos" => {
             let mut args: Vec<String> = MAC_NOTIFY.iter().flat_map(|l| ["-e".to_string(), l.to_string()]).collect();
-            // `--`: un título que empieza con `-e` es un argumento, no otra línea del script.
+            // `--`: ensures a title starting with `-e` is treated as an argument, not another script line.
             args.extend(["--".to_string(), title, body]);
             ("osascript", args, Vec::new())
         }
@@ -204,12 +204,12 @@ fn notify_command(os: &str, title: &str, body: &str) -> (&'static str, Vec<Strin
             let args = ["-NoProfile", "-WindowStyle", "Hidden", "-Command", WINDOWS_NOTIFY].map(String::from).to_vec();
             ("powershell", args, vec![("NT_TITLE", title), ("NT_BODY", body)])
         }
-        // `--`: un título que empieza con guion no es una opción.
+        // `--`: ensures a title starting with a dash is not treated as a flag.
         _ => ("notify-send", vec!["--app-name=nictalope".into(), "--".into(), title, body], Vec::new()),
     }
 }
 
-/// Notificación de escritorio.
+/// Sends a desktop notification.
 pub fn notify(title: &str, body: &str) {
     let os = if cfg!(target_os = "macos") {
         "macos"
@@ -222,12 +222,12 @@ pub fn notify(title: &str, body: &str) {
     let _ = Command::new(program).args(args).envs(envs).spawn();
 }
 
-/// Lee texto del portapapeles (para Ctrl+Shift+V en Linux y Windows; en macOS llega como evento).
+/// Reads text from the clipboard (for Ctrl+Shift+V on Linux and Windows; macOS delivers it as an event).
 pub fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
-/// Comando para actualizar una instalación hecha desde el código.
+/// Command to update an installation built from source.
 pub fn update_command(repo_dir: &str) -> String {
     if cfg!(windows) {
         format!("cd \"{repo_dir}\"; git pull; .\\scripts\\install.ps1")
@@ -236,7 +236,7 @@ pub fn update_command(repo_dir: &str) -> String {
     }
 }
 
-/// `curl` viene con macOS, Linux y Windows 10+.
+/// `curl` ships with macOS, Linux, and Windows 10+.
 pub fn curl() -> &'static str {
     if cfg!(windows) {
         "curl.exe"
@@ -247,7 +247,7 @@ pub fn curl() -> &'static str {
     }
 }
 
-/// Dónde puede estar `gh` (desde el Dock/menú de apps no siempre está el PATH del shell).
+/// Candidate paths for `gh` (launching from the Dock/app menu may lack the shell's PATH).
 pub fn gh_candidates() -> &'static [&'static str] {
     if cfg!(windows) {
         &["gh.exe", "C:\\Program Files\\GitHub CLI\\gh.exe"]
@@ -256,8 +256,8 @@ pub fn gh_candidates() -> &'static [&'static str] {
     }
 }
 
-/// `node` para integraciones como cauce. Desde el Dock o el menú de apps no siempre está el PATH
-/// del shell, así que también se buscan nvm, Volta, fnm y Homebrew.
+/// Resolves `node` for integrations like cauce. Launching from the Dock or app menu may lack the
+/// shell's PATH, so nvm, Volta, fnm, and Homebrew locations are also checked.
 pub fn node() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     let exe = if cfg!(windows) { "node.exe" } else { "node" };
@@ -277,7 +277,7 @@ pub fn node() -> Option<std::path::PathBuf> {
             .chain([home.join(".volta/bin").join(exe)])
             .filter(|p| p.is_file())
             .collect();
-    // nvm: la versión más nueva instalada.
+    // nvm: newest installed version.
     if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
         let mut versions: Vec<PathBuf> =
             rd.filter_map(|e| e.ok()).map(|e| e.path().join("bin").join(exe)).filter(|p| p.is_file()).collect();
@@ -287,8 +287,8 @@ pub fn node() -> Option<std::path::PathBuf> {
     found.into_iter().next()
 }
 
-/// Busca un ejecutable (p. ej. `claude`) en el PATH y en las carpetas habituales de nvm, Volta,
-/// Homebrew y `~/.local/bin`, porque desde el Dock o el menú de apps no siempre está el PATH del shell.
+/// Looks up an executable (e.g. `claude`) on PATH and in common nvm, Volta, Homebrew, and
+/// `~/.local/bin` directories, since launching from the Dock or app menu may lack the shell's PATH.
 pub fn which(name: &str) -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
@@ -322,14 +322,14 @@ pub fn which(name: &str) -> Option<std::path::PathBuf> {
     found.into_iter().next()
 }
 
-/// Los argumentos de `curl` para el push. El cuerpo no va acá: sale por la entrada estándar
-/// (`--data-binary @-`), así un texto que empieza con `@` no hace que curl suba un archivo.
+/// `curl` arguments for push notifications. The body is not passed here: it goes via stdin
+/// (`--data-binary @-`), so a body starting with `@` never makes curl upload a file.
 fn push_args(url: &str, title: &str) -> Vec<String> {
     let title = outgoing(title);
     ["-fsS", "-m", "8", "-H", &format!("Title: {title}"), "--data-binary", "@-", "--", url].map(String::from).to_vec()
 }
 
-/// Aviso al celular por HTTP (ntfy u otro servicio que acepte un POST con texto). Opt-in.
+/// Sends a mobile push notification over HTTP (ntfy or any service accepting a plain-text POST). Opt-in.
 pub fn push(url: &str, title: &str, body: &str) {
     if url.is_empty() || !url.starts_with("https://") {
         return;
@@ -354,7 +354,7 @@ pub fn push(url: &str, title: &str, body: &str) {
 mod tests {
     use super::*;
 
-    /// Textos que intentan salirse de las comillas de cada lenguaje.
+    /// Payloads attempting to break out of quotes in each scripting language.
     const EVIL: &[&str] = &[
         "x\" & (do shell script \"touch /tmp/pwn\") & \"",
         "x\\\" & (do shell script \"touch /tmp/pwn\") & \\\"",
@@ -370,7 +370,7 @@ mod tests {
             let (program, args, envs) = notify_command("macos", evil, evil);
             assert_eq!(program, "osascript");
             assert!(envs.is_empty());
-            // El script es siempre el mismo; el texto queda en los dos últimos argumentos, tal cual.
+            // The script is always identical; the text stays verbatim in the last two arguments.
             let script: Vec<&str> = args.iter().skip(1).step_by(2).take(3).map(String::as_str).collect();
             assert_eq!(script, MAC_NOTIFY);
             assert_eq!(&args[6..], ["--".to_string(), evil.to_string(), evil.to_string()]);
@@ -387,7 +387,7 @@ mod tests {
             assert!(!args.iter().any(|a| a.contains("calc") || a.contains("pwn")), "{args:?}");
             assert_eq!(envs, vec![("NT_TITLE", evil.to_string()), ("NT_BODY", "cuerpo".to_string())]);
         }
-        // El script lee las variables, no tiene texto propio entre comillas que se pueda cerrar.
+        // The script reads env vars and embeds no quoted user text that could be escaped.
         assert!(
             WINDOWS_NOTIFY.contains("CreateTextNode($env:NT_TITLE)") && WINDOWS_NOTIFY.contains("CreateTextNode($env:NT_BODY)")
         );
@@ -424,7 +424,7 @@ mod tests {
     fn push_body_goes_by_stdin() {
         let args = push_args("https://ntfy.sh/tema", "nictalope\r\nX-Evil: 1");
         assert_eq!(args[4], "Title: nictalopeX-Evil: 1");
-        // Un cuerpo `@/etc/passwd` nunca es un argumento: curl lee el cuerpo de la entrada estándar.
+        // A `@/etc/passwd` body is never passed as an argument: curl reads the body from stdin.
         assert_eq!(&args[5..], ["--data-binary", "@-", "--", "https://ntfy.sh/tema"]);
         assert!(!args.iter().any(|a| a == "-d"));
     }
@@ -455,7 +455,7 @@ mod tests {
         ] {
             assert!(sanitize_open_target(bad).is_none(), "no debería aceptar {bad:?}");
         }
-        // Una ruta local existente se acepta.
+        // An existing local path is accepted.
         let tmp = std::env::temp_dir().join(format!("nictalope-open-{}.txt", uuid::Uuid::new_v4().simple()));
         std::fs::write(&tmp, "ok").unwrap();
         let s = tmp.to_string_lossy().into_owned();
@@ -463,7 +463,7 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
-    /// El mecanismo de verdad: `osascript` devuelve el argumento tal cual, sin interpretarlo.
+    /// End-to-end check: `osascript` returns the argument verbatim without evaluating it.
     #[cfg(target_os = "macos")]
     #[test]
     fn osascript_keeps_arguments_as_data() {
