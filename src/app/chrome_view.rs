@@ -179,6 +179,7 @@ impl App {
         let mut toggle_notes = false;
         let mut toggle_browser = false;
         let mut toggle_remote = false;
+        let mut toggle_voice = false;
         {
             let Some(p) = self.panes.get(&id) else { return };
             let proc = self.procs.get(&id);
@@ -216,6 +217,46 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     self.awake_indicator(ui);
                     {
+                        let listening = self.voice_listening();
+                        let speaking_on = self.voice_speaking_on();
+                        let col = if listening {
+                            kit.danger
+                        } else if speaking_on {
+                            self.ui.accent
+                        } else {
+                            self.ui.text
+                        };
+                        let fill = if listening {
+                            kit.danger.gamma_multiply(0.18)
+                        } else if speaking_on {
+                            self.ui.accent.gamma_multiply(0.18)
+                        } else {
+                            lift(self.ui.surface, 0.04)
+                        };
+                        let stroke = if listening {
+                            Stroke::new(1.0, kit.danger.gamma_multiply(0.7))
+                        } else if speaking_on {
+                            Stroke::new(1.0, self.ui.accent.gamma_multiply(0.6))
+                        } else {
+                            Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22))
+                        };
+                        let icon = if listening {
+                            "●"
+                        } else if speaking_on {
+                            "◉"
+                        } else {
+                            "◎"
+                        };
+                        let btn = egui::Button::new(RichText::new(format!("{icon} {}", t("voice.title"))).size(12.0).color(col))
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(CornerRadius::same(5))
+                            .min_size(vec2(0.0, 22.0));
+                        if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t("voice.status_tip")).clicked() {
+                            toggle_voice = true;
+                        }
+                    }
+                    {
                         let on = self.remote_active();
                         let clients = self.remote_clients();
                         let col = if on { self.ui.accent } else { self.ui.text };
@@ -226,9 +267,9 @@ impl App {
                             Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22))
                         };
                         let lbl = if on && clients > 0 {
-                            format!("📱 {} · {clients}", t("remote.title"))
+                            format!("◈ {} · {clients}", t("remote.title"))
                         } else {
-                            format!("📱 {}", t("remote.title"))
+                            format!("◇ {}", t("remote.title"))
                         };
                         let btn = egui::Button::new(RichText::new(lbl).size(12.0).color(col))
                             .fill(fill)
@@ -327,6 +368,9 @@ impl App {
         }
         if toggle_remote {
             self.toggle_remote_modal();
+        }
+        if toggle_voice {
+            self.toggle_voice_modal();
         }
     }
 

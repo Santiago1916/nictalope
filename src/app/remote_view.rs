@@ -63,6 +63,12 @@ impl App {
         self.remote.server.as_ref().map(|s| s.client_count()).unwrap_or(0)
     }
 
+    pub(super) fn remote_broadcast_voice(&self, payload: String) {
+        if let Some(srv) = &self.remote.server {
+            srv.publish_voice(payload);
+        }
+    }
+
     pub(super) fn toggle_remote_modal(&mut self) {
         self.remote.modal_open = !self.remote.modal_open;
         if self.remote.modal_open {
@@ -283,6 +289,8 @@ impl App {
             "type": "state",
             "read_only": ro,
             "allow_spawn": spawn,
+            "voice_locale": self.voice_locale(),
+            "voice_auto_send": self.voice_auto_send(),
             "panes": panes_json,
             "approvals": approvals_json,
             "launchers": launchers_json,

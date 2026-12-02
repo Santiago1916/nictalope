@@ -56,6 +56,8 @@ if [[ "$OS" == "Darwin" ]]; then
   <!-- Sin App Nap: si macOS la duerme, deja de leer la salida de los agentes. -->
   <key>NSAppSleepDisabled</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>nictalope usa el micrófono para dictar prompts a tus agentes de IA.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>nictalope usa el reconocimiento de voz para transcribir lo que dictas.</string>
 </dict>
 </plist>
 PLIST
