@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.6.0](https://github.com/Santiago1916/nictalope/compare/v0.5.0...v0.6.0) (2026-12-02)
+
+
+### Añadido
+
+* **updates:** add opt-in in-app updater with SHA-256 verification ([#93](https://github.com/Santiago1916/nictalope/issues/93)) ([43f20e2](https://github.com/Santiago1916/nictalope/commit/43f20e250ce4457c1fd49ec73cb5e217cb467b51))
+
+
+### Corregido
+
+* **ide:** create lock file atomically with 0600 mode and 0700 dir ([613b306](https://github.com/Santiago1916/nictalope/commit/613b306c6016ce6aaff049594c82789bc8d39cf8))
+* **install:** rename prebuilt binary override to avoid NICTALOPE_BIN ([613b306](https://github.com/Santiago1916/nictalope/commit/613b306c6016ce6aaff049594c82789bc8d39cf8))
+* **security:** harden cauce, platform::open, ide, api and plugins ([afccb1e](https://github.com/Santiago1916/nictalope/commit/afccb1e0cafbf49374a9a3ff28efc6173ee28587))
+
+
+### Documentación
+
+* clarify Linux and Windows beta status in README ([613b306](https://github.com/Santiago1916/nictalope/commit/613b306c6016ce6aaff049594c82789bc8d39cf8))
+* convert screenshots in docs/img to webp ([#90](https://github.com/Santiago1916/nictalope/issues/90)) ([47673fa](https://github.com/Santiago1916/nictalope/commit/47673fa6eb8788db3ee18d022702b5aa3d980573))
+* **core:** translate docstrings and comments to English (wave 1) ([#95](https://github.com/Santiago1916/nictalope/issues/95)) ([ad74ca8](https://github.com/Santiago1916/nictalope/commit/ad74ca8da600c8f7a12d5da194b2d823394773ec))
+
 ## [0.5.0](https://github.com/Santiago1916/nictalope/compare/v0.4.0...v0.5.0) (2026-12-01)
 
 
