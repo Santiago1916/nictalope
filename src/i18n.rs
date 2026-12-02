@@ -186,6 +186,8 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("sysmetrics.title", "Métricas y espacio", "Metrics & storage", "Métricas e espaço"),
     ("sysmetrics.status_tip", "Mostrar u ocultar el panel lateral de consumo, RAM, disco y tiempos", "Toggle the live system, RAM, disk, and session metrics panel", "Mostrar ou ocultar o painel lateral de consumo, RAM, disco e tempos"),
     ("sysmetrics.refresh", "Actualizar disco y procesos", "Refresh disk & processes", "Atualizar disco e processos"),
+    ("sysmetrics.move_left", "Mover panel a la izquierda", "Move panel to the left", "Mover painel para a esquerda"),
+    ("sysmetrics.move_right", "Mover panel a la derecha", "Move panel to the right", "Mover painel para a direita"),
     ("sysmetrics.open_costs", "Costos ⌘⇧U", "Costs ⌘⇧U", "Custos ⌘⇧U"),
     ("sysmetrics.open_costs_tip", "Abrir el panel completo de tokens y costos de agentes", "Open full agent tokens & cost analytics", "Abrir o painel completo de tokens e custos dos agentes"),
     ("sysmetrics.ram", "RAM usada", "RAM used", "RAM usada"),
