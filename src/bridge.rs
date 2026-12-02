@@ -1,17 +1,18 @@
-//! Puente con los agentes: los hooks y el statusLine de Claude Code le avisan a nictalope lo que
-//! pasa en cada sesión, por un canal local (`127.0.0.1`, con un token secreto **por panel**).
+//! Agent bridge: Claude Code hooks and statusLine notify nictalope of what happens in each
+//! session over a local channel (`127.0.0.1`, authenticated with a **per-pane** secret token).
 //!
-//! - `nictalope hook <Evento>` lo corre Claude: lee el JSON del hook por la entrada estándar, lo
-//!   manda a la app y, si es `PermissionRequest`, espera la decisión del sidebar y la imprime.
-//!   Codex, agy y opencode llaman a `nictalope hook --agent <x> <Evento>`: ver `agent_bridge.rs`.
-//! - `nictalope statusline` recibe el JSON del statusLine (cuotas, costo, contexto), lo manda a la
-//!   app y ejecuta el statusLine que tenías configurado, para que siga igual.
-//! - `nictalope split|send|read-screen|notify|list` usan el mismo canal, de ida y vuelta: ver `api.rs`.
-//! - Al lanzar `claude`, nictalope agrega `--settings <archivo>` con esos hooks: tu
-//!   `settings.json` no se toca.
+//! - `nictalope hook <Event>` is invoked by Claude: reads the hook JSON from stdin, forwards it
+//!   to the app, and for `PermissionRequest` waits for the sidebar decision and prints it.
+//!   Codex, agy, and opencode invoke `nictalope hook --agent <x> <Event>`: see `agent_bridge.rs`.
+//! - `nictalope statusline` receives the statusLine JSON (quotas, cost, context), forwards it to
+//!   the app, and runs the user's configured statusLine so it keeps working unchanged.
+//! - `nictalope split|send|read-screen|notify|list` reuse the same channel bidirectionally: see `api.rs`.
+//! - When launching `claude`, nictalope passes `--settings <file>` with these hooks: the user's
+//!   `settings.json` is never modified.
 //!
-//! Cada panel recibe su propio token al abrirse (`NICTALOPE_HOOK_TOKEN`). El panel que habla sale
-//! del token, nunca de lo que diga el pedido: un proceso del panel 3 no puede hacerse pasar por el 5.
+//! Each pane receives its own token on creation (`NICTALOPE_HOOK_TOKEN`). The calling pane is
+//! always derived from the token, never from the request payload: a process in pane 3 cannot
+//! impersonate pane 5.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,32 +26,32 @@ use serde_json::{Value, json};
 
 use crate::layout::PaneId;
 
-/// Cuánto espera un pedido de permiso la respuesta del sidebar antes de dejar que Claude pregunte.
+/// How long a permission request waits for a sidebar decision before letting Claude prompt.
 pub const PERMISSION_WAIT: Duration = Duration::from_secs(240);
-/// Tope de una línea de pedido. Lo que pase de esto se corta sin leerlo entero.
+/// Maximum size of a single request line. Larger requests are dropped without reading to completion.
 pub const MAX_REQUEST: usize = 64 * 1024;
-/// Tiempo para mandar la línea entera (en total: un goteo de bytes tampoco lo estira).
+/// Total deadline to send the entire line (slow-drip bytes cannot extend it).
 pub const READ_DEADLINE: Duration = Duration::from_secs(5);
-/// Conexiones atendidas a la vez (un pedido de permiso tiene la suya abierta mientras espera).
+/// Maximum concurrent connections handled (each pending permission request holds one open).
 pub const MAX_CONNECTIONS: usize = 64;
 
 pub struct BridgeEvent {
     pub pane: PaneId,
     pub event: String,
     pub payload: Value,
-    /// Solo en `PermissionRequest`: por aquí va la respuesta (JSON para la salida del hook).
+    /// Only for `PermissionRequest`: sends the reply (JSON for hook stdout).
     pub reply: Option<Sender<String>>,
-    /// Cuándo llegó (ms Unix). La app lo atiende recién en su próximo cuadro, que con la ventana
-    /// tapada o minimizada puede ser mucho después: la grabadora de vuelo usa esta hora.
+    /// Arrival timestamp (Unix ms). The app processes it on the next frame, which may be much
+    /// later when the window is occluded or minimized: the flight recorder uses this timestamp.
     pub at: crate::flight::Ms,
 }
 
-/// Los tokens de los paneles abiertos: uno por panel, generado al abrirlo.
+/// Active pane tokens: one per open pane, generated on creation.
 #[derive(Clone, Default)]
 pub struct Tokens(Arc<Mutex<HashMap<PaneId, String>>>);
 
 impl Tokens {
-    /// Token nuevo para `pane` (reemplaza el que tuviera).
+    /// Issues a new token for `pane` (replacing any existing one).
     pub fn issue(&self, pane: PaneId) -> String {
         let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         if let Ok(mut m) = self.0.lock() {
@@ -59,15 +60,15 @@ impl Tokens {
         token
     }
 
-    /// El panel se cerró: su token deja de valer.
+    /// Pane closed: its token is no longer valid.
     pub fn revoke(&self, pane: PaneId) {
         if let Ok(mut m) = self.0.lock() {
             m.remove(&pane);
         }
     }
 
-    /// El panel dueño del token. Se compara con todos, en tiempo constante: no se corta en el
-    /// primer byte distinto ni en el primer token que coincide.
+    /// Returns the pane owning `token`. Compares against every entry in constant time: does not
+    /// short-circuit on the first differing byte or the first matching token.
     pub fn pane_of(&self, token: &str) -> Option<PaneId> {
         let m = self.0.lock().ok()?;
         let mut found = None;
@@ -80,7 +81,7 @@ impl Tokens {
     }
 }
 
-/// Comparación que no se corta en el primer byte distinto (el largo de los tokens es público).
+/// Constant-time comparison that does not short-circuit on the first differing byte (token length is public).
 pub fn same_token(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
@@ -90,7 +91,7 @@ pub struct Bridge {
     pub tokens: Tokens,
 }
 
-/// Cuenta una conexión mientras vive.
+/// Counts an active connection for its lifetime.
 struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
@@ -109,7 +110,7 @@ impl Drop for Slot {
     }
 }
 
-/// Abre el canal local. Los eventos llegan por el `Receiver`.
+/// Starts the local bridge server. Incoming events are delivered over the `Receiver`.
 pub fn start(ctx: eframe::egui::Context) -> Option<(Bridge, Receiver<BridgeEvent>)> {
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
     let addr = listener.local_addr().ok()?.to_string();
@@ -121,7 +122,7 @@ pub fn start(ctx: eframe::egui::Context) -> Option<(Bridge, Receiver<BridgeEvent
         .name("nictalope-bridge".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                // Sin lugar, la conexión se cierra enseguida: nadie llena la app de hilos.
+                // When full, drop the connection immediately to prevent thread exhaustion.
                 let Some(slot) = Slot::take(&active) else { continue };
                 let (tx, ctx, known) = (tx.clone(), ctx.clone(), known.clone());
                 let _ = std::thread::Builder::new().name("nictalope-bridge-conn".into()).spawn(move || {
@@ -134,8 +135,8 @@ pub fn start(ctx: eframe::egui::Context) -> Option<(Bridge, Receiver<BridgeEvent
     Some((Bridge { addr, tokens }, rx))
 }
 
-/// Lee una línea de pedido: como mucho [`MAX_REQUEST`] bytes y en [`READ_DEADLINE`] en total.
-/// `None` si se pasa de alguno de los dos o no es texto.
+/// Reads a single request line: at most [`MAX_REQUEST`] bytes within [`READ_DEADLINE`] total.
+/// Returns `None` if either limit is exceeded or the payload is not valid UTF-8.
 fn read_request(stream: &mut TcpStream) -> Option<String> {
     let deadline = Instant::now() + READ_DEADLINE;
     let mut buf = Vec::new();
@@ -166,10 +167,10 @@ fn handle(mut stream: TcpStream, tokens: &Tokens, tx: &Sender<BridgeEvent>, ctx:
     let Some(line) = read_request(&mut stream) else { return };
     let at = crate::flight::now_ms();
     let Ok(msg) = serde_json::from_str::<Value>(&line) else { return };
-    // Solo los paneles de esta ejecución tienen un token, y cada uno el suyo: el panel que habla
-    // sale de ahí. Un `pane` en el pedido no cuenta.
+    // Only panes from this run hold a token, each with its own: the calling pane comes from it.
+    // Any `pane` field in the request is ignored.
     let Some(pane) = msg["token"].as_str().and_then(|t| tokens.pane_of(t)) else { return };
-    // Pedidos de la API (`nictalope split|send|read-screen|notify|list`): siempre llevan respuesta.
+    // API requests (`nictalope split|send|read-screen|notify|list`): always return a reply.
     if msg.get("cmd").is_some() {
         let answer = crate::api::dispatch(&msg, pane, tx, ctx);
         let _ = stream.write_all(answer.as_bytes());
@@ -189,9 +190,9 @@ fn handle(mut stream: TcpStream, tokens: &Tokens, tx: &Sender<BridgeEvent>, ctx:
     }
 }
 
-/// Achica un payload que no entra en `max` bytes: corta los textos largos (el contenido de un
-/// `Write`, la salida de una herramienta) y, si aún no entra, las listas largas. La app usa los
-/// campos cortos (rutas, ids, nombres); lo cortado termina en «…».
+/// Shrinks a payload that exceeds `max` bytes: truncates long strings (e.g. `Write` content,
+/// tool output) and, if still too large, long arrays. The app relies on short fields (paths, ids,
+/// names); truncated values end with "…".
 pub fn fit(payload: Value, max: usize) -> Value {
     let size = |v: &Value| v.to_string().len();
     if size(&payload) <= max {
@@ -216,14 +217,14 @@ fn cut(v: &Value, chars: usize, items: usize) -> Value {
     }
 }
 
-/// Respuestas para `PermissionRequest`, con el formato de la documentación de Claude Code.
+/// Responses for `PermissionRequest`, matching the format documented by Claude Code.
 pub fn allow() -> String {
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}).to_string()
 }
 
 pub fn allow_for_session(suggestions: &Value) -> String {
-    // Claude propone sus propias reglas (`permission_suggestions`); se devuelven con destino "session",
-    // que dura solo esta sesión.
+    // Claude proposes its own rules (`permission_suggestions`); return them with destination
+    // "session" so they apply only for the current session.
     let rules: Vec<Value> = suggestions
         .as_array()
         .into_iter()
@@ -247,7 +248,7 @@ pub fn deny(message: &str) -> String {
         .to_string()
 }
 
-/// Eventos que nictalope escucha.
+/// Events nictalope listens to.
 pub const EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
@@ -263,7 +264,7 @@ pub const EVENTS: &[&str] = &[
     "PermissionRequest",
 ];
 
-/// Settings para `claude --settings`: los hooks de nictalope y el statusLine envoltorio.
+/// Settings for `claude --settings`: nictalope's hooks and the statusLine wrapper.
 pub fn claude_settings(exe: &str) -> Value {
     let q = crate::mcp::shell_quote(exe);
     let mut hooks = serde_json::Map::new();
@@ -276,7 +277,7 @@ pub fn claude_settings(exe: &str) -> Value {
         }
         let mut entry = json!({"hooks": [h]});
         if *ev == "PostToolUse" {
-            // Solo las ediciones: para «archivos tocados» y choques entre agentes.
+            // File-editing tools only: used for "touched files" and cross-agent conflict detection.
             entry["matcher"] = json!("Edit|Write|MultiEdit|NotebookEdit");
         }
         hooks.insert(ev.to_string(), json!([entry]));
@@ -287,13 +288,13 @@ pub fn claude_settings(exe: &str) -> Value {
     })
 }
 
-// ------------------------------------------------------------------ lado del agente (CLI)
+// ------------------------------------------------------------------ agent side (CLI)
 
 fn send(event: &str, payload: Value, wait: bool) -> Option<String> {
     let addr = std::env::var("NICTALOPE_HOOK_ADDR").ok()?;
     let token = std::env::var("NICTALOPE_HOOK_TOKEN").ok()?;
     let mut s = TcpStream::connect_timeout(&addr.parse().ok()?, Duration::from_secs(2)).ok()?;
-    // El panel no viaja: la app lo saca del token. Lo que no entra en una línea se achica.
+    // Pane ID is not sent: the app derives it from the token. Oversized payloads are shrunk to fit.
     let room = MAX_REQUEST.saturating_sub(json!({"token": token, "event": event, "payload": null}).to_string().len() + 16);
     let msg = json!({"token": token, "event": event, "payload": fit(payload, room)});
     s.write_all(format!("{msg}\n").as_bytes()).ok()?;
@@ -306,9 +307,10 @@ fn send(event: &str, payload: Value, wait: bool) -> Option<String> {
     Some(answer.trim().to_string()).filter(|a| !a.is_empty())
 }
 
-/// `nictalope hook [--agent <x>] <Evento>`: lo corren los hooks del agente (Claude si no se dice).
-/// El adaptador traduce el evento al vocabulario de Claude y la decisión del sidebar a la salida
-/// que espera ese agente. Siempre termina con 0 para no frenar al agente si nictalope no está.
+/// `nictalope hook [--agent <x>] <Event>`: invoked by agent hooks (defaults to Claude).
+/// The adapter translates the event into Claude's vocabulary and the sidebar decision into the
+/// output format expected by that agent. Always exits 0 so the agent is never blocked if nictalope
+/// is unreachable.
 pub fn hook_cli(args: &[String]) -> i32 {
     let (agent, event) = match args {
         [flag, agent, event, ..] if flag == "--agent" => (agent.as_str(), event.as_str()),
@@ -332,7 +334,7 @@ pub fn hook_cli(args: &[String]) -> i32 {
     if let Some(out) = &reply {
         println!("{out}");
     }
-    // NICTALOPE_HOOK_LOG=<archivo>: deja constancia de cada evento (para probar el puente a mano).
+    // NICTALOPE_HOOK_LOG=<file>: logs every event (for manual bridge testing).
     if let Some(path) = std::env::var_os("NICTALOPE_HOOK_LOG")
         && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path)
     {
@@ -342,7 +344,7 @@ pub fn hook_cli(args: &[String]) -> i32 {
     0
 }
 
-/// `nictalope statusline`: avisa a la app y muestra el statusLine que tenías (o uno mínimo).
+/// `nictalope statusline`: forwards metrics to the app and renders the user's statusLine (or a minimal fallback).
 pub fn statusline_cli() -> i32 {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
@@ -367,7 +369,7 @@ pub fn statusline_cli() -> i32 {
     0
 }
 
-/// El statusLine que el usuario tenía en su settings.json (respetando CLAUDE_CONFIG_DIR).
+/// Returns the statusLine command from the user's settings.json (respecting CLAUDE_CONFIG_DIR).
 fn user_statusline() -> Option<String> {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(std::path::PathBuf::from)
@@ -377,7 +379,7 @@ fn user_statusline() -> Option<String> {
     v["statusLine"]["command"].as_str().map(str::to_string).filter(|c| !c.contains("nictalope"))
 }
 
-/// Línea mínima si no tenías statusLine: modelo · contexto · cuota de 5 h.
+/// Minimal fallback statusLine when none is configured: model · context · 5h quota.
 pub fn compact_status(p: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(m) = p["model"]["display_name"].as_str() {
@@ -429,7 +431,7 @@ mod tests {
         let mut s = TcpStream::connect(&bridge.addr).unwrap();
         let msg = json!({"token": token, "event": "Stop", "payload": {}});
         s.write_all(format!("{msg}\n").as_bytes()).unwrap();
-        // La app recién lo atiende un rato después (la ventana estaba tapada): vale la hora de llegada.
+        // The app processes it later (e.g. window was occluded): the arrival timestamp is what counts.
         let ev = rx.recv_timeout(Duration::from_secs(5)).expect("llegó el evento");
         std::thread::sleep(Duration::from_millis(400));
         let handled = crate::flight::now_ms();
@@ -448,12 +450,12 @@ mod tests {
         let (bridge, rx) = start(eframe::egui::Context::default()).expect("canal local");
         let three = bridge.tokens.issue(3);
         bridge.tokens.issue(5);
-        // El panel 3 dice ser el 5 (como con `NICTALOPE_PANE_ID=5`): cuenta el token.
+        // Pane 3 claims to be pane 5 (e.g. via `NICTALOPE_PANE_ID=5`): the token wins.
         let msg = json!({"token": three, "pane": "5", "event": "Stop", "payload": {}});
         let _s = send_line(&bridge.addr, format!("{msg}\n").as_bytes());
         let ev = rx.recv_timeout(Duration::from_secs(5)).expect("llegó el evento");
         assert_eq!(ev.pane, 3);
-        // Un token ajeno, uno revocado o ninguno: no llega nada.
+        // Unknown, revoked, or missing token: nothing is delivered.
         bridge.tokens.revoke(3);
         for token in [json!(three), json!("0".repeat(64)), Value::Null] {
             let msg = json!({"token": token, "pane": "5", "event": "Stop", "payload": {}});
@@ -479,14 +481,14 @@ mod tests {
     fn oversized_requests_are_cut_without_reading_them() {
         let (bridge, rx) = start(eframe::egui::Context::default()).expect("canal local");
         let token = bridge.tokens.issue(1);
-        // Una línea enorme (sin salto) con un token válido al final: se corta antes de llegar a él.
+        // An oversized line (no newline) with a valid token at the end: cut off before reaching it.
         let mut s = TcpStream::connect(&bridge.addr).unwrap();
         let big = format!("{{\"event\":\"Stop\",\"payload\":\"{}\",\"token\":\"{token}\"}}\n", "x".repeat(MAX_REQUEST + 10));
         let _ = s.write_all(big.as_bytes());
         let mut rest = Vec::new();
         let _ = s.read_to_end(&mut rest);
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
-        // Un payload grande desde el CLI entra achicado.
+        // A large payload from the CLI is shrunk to fit.
         let payload = json!({"tool_input": {"file_path": "/a.rs", "content": "y".repeat(200_000)}, "session_id": "s"});
         let small = fit(payload, 60_000);
         assert!(small.to_string().len() <= 60_000);
@@ -498,13 +500,13 @@ mod tests {
     #[test]
     fn too_many_connections_are_turned_away() {
         let (bridge, _rx) = start(eframe::egui::Context::default()).expect("canal local");
-        // Las primeras se quedan calladas (ocupan su lugar hasta el tiempo límite).
+        // The first batch stays silent (holding their slots until the deadline).
         let idle: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| TcpStream::connect(&bridge.addr).unwrap()).collect();
         std::thread::sleep(Duration::from_millis(300));
         let mut extra = TcpStream::connect(&bridge.addr).unwrap();
         extra.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let mut buf = [0u8; 1];
-        // La que sobra se cierra enseguida (EOF o reset), sin esperar el tiempo límite.
+        // The overflow connection is closed immediately (EOF or reset), without waiting for the deadline.
         let started = Instant::now();
         match extra.read(&mut buf) {
             Ok(n) => assert_eq!(n, 0),

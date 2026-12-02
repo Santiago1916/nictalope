@@ -1,12 +1,12 @@
-//! Aviso y actualización de versiones.
+//! Version checks and self-updating.
 //!
-//! La comprobación diaria es la única llamada de red automática de nictalope y se apaga con
-//! `[updates] check = false`: hace un GET a la API pública de releases de GitHub, como mucho una
-//! vez al día, sin enviar ningún dato tuyo y sin descargar nada por su cuenta.
+//! The daily check is nictalope's only automatic network request and can be disabled via
+//! `[updates] check = false`: it performs a GET against GitHub's public releases API at most once
+//! per day, sending no user data and never downloading anything on its own.
 //!
-//! La descarga e instalación solo ocurren cuando el usuario pulsa explícitamente «Actualizar»,
-//! siempre desde `https://github.com/Santiago1916/nictalope/releases/download/v<versión>/` y con
-//! verificación obligatoria de SHA-256 antes de reemplazar el binario instalado.
+//! Downloading and installing only happen when the user explicitly clicks "Update", always from
+//! `https://github.com/Santiago1916/nictalope/releases/download/v<version>/` with mandatory
+//! SHA-256 verification before replacing the installed binary.
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -27,7 +27,7 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 pub struct Release {
     pub version: String,
     pub url: String,
-    /// Primeras líneas de las notas de la versión.
+    /// First lines of the release notes.
     pub notes: String,
 }
 
@@ -53,7 +53,7 @@ struct Cache {
     latest: Option<String>,
     url: Option<String>,
     notes: Option<String>,
-    /// Versión que el usuario pidió no volver a avisar.
+    /// Version the user asked not to be notified about again.
     skipped: Option<String>,
 }
 
@@ -75,7 +75,7 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Compara versiones "1.2.3" (ignora una "v" inicial y sufijos como "-beta").
+/// Compares "1.2.3" versions (ignores a leading "v" and suffixes such as "-beta").
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     let parse = |v: &str| -> Vec<u64> {
         v.trim_start_matches('v').split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect()
@@ -100,7 +100,7 @@ fn current_os() -> &'static str {
     }
 }
 
-/// Nombres esperados del paquete y su `.sha256` según `.github/workflows/build-release.yml`.
+/// Expected archive and `.sha256` asset names matching `.github/workflows/build-release.yml`.
 pub fn expected_asset_names(os: &str, version: &str) -> Option<(String, String)> {
     let v = version.trim_start_matches('v');
     if !is_safe_version(v) {
@@ -116,7 +116,7 @@ pub fn expected_asset_names(os: &str, version: &str) -> Option<(String, String)>
     Some((archive, sha))
 }
 
-/// Solo acepta descargas directas del release oficial `v{version}` en `Santiago1916/nictalope`.
+/// Only accepts direct downloads from the official `v{version}` release in `Santiago1916/nictalope`.
 pub fn validate_release_url(url: &str, version: &str) -> bool {
     let v = version.trim_start_matches('v');
     if !is_safe_version(v) {
@@ -131,13 +131,13 @@ pub fn validate_release_url(url: &str, version: &str) -> bool {
         && filename.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// Extrae el digest hexadecimal SHA-256 (64 caracteres) de un archivo `.sha256`.
+/// Extracts the 64-character hex SHA-256 digest from a `.sha256` file.
 pub fn parse_sha256_file(contents: &str) -> Option<String> {
     let token = contents.lines().find(|l| !l.trim().is_empty())?.split_whitespace().next()?;
     if token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()) { Some(token.to_ascii_lowercase()) } else { None }
 }
 
-/// Calcula el SHA-256 del archivo en `path` y comprueba que coincida con `expected_hex`.
+/// Computes the SHA-256 of the file at `path` and verifies it matches `expected_hex`.
 pub fn verify_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
     if expected_hex.len() != 64 || !expected_hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("formato de SHA-256 inválido".into());
@@ -164,7 +164,7 @@ pub fn verify_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Detecta si el binario se está ejecutando desde un build local (`target/debug` o `target/release`).
+/// Detects whether the binary is running from a local build (`target/debug` or `target/release`).
 pub fn is_dev_build(exe: &Path) -> bool {
     let mut saw_target = false;
     for c in exe.components() {
@@ -198,8 +198,8 @@ fn is_dir_writable(dir: &Path) -> bool {
     }
 }
 
-/// Resuelve la ruta del paquete `.app` de macOS a partir del ejecutable actual.
-/// Rechaza builds de desarrollo (`target/debug` o `target/release`).
+/// Resolves the macOS `.app` bundle path from the current executable.
+/// Rejects development builds (`target/debug` or `target/release`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn detect_app_bundle(exe: &Path) -> Result<PathBuf, String> {
     if is_dev_build(exe) {
@@ -219,8 +219,8 @@ pub fn detect_app_bundle(exe: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "no se pudo determinar la carpeta de aplicaciones".into())
 }
 
-/// Revisa en segundo plano (como mucho una vez al día). Si hay una versión nueva y no fue omitida,
-/// llega por el canal. Nunca descarga ni instala nada por su cuenta.
+/// Checks in the background (at most once per day). If a newer, non-skipped release is available,
+/// sends it over the channel. Never downloads or installs anything on its own.
 pub fn spawn_check(ctx: eframe::egui::Context) -> Receiver<Release> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -250,8 +250,8 @@ pub fn spawn_check(ctx: eframe::egui::Context) -> Receiver<Release> {
     rx
 }
 
-/// Comprobación manual bajo demanda: ignora el caché de 24 h e informa si hay actualización,
-/// si ya está al día o si ocurrió un error.
+/// Manual on-demand check: bypasses the 24h cache and reports whether an update is available,
+/// already up to date, or an error occurred.
 pub fn spawn_check_now(ctx: eframe::egui::Context) -> Receiver<CheckResult> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -289,7 +289,7 @@ pub fn skip(version: &str) {
 }
 
 fn fetch_latest() -> Result<Release, String> {
-    // curl del sistema: sin dependencias de TLS en el binario. URL fija, respuesta tratada solo como JSON.
+    // System curl: avoids bundling TLS dependencies. Fixed URL, response parsed strictly as JSON.
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let out = Command::new(crate::platform::curl())
         .args(["-fsSL", "--max-time", "6", "-H", "Accept: application/vnd.github+json", "-A"])
@@ -307,7 +307,7 @@ fn fetch_latest() -> Result<Release, String> {
     }
     let version = v["tag_name"].as_str().ok_or_else(|| "release sin versión".to_string())?.trim_start_matches('v').to_string();
     let url = v["html_url"].as_str().unwrap_or_default().to_string();
-    // Solo aceptamos enlaces al propio repo.
+    // Only accept links pointing to our own repository.
     let url =
         if url.starts_with(&format!("https://github.com/{REPO}/")) { url } else { format!("https://github.com/{REPO}/releases") };
     let notes: String =
@@ -378,8 +378,8 @@ fn verify_binary_version(bin: &Path, expected_version: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// Descarga, verifica SHA-256 e instala el release en segundo plano. Solo debe llamarse tras
-/// acción explícita del usuario.
+/// Downloads, SHA-256 verifies, and installs the release in the background. Must only be called
+/// after explicit user action.
 pub fn spawn_install(release: Release, ctx: eframe::egui::Context) -> Receiver<InstallProgress> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -474,7 +474,7 @@ fn install_archive(archive_path: &Path, extract_dir: &Path, version: &str, targe
     }
     verify_binary_version(&staged_bin, version)?;
 
-    // Quita quarantine si estuviera presente (best-effort).
+    // Strip quarantine attribute if present (best-effort).
     let _ = Command::new("xattr").args(["-dr", "com.apple.quarantine"]).arg(&staged_app).status();
 
     let parent = target_app.parent().ok_or_else(|| "ruta de .app inválida".to_string())?;
@@ -488,7 +488,7 @@ fn install_archive(archive_path: &Path, extract_dir: &Path, version: &str, targe
     let placed = match fs::rename(&staged_app, target_app) {
         Ok(()) => Ok(()),
         Err(_) => {
-            // Respaldo por si stage y target viven en volúmenes distintos.
+            // Fallback in case staging dir and target live on different volumes.
             Command::new("ditto")
                 .arg(&staged_app)
                 .arg(target_app)
@@ -510,7 +510,7 @@ fn install_archive(archive_path: &Path, extract_dir: &Path, version: &str, targe
         let _ = fs::remove_dir_all(&backup);
     }
 
-    // Re-registrar en LaunchServices (best-effort).
+    // Re-register with LaunchServices (best-effort).
     const LSREGISTER: &str =
         "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
     if Path::new(LSREGISTER).is_file() {
@@ -601,7 +601,7 @@ fn install_archive(_archive_path: &Path, _extract_dir: &Path, _version: &str, _t
     Err("sistema operativo no soportado para actualización automática".into())
 }
 
-/// Borra el binario `.old` que queda en Windows tras reemplazar el ejecutable en ejecución.
+/// Removes the `.old` binary left behind on Windows after replacing the running executable.
 pub fn cleanup_old_binary() {
     #[cfg(windows)]
     if let Ok(exe) = std::env::current_exe() {
@@ -614,7 +614,7 @@ pub fn cleanup_old_binary() {
     }
 }
 
-/// Lanza la nueva versión instalada para reiniciar nictalope.
+/// Launches the newly installed version to restart nictalope.
 pub fn relaunch(relaunch_target: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -671,22 +671,22 @@ mod tests {
             "https://github.com/Santiago1916/nictalope/releases/download/v0.6.0/nictalope-v0.6.0-linux-x86_64.tar.gz.sha256",
             "v0.6.0"
         ));
-        // Host ajeno
+        // Foreign host
         assert!(!validate_release_url(
             "https://evil.example.com/Santiago1916/nictalope/releases/download/v0.6.0/nictalope-v0.6.0-macos-universal.zip",
             "0.6.0"
         ));
-        // Otro repositorio en GitHub
+        // Different GitHub repository
         assert!(!validate_release_url(
             "https://github.com/attacker/nictalope/releases/download/v0.6.0/nictalope-v0.6.0-macos-universal.zip",
             "0.6.0"
         ));
-        // Versión distinta
+        // Mismatched version
         assert!(!validate_release_url(
             "https://github.com/Santiago1916/nictalope/releases/download/v0.5.0/nictalope-v0.5.0-macos-universal.zip",
             "0.6.0"
         ));
-        // Path traversal o subdirectorios
+        // Path traversal or subdirectories
         assert!(!validate_release_url(
             "https://github.com/Santiago1916/nictalope/releases/download/v0.6.0/../v0.5.0/evil.zip",
             "0.6.0"
@@ -695,7 +695,7 @@ mod tests {
             "https://github.com/Santiago1916/nictalope/releases/download/v0.6.0/sub/evil.zip",
             "0.6.0"
         ));
-        // Query string o vacío
+        // Query string or empty filename
         assert!(!validate_release_url("https://github.com/Santiago1916/nictalope/releases/download/v0.6.0/", "0.6.0"));
         assert!(!validate_release_url(
             "https://github.com/Santiago1916/nictalope/releases/download/v0.6.0/file.zip?x=1",
@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn parses_and_verifies_sha256() {
-        // SHA-256 de "hello nictalope\n"
+        // SHA-256 of "hello nictalope\n"
         let sample = b"hello nictalope\n";
         let mut hasher = Sha256::new();
         hasher.update(sample);
