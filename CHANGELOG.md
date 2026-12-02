@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0](https://github.com/Santiago1916/nictalope/compare/v0.7.0...v0.8.0) (2026-12-02)
+
+
+### Añadido
+
+* **voice:** add microphone dictation and spoken agent replies for desktop and mobile ([#104](https://github.com/Santiago1916/nictalope/issues/104)) ([ea6d989](https://github.com/Santiago1916/nictalope/commit/ea6d9893fed2f25f94a6d375c7549075d8ab4853))
+* **voice:** promote voice mode and Nocturnal Iris to main ([1386bd7](https://github.com/Santiago1916/nictalope/commit/1386bd77c3000281bf2ba5edd5e1429ce46e28df))
+
 ## [0.7.0](https://github.com/Santiago1916/nictalope/compare/v0.6.0...v0.7.0) (2026-12-02)
 
 
