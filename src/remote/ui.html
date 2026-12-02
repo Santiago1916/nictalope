@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>nictalope remote</title>
+<style>
+:root{--bg:#0a0a0a;--surf:#141417;--surf2:#1c1c21;--bd:#27272e;--tx:#e8e8ec;--mut:#8e8e9a;--acc:#4ade80;--warn:#f59e0b;--err:#ef4444;--info:#60a5fa}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;height:100%;height:100dvh;background:var(--bg);color:var(--tx);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+button,input,textarea,select{font:inherit;color:inherit}
+.app{display:flex;flex-direction:column;height:100dvh;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+.topbar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--surf);border-bottom:1px solid var(--bd);flex-shrink:0}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mut);flex-shrink:0}
+.dot.ok{background:var(--acc)}.dot.warn{background:var(--warn)}.dot.err{background:var(--err)}
+.title{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.nav{display:flex;gap:4px;flex-shrink:0}
+.nav button{background:var(--surf2);border:1px solid var(--bd);border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer;display:flex;align-items:center;gap:5px}
+.nav button.active{border-color:var(--acc);color:var(--acc)}
+.badge{background:var(--warn);color:#000;font-weight:700;border-radius:999px;padding:1px 6px;font-size:11px}
+.alert-strip{background:#231b0e;border-bottom:1px solid #6b4e16;padding:8px 12px;display:flex;flex-direction:column;gap:6px;flex-shrink:0}
+.alert-strip.hidden{display:none}
+.approval-card{background:var(--surf);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.approval-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px}
+.approval-tool{font-weight:700;color:var(--warn)}
+.approval-summary{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--tx);background:var(--bg);padding:6px 8px;border-radius:6px;word-break:break-all;max-height:84px;overflow:auto}
+.approval-actions{display:flex;gap:8px}
+.btn{border:1px solid var(--bd);background:var(--surf2);color:var(--tx);border-radius:8px;padding:8px 12px;font-size:13px;font-weight:600;cursor:pointer;min-height:38px}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#052e16}
+.btn.danger{border-color:var(--err);color:var(--err)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.view{flex:1;min-height:0;display:none;flex-direction:column}
+.view.active{display:flex}
+.term-wrap{flex:1;min-height:0;overflow:auto;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.38;white-space:pre-wrap;word-break:break-word;background:var(--bg);-webkit-overflow-scrolling:touch}
+.term-line{min-height:1.38em}
+.scroll-btn{position:fixed;right:14px;bottom:118px;background:var(--surf2);border:1px solid var(--acc);color:var(--acc);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;display:none;z-index:5}
+.scroll-btn.show{display:block}
+.keys{display:flex;gap:6px;padding:6px 10px;background:var(--surf);border-top:1px solid var(--bd);overflow-x:auto;flex-shrink:0}
+.keys button{background:var(--surf2);border:1px solid var(--bd);border-radius:7px;padding:6px 10px;font-size:12px;font-family:ui-monospace,monospace;white-space:nowrap;cursor:pointer;min-height:34px}
+.composer{display:flex;gap:8px;padding:8px 10px;background:var(--surf);border-top:1px solid var(--bd);align-items:flex-end;flex-shrink:0}
+.composer textarea{flex:1;background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:8px 10px;font-size:14px;resize:none;max-height:110px;min-height:38px;outline:none}
+.composer textarea:focus{border-color:var(--acc)}
+.panel-list{flex:1;overflow:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.pane-card{background:var(--surf);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:5px;cursor:pointer;text-align:left}
+.pane-card.selected{border-color:var(--acc)}
+.pane-row{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.pane-name{font-weight:600;font-size:14px;display:flex;align-items:center;gap:6px}
+.pill{font-size:11px;padding:2px 7px;border-radius:999px;background:var(--surf2);color:var(--mut);border:1px solid var(--bd)}
+.pill.acc{color:var(--acc);border-color:#22543d}.pill.warn{color:var(--warn);border-color:#6b4e16}.pill.info{color:var(--info)}
+.meta{font-size:12px;color:var(--mut);display:flex;flex-wrap:wrap;gap:8px}
+.spawn-box{background:var(--surf);border:1px solid var(--bd);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.spawn-box input{background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;font-size:13px;width:100%}
+.launcher-grid{display:flex;flex-wrap:wrap;gap:6px}
+.auth-gate{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:20px;z-index:20}
+.auth-gate.hidden{display:none}
+.auth-card{width:100%;max-width:360px;background:var(--surf);border:1px solid var(--bd);border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.auth-card h1{margin:0;font-size:18px}
+.auth-card p{margin:0;font-size:13px;color:var(--mut)}
+.auth-card input{background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:10px;font-family:ui-monospace,monospace;font-size:13px}
+.ro-bar{background:#1d1d24;color:var(--mut);text-align:center;font-size:12px;padding:6px;border-top:1px solid var(--bd);display:none}
+.ro-bar.show{display:block}
+</style>
+</head>
+<body>
+<div id="authGate" class="auth-gate hidden">
+  <form id="authForm" class="auth-card">
+    <h1>nictalope remote</h1>
+    <p>Ingresa el token que muestra nictalope en tu escritorio (o escanea el código QR).</p>
+    <input id="tokenInput" type="password" placeholder="Token de acceso" autocomplete="off" required>
+    <div id="authErr" style="color:var(--err);font-size:12px;min-height:16px"></div>
+    <button class="btn primary" type="submit">Conectar</button>
+  </form>
+</div>
+
+<div class="app">
+  <header class="topbar">
+    <span id="connDot" class="dot"></span>
+    <span id="topTitle" class="title">nictalope</span>
+    <nav class="nav">
+      <button id="tabTerm" class="active" type="button">Terminal</button>
+      <button id="tabPanes" type="button">Sesiones</button>
+      <button id="tabApprovals" type="button">Permisos <span id="appBadge" class="badge" style="display:none">0</span></button>
+    </nav>
+  </header>
+
+  <div id="alertStrip" class="alert-strip hidden"></div>
+
+  <section id="viewTerm" class="view active">
+    <div id="term" class="term-wrap"></div>
+    <button id="scrollBtn" class="scroll-btn" type="button">↓ Ir al final</button>
+    <div id="roBar" class="ro-bar">Modo solo lectura activo</div>
+    <div id="keysBar" class="keys">
+      <button type="button" data-k="&#x1b;">Esc</button>
+      <button type="button" data-k="&#x09;">Tab</button>
+      <button type="button" data-k="&#x03;">Ctrl+C</button>
+      <button type="button" data-k="&#x1b;[A">↑</button>
+      <button type="button" data-k="&#x1b;[B">↓</button>
+      <button type="button" data-k="&#x0d;">Enter</button>
+      <button type="button" data-k="&#x0c;">⌃L</button>
+    </div>
+    <form id="composer" class="composer">
+      <textarea id="promptInput" rows="1" placeholder="Escribe un prompt o comando…"></textarea>
+      <button id="sendBtn" class="btn primary" type="submit">Enviar</button>
+    </form>
+  </section>
+
+  <section id="viewPanes" class="view">
+    <div id="paneList" class="panel-list"></div>
+  </section>
+
+  <section id="viewApprovals" class="view">
+    <div id="approvalsList" class="panel-list"></div>
+  </section>
+</div>
+
+<script>
+const INITIAL_AUTHED = __NICTALOPE_AUTHED__;
+let ws = null;
+let state = { read_only: false, allow_spawn: true, panes: [], approvals: [], launchers: [] };
+let activePane = null;
+let activeTab = 'term';
+let autoScroll = true;
+let retryMs = 800;
+
+const $ = (id) => document.getElementById(id);
+const termEl = $('term');
+
+function setTab(name) {
+  activeTab = name;
+  $('tabTerm').classList.toggle('active', name === 'term');
+  $('tabPanes').classList.toggle('active', name === 'panes');
+  $('tabApprovals').classList.toggle('active', name === 'approvals');
+  $('viewTerm').classList.toggle('active', name === 'term');
+  $('viewPanes').classList.toggle('active', name === 'panes');
+  $('viewApprovals').classList.toggle('active', name === 'approvals');
+}
+$('tabTerm').onclick = () => setTab('term');
+$('tabPanes').onclick = () => setTab('panes');
+$('tabApprovals').onclick = () => setTab('approvals');
+
+termEl.addEventListener('scroll', () => {
+  const nearBottom = termEl.scrollHeight - termEl.scrollTop - termEl.clientHeight < 48;
+  autoScroll = nearBottom;
+  $('scrollBtn').classList.toggle('show', !nearBottom);
+});
+$('scrollBtn').onclick = () => {
+  autoScroll = true;
+  termEl.scrollTop = termEl.scrollHeight;
+  $('scrollBtn').classList.remove('show');
+};
+
+function sendWs(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+function selectPane(id) {
+  activePane = id;
+  sendWs({ type: 'subscribe', pane: id, history: 200 });
+  renderPanes();
+  updateTitle();
+  setTab('term');
+}
+
+function updateTitle() {
+  const p = state.panes.find((x) => x.id === activePane);
+  $('topTitle').textContent = p ? (p.title || ('Panel #' + p.id)) : 'nictalope';
+}
+
+function ansiColor(code) {
+  const map = {
+    30:'#4a4a55',31:'#f87171',32:'#4ade80',33:'#facc15',34:'#60a5fa',35:'#c084fc',36:'#22d3ee',37:'#e8e8ec',
+    90:'#71717a',91:'#fca5a5',92:'#86efac',93:'#fde047',94:'#93c5fd',95:'#d8b4fe',96:'#67e8f9',97:'#ffffff'
+  };
+  return map[code] || null;
+}
+
+function ansi256(n) {
+  if (n < 16) {
+    const base = ['#000','#c55','#4d7','#dc5','#58f','#b6f','#4cd','#ddd','#666','#f77','#7f9','#fe7','#7af','#d8f','#7ef','#fff'];
+    return base[n];
+  }
+  if (n < 232) {
+    const i = n - 16, r = Math.floor(i / 36), g = Math.floor((i % 36) / 6), b = i % 6;
+    const c = (v) => v ? v * 40 + 55 : 0;
+    return `rgb(${c(r)},${c(g)},${c(b)})`;
+  }
+  const g = (n - 232) * 10 + 8;
+  return `rgb(${g},${g},${g})`;
+}
+
+function renderAnsiLine(line) {
+  const div = document.createElement('div');
+  div.className = 'term-line';
+  const re = /\x1b\[([0-9;]*)m/g;
+  let last = 0, fg = null, bold = false, m;
+  while ((m = re.exec(line)) !== null) {
+    if (m.index > last) {
+      const span = document.createElement('span');
+      span.textContent = line.slice(last, m.index);
+      if (fg) span.style.color = fg;
+      if (bold) span.style.fontWeight = '700';
+      div.appendChild(span);
+    }
+    const parts = m[1].split(';').map(Number);
+    for (let i = 0; i < parts.length; i++) {
+      const c = parts[i];
+      if (c === 0) { fg = null; bold = false; }
+      else if (c === 1) { bold = true; }
+      else if (c === 38 && parts[i + 1] === 5 && parts[i + 2] !== undefined) { fg = ansi256(parts[i + 2]); i += 2; }
+      else if (c === 38 && parts[i + 1] === 2 && parts[i + 4] !== undefined) { fg = `rgb(${parts[i+2]},${parts[i+3]},${parts[i+4]})`; i += 4; }
+      else { const col = ansiColor(c); if (col) fg = col; }
+    }
+    last = re.lastIndex;
+  }
+  if (last < line.length) {
+    const span = document.createElement('span');
+    span.textContent = line.slice(last);
+    if (fg) span.style.color = fg;
+    if (bold) span.style.fontWeight = '700';
+    div.appendChild(span);
+  }
+  return div;
+}
+
+function renderScreen(msg) {
+  if (msg.pane !== activePane) return;
+  const frag = document.createDocumentFragment();
+  for (const line of msg.lines) frag.appendChild(renderAnsiLine(line));
+  termEl.replaceChildren(frag);
+  if (autoScroll) termEl.scrollTop = termEl.scrollHeight;
+}
+
+function buildApprovalCard(a) {
+  const card = document.createElement('div');
+  card.className = 'approval-card';
+  const head = document.createElement('div');
+  head.className = 'approval-head';
+  const left = document.createElement('span');
+  left.innerHTML = '';
+  const toolEl = document.createElement('span');
+  toolEl.className = 'approval-tool';
+  toolEl.textContent = a.tool;
+  const paneEl = document.createElement('span');
+  paneEl.style.color = 'var(--mut)';
+  paneEl.textContent = ' · ' + a.pane_name;
+  left.append(toolEl, paneEl);
+  head.appendChild(left);
+
+  const sum = document.createElement('div');
+  sum.className = 'approval-summary';
+  sum.textContent = a.summary || '';
+
+  const acts = document.createElement('div');
+  acts.className = 'approval-actions';
+  const mk = (label, dec, cls) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn ' + cls;
+    b.textContent = label;
+    b.disabled = state.read_only;
+    b.onclick = () => sendWs({ type: 'approval', index: a.index, decision: dec });
+    return b;
+  };
+  acts.appendChild(mk('Permitir', 'allow', 'primary'));
+  if (a.has_suggestions) acts.appendChild(mk('En la sesión', 'session', ''));
+  acts.appendChild(mk('Denegar', 'deny', 'danger'));
+  card.append(head, sum, acts);
+  return card;
+}
+
+function renderApprovals() {
+  const n = state.approvals.length;
+  const badge = $('appBadge');
+  badge.textContent = String(n);
+  badge.style.display = n > 0 ? 'inline-block' : 'none';
+
+  const strip = $('alertStrip');
+  if (n > 0 && activeTab === 'term') {
+    strip.classList.remove('hidden');
+    strip.replaceChildren(buildApprovalCard(state.approvals[0]));
+  } else {
+    strip.classList.add('hidden');
+  }
+
+  const list = $('approvalsList');
+  if (n === 0) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'color:var(--mut);text-align:center;padding:32px 12px;font-size:14px';
+    empty.textContent = 'No hay permisos pendientes.';
+    list.replaceChildren(empty);
+  } else {
+    const frag = document.createDocumentFragment();
+    for (const a of state.approvals) frag.appendChild(buildApprovalCard(a));
+    list.replaceChildren(frag);
+  }
+}
+
+function renderPanes() {
+  const list = $('paneList');
+  const frag = document.createDocumentFragment();
+  for (const p of state.panes) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'pane-card' + (p.id === activePane ? ' selected' : '');
+    card.onclick = () => selectPane(p.id);
+
+    const row = document.createElement('div');
+    row.className = 'pane-row';
+    const name = document.createElement('span');
+    name.className = 'pane-name';
+    const dot = document.createElement('span');
+    dot.className = 'dot ' + (p.needs_permission ? 'warn' : p.status === 'working' ? 'ok' : p.status === 'done' ? 'info' : '');
+    const lbl = document.createElement('span');
+    lbl.textContent = p.title || ('Panel #' + p.id);
+    name.append(dot, lbl);
+
+    const pill = document.createElement('span');
+    pill.className = 'pill ' + (p.needs_permission ? 'warn' : p.status === 'working' ? 'acc' : '');
+    pill.textContent = p.needs_permission ? 'Permiso' : (p.agent || 'shell') + ' · ' + p.status;
+    row.append(name, pill);
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    if (p.cwd) { const s = document.createElement('span'); s.textContent = p.cwd; meta.appendChild(s); }
+    if (p.branch) { const s = document.createElement('span'); s.textContent = '⎇ ' + p.branch; meta.appendChild(s); }
+    if (p.model) { const s = document.createElement('span'); s.textContent = p.model; meta.appendChild(s); }
+    if (p.context_pct != null) { const s = document.createElement('span'); s.textContent = 'ctx ' + Math.round(p.context_pct) + '%'; meta.appendChild(s); }
+    if (p.cost_usd != null) { const s = document.createElement('span'); s.textContent = '$' + p.cost_usd.toFixed(2); meta.appendChild(s); }
+    card.append(row, meta);
+    frag.appendChild(card);
+  }
+
+  if (state.allow_spawn && !state.read_only) {
+    const box = document.createElement('div');
+    box.className = 'spawn-box';
+    const h = document.createElement('div');
+    h.style.cssText = 'font-weight:600;font-size:13px';
+    h.textContent = '+ Abrir nuevo panel o agente';
+    const cwdIn = document.createElement('input');
+    cwdIn.placeholder = 'Carpeta (vacío = carpeta del panel actual)';
+    const grid = document.createElement('div');
+    grid.className = 'launcher-grid';
+    for (const l of (state.launchers || [])) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn';
+      b.textContent = l.name;
+      b.onclick = () => {
+        sendWs({ type: 'spawn', cwd: cwdIn.value.trim(), command: l.command, split: false });
+        setTab('term');
+      };
+      grid.appendChild(b);
+    }
+    box.append(h, cwdIn, grid);
+    frag.appendChild(box);
+  }
+  list.replaceChildren(frag);
+}
+
+function applyReadOnly() {
+  const ro = !!state.read_only;
+  $('roBar').classList.toggle('show', ro);
+  $('keysBar').style.display = ro ? 'none' : 'flex';
+  $('composer').style.display = ro ? 'none' : 'flex';
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+  $('connDot').className = 'dot warn';
+  ws.onopen = () => {
+    retryMs = 800;
+    $('connDot').className = 'dot ok';
+    if (activePane != null) sendWs({ type: 'subscribe', pane: activePane, history: 200 });
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'state') {
+      state = msg;
+      if (activePane == null || !state.panes.some((p) => p.id === activePane)) {
+        const focused = state.panes.find((p) => p.focused) || state.panes[0];
+        if (focused) {
+          activePane = focused.id;
+          sendWs({ type: 'subscribe', pane: activePane, history: 200 });
+        }
+      }
+      applyReadOnly();
+      updateTitle();
+      renderPanes();
+      renderApprovals();
+    } else if (msg.type === 'screen') {
+      renderScreen(msg);
+    }
+  };
+  ws.onclose = () => {
+    $('connDot').className = 'dot err';
+    setTimeout(connect, retryMs);
+    retryMs = Math.min(retryMs * 1.5, 6000);
+  };
+}
+
+document.querySelectorAll('#keysBar button').forEach((b) => {
+  b.onclick = () => {
+    if (activePane != null) sendWs({ type: 'input', pane: activePane, data: b.dataset.k });
+  };
+});
+
+$('composer').onsubmit = (e) => {
+  e.preventDefault();
+  const inp = $('promptInput');
+  const txt = inp.value;
+  if (activePane == null || !txt) return;
+  sendWs({ type: 'send', pane: activePane, text: txt, enter: true });
+  inp.value = '';
+};
+
+$('promptInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    $('composer').requestSubmit();
+  }
+});
+
+$('authForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('authErr').textContent = '';
+  const tok = $('tokenInput').value.trim();
+  const res = await fetch('/auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: tok }),
+  });
+  if (res.ok) {
+    $('authGate').classList.add('hidden');
+    connect();
+  } else if (res.status === 429) {
+    $('authErr').textContent = 'Demasiados intentos. Espera un minuto.';
+  } else {
+    $('authErr').textContent = 'Token inválido.';
+  }
+};
+
+if (INITIAL_AUTHED) {
+  connect();
+} else {
+  $('authGate').classList.remove('hidden');
+}
+</script>
+</body>
+</html>

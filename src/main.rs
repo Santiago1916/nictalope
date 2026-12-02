@@ -51,6 +51,7 @@ mod project;
 mod quick;
 mod reader;
 mod record;
+mod remote;
 mod review;
 mod schedule;
 mod secrets;

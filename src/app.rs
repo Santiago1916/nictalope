@@ -64,6 +64,7 @@ mod plugins_view;
 mod project_view;
 mod quick_view;
 mod reader_view;
+mod remote_view;
 mod review_view;
 mod secrets_view;
 mod settings_plugins;
@@ -296,6 +297,8 @@ pub struct App {
     notes: notes_view::NotesSide,
     /// Cuando Notas y Navegador están ambos abiertos a la derecha, cuál pestaña mostrar arriba.
     inspector_prefer_notes: bool,
+    /// Terminal web remota local (LAN / Tailscale) para controlar sesiones desde el celular.
+    remote: remote_view::RemoteSide,
 }
 
 struct Approval {
@@ -472,6 +475,7 @@ impl App {
             browser: Default::default(),
             notes: Default::default(),
             inspector_prefer_notes: false,
+            remote: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -491,6 +495,7 @@ impl App {
         app.rebuild_pets();
         app.quick_apply_config();
         app.unattended_apply_config();
+        app.remote_init();
         // El daemon arranca en segundo plano (y retira uno ajeno): la interfaz no lo espera.
         app.daemon_start(saved.as_ref());
         app.restore_rail(saved.as_ref().and_then(|s| s.sidebar_rail));
@@ -1288,6 +1293,7 @@ impl App {
             Action::Awake => self.awake_cycle(),
             Action::Browser => self.toggle_browser(),
             Action::Notes => self.toggle_notes(),
+            Action::Remote => self.toggle_remote_modal(),
             Action::CheckUpdates => self.check_updates_now(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
@@ -1607,6 +1613,7 @@ impl eframe::App for App {
         self.flight_tick();
         self.unattended_tick();
         self.browser_tick();
+        self.remote_tick();
 
         self.measure_cell();
         self.sync_targets();
@@ -1665,6 +1672,7 @@ impl eframe::App for App {
         self.attempts_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
+        self.remote_modal(ui);
         self.stuck_ui(ui);
         self.workflow_modals(ui);
         self.cauce_done_ui(ui);
@@ -1680,6 +1688,7 @@ impl eframe::App for App {
         self.stop_recordings();
         self.notes_shutdown();
         self.browser_shutdown();
+        self.remote_shutdown();
         self.save_state(true);
         // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.
         self.daemon_on_exit();
