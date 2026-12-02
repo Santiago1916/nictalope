@@ -74,7 +74,7 @@ jobs:
       # El job `ui` prueba este mismo binario (no vuelve a compilar).
       - name: Binario para la prueba de la interfaz
         if: matrix.upload_bin
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.name }}
           path: |
@@ -100,7 +100,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.name }}
           path: bin
@@ -157,7 +157,7 @@ jobs:
           fi
       - name: Subir capturas
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ui-${{ matrix.name }}
           path: ui-shots

@@ -224,6 +224,7 @@ impl App {
 
     /// Al cerrar la ventana: lo que va al estado guardado solo se desconecta (soltar el panel ya
     /// lo hace); lo demás se mata ahora, esperando la respuesta (la app está por terminar).
+    #[cfg_attr(not(unix), allow(unused_variables))]
     pub(super) fn daemon_on_exit(&mut self, keep_session: bool) {
         #[cfg(unix)]
         {
