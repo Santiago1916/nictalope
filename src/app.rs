@@ -44,6 +44,7 @@ mod budget_view;
 mod cauce_view;
 mod checkpoints_view;
 mod chrome_view;
+mod close_view;
 mod composer_view;
 mod daemon_view;
 mod dev_view;
@@ -302,6 +303,8 @@ pub struct App {
     remote: remote_view::RemoteSide,
     /// Modo voz: micrófono (dictado) y lectura en voz alta de respuestas de agentes.
     voice: voice_view::VoiceSide,
+    /// Confirmación al cerrar la ventana (conservar o descartar datos de la sesión).
+    close: close_view::CloseSide,
 }
 
 struct Approval {
@@ -480,6 +483,7 @@ impl App {
             inspector_prefer_notes: false,
             remote: Default::default(),
             voice: Default::default(),
+            close: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
             app.bridge = Some(b);
@@ -518,10 +522,12 @@ impl App {
             return;
         }
         let Some(saved) = self.pending_restore.take() else { return };
-        if self.cfg.terminal.restore_sessions
-            && let Some(s) = saved
-        {
-            self.restore(&s);
+        if let Some(s) = saved {
+            match state::restore_mode(self.cfg.terminal.restore_sessions, &s) {
+                state::RestoreMode::CrashRecovery => self.restore(&s, true),
+                state::RestoreMode::Normal => self.restore(&s, false),
+                state::RestoreMode::Fresh => {}
+            }
         }
         // Lo que quedó en el daemon y ningún panel reclamó (restauración apagada, estado viejo).
         self.daemon_close_orphans();
@@ -534,6 +540,8 @@ impl App {
                 self.tabs.push(Tab { root: Node::Leaf(id), focused: id });
             }
         }
+        // Marca la sesión en curso (`clean_exit = false`) desde el arranque para recuperar ante cierres inesperados.
+        self.save_state(true);
     }
 
     fn measure_cell(&mut self) {
@@ -555,7 +563,7 @@ impl App {
 
     // ---------------------------------------------------------------- estado
 
-    fn restore(&mut self, s: &State) {
+    fn restore(&mut self, s: &State, recovered_from_crash: bool) {
         let mut restored = 0;
         for node in &s.tabs {
             let mut focused = None;
@@ -565,7 +573,13 @@ impl App {
             }
         }
         self.active = s.active.min(self.tabs.len().saturating_sub(1));
-        if restored > 0 {
+        if recovered_from_crash {
+            if restored > 0 {
+                self.toast(tf("toast.recovered_agents", &[("n", &restored.to_string())]));
+            } else if !self.tabs.is_empty() {
+                self.toast(t("toast.recovered").to_string());
+            }
+        } else if restored > 0 {
             self.toast(tf("toast.restored", &[("n", &restored.to_string())]));
         }
         self.daemon_toast();
@@ -630,7 +644,26 @@ impl App {
             welcomed: self.welcomed,
             language: self.lang_override.clone(),
             daemon_notice: self.daemon_notice_seen(),
+            clean_exit: false,
+            keep_session: None,
         }
+    }
+
+    /// Guarda el estado final al cerrar limpiamente (`clean_exit = true`).
+    /// Si `keep == false`, descarta las pestañas y conserva las preferencias de interfaz.
+    fn save_exit_state(&mut self, keep: bool) {
+        if !daemon_view::state_writable(self.pending_restore.is_some()) {
+            return;
+        }
+        let mut st = self.snapshot_state();
+        st.clean_exit = true;
+        st.keep_session = Some(keep);
+        if !keep {
+            st.tabs.clear();
+            st.active = 0;
+        }
+        state::save(&st);
+        self.last_saved = Some(st);
     }
 
     fn save_node(&self, node: &Node, focused: PaneId) -> SavedNode {
@@ -1442,6 +1475,10 @@ impl App {
             }
         }
 
+        // Con el diálogo de cierre abierto, no mandar teclas al terminal.
+        if self.close_owns_keyboard() {
+            return;
+        }
         // Con el compositor abierto, el teclado es suyo (Esc lo cierra y guarda el borrador).
         if self.composer.is_some() && !self.palette.open {
             if ui.memory(|m| m.focused().is_none())
@@ -1727,6 +1764,8 @@ impl eframe::App for App {
         self.daemon_notice(ui);
         self.paste_confirm(ui);
         self.confirm_modal(ui);
+        self.close_handle_request(ui);
+        self.close_confirm_modal(ui);
         self.plugins_frame(ui);
         self.broadcast_ui(ui);
         self.attempts_ui(ui);
@@ -1751,9 +1790,10 @@ impl eframe::App for App {
         self.browser_shutdown();
         self.remote_shutdown();
         self.voice_shutdown();
-        self.save_state(true);
+        let keep = self.close_keep_on_exit();
+        self.save_exit_state(keep);
         // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.
-        self.daemon_on_exit();
+        self.daemon_on_exit(keep);
         self.ide.shutdown();
         self.unattended_shutdown();
         self.verify_shutdown();

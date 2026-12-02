@@ -342,6 +342,8 @@ pub struct TerminalConfig {
     pub cursor_blink: bool,
     /// Al abrir nictalope, recrear las pestañas y retomar las conversaciones de los agentes.
     pub restore_sessions: bool,
+    /// Qué hacer al cerrar la ventana con sesiones abiertas: "ask" (preguntar), "keep" (conservar), "discard" (descartar).
+    pub on_close: String,
     /// Comando para abrir `archivo:línea` con ⌘ + clic, con `{file}`, `{line}` y `{col}`.
     /// Vacío = VS Code, Cursor o Zed si están instalados; si no, la app del sistema.
     pub editor: Option<String>,
@@ -351,6 +353,24 @@ pub struct TerminalConfig {
     pub image_previews: bool,
     /// Tira inferior con las miniaturas de las imágenes pegadas mientras el prompt sigue sin enviar.
     pub image_strip: bool,
+}
+
+/// Comportamiento al cerrar la ventana principal cuando hay sesiones abiertas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAction {
+    Ask,
+    Keep,
+    Discard,
+}
+
+impl TerminalConfig {
+    pub fn close_action(&self) -> CloseAction {
+        match self.on_close.trim().to_ascii_lowercase().as_str() {
+            "keep" | "conservar" => CloseAction::Keep,
+            "discard" | "descartar" => CloseAction::Discard,
+            _ => CloseAction::Ask,
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -483,6 +503,7 @@ impl Default for TerminalConfig {
             close_on_exit: true,
             cursor_blink: false,
             restore_sessions: true,
+            on_close: "ask".into(),
             editor: None,
             kitty_keyboard: true,
             image_previews: true,
@@ -784,6 +805,7 @@ idle_after_ms = 1500            # sin salida durante esto => la sesión pasa a "
 close_on_exit = true
 cursor_blink = false            # true = el cursor parpadea (cada 530 ms; fijo mientras escribes)
 restore_sessions = true         # al reabrir, recrea pestañas y retoma las conversaciones (claude --resume)
+on_close = "ask"                # al cerrar con pestañas abiertas: "ask" (preguntar), "keep" (conservar), "discard" (descartar)
 kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en los programas que lo piden (Claude Code, neovim, helix)
 image_previews = true           # miniatura de las imágenes pegadas junto a su [Image #1]; pasar el ratón la agranda
 image_strip = true              # tira inferior con las imágenes pegadas mientras el prompt sigue sin enviar
@@ -1105,7 +1127,25 @@ mod tests {
         assert_eq!(cfg.daemon.buffer_kib, d.daemon.buffer_kib);
         assert_eq!(cfg.daemon.linger_secs, d.daemon.linger_secs);
         assert_eq!(cfg.terminal.cursor_blink, d.terminal.cursor_blink);
+        assert_eq!(cfg.terminal.on_close, d.terminal.on_close);
+        assert_eq!(d.terminal.close_action(), super::CloseAction::Ask);
         assert_eq!(cfg.integrations.cauce.enabled, d.integrations.cauce.enabled);
         assert!(!d.integrations.cauce.enabled);
+    }
+
+    #[test]
+    fn close_action_parses_ask_keep_and_discard() {
+        let mut t = super::TerminalConfig::default();
+        assert_eq!(t.close_action(), super::CloseAction::Ask);
+        t.on_close = "keep".into();
+        assert_eq!(t.close_action(), super::CloseAction::Keep);
+        t.on_close = "CONSERVAR".into();
+        assert_eq!(t.close_action(), super::CloseAction::Keep);
+        t.on_close = "discard".into();
+        assert_eq!(t.close_action(), super::CloseAction::Discard);
+        t.on_close = "descartar".into();
+        assert_eq!(t.close_action(), super::CloseAction::Discard);
+        t.on_close = "unknown".into();
+        assert_eq!(t.close_action(), super::CloseAction::Ask);
     }
 }

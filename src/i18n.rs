@@ -175,6 +175,13 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("menu.close_tab", "Cerrar pestaña", "Close tab", "Fechar aba"),
     ("drop.hint", "Soltar para ver en vista dividida", "Drop to view side by side", "Solte para ver lado a lado"),
     ("toast.restored", "Retomadas {n} conversaciones", "Resumed {n} conversations", "{n} conversas retomadas"),
+    ("toast.recovered", "Sesión recuperada tras un cierre inesperado", "Session recovered after an unexpected close", "Sessão recuperada após fechamento inesperado"),
+    ("toast.recovered_agents", "Sesión recuperada tras un cierre inesperado ({n} conversaciones)", "Session recovered after an unexpected close ({n} conversations)", "Sessão recuperada após fechamento inesperado ({n} conversas)"),
+    ("close.title", "¿Conservar tus datos al salir?", "Keep your session data?", "Manter seus dados ao sair?"),
+    ("close.body", "Tienes {tabs} pestaña(s) y {panes} panel(es) abiertos. Si conservas tus datos, la próxima vez se abrirán con lo último que tenías.", "You have {tabs} tab(s) and {panes} pane(s) open. If you keep your data, next time Níctalope opens you'll resume right where you left off.", "Você tem {tabs} aba(s) e {panes} painel(is) abertos. Se mantiver seus dados, da próxima vez abrirá exatamente de onde parou."),
+    ("close.body_daemon", "Tienes {tabs} pestaña(s) y {panes} panel(es) abiertos. Si conservas tus datos, las sesiones seguirán vivas en segundo plano; si descartas, se cerrarán.", "You have {tabs} tab(s) and {panes} pane(s) open. Keeping your data leaves sessions alive in the background; discarding closes them.", "Você tem {tabs} aba(s) e {panes} painel(is) abertos. Manter seus dados deixa as sessões vivas em segundo plano; descartar encerra todas."),
+    ("close.keep", "Conservar y salir", "Keep & quit", "Manter e sair"),
+    ("close.discard", "Descartar y salir", "Discard & quit", "Descartar e sair"),
     (
         "toast.daemon_local",
         "El daemon no respondió: este panel corre dentro de la app (muere al cerrar la ventana)",
