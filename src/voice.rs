@@ -485,11 +485,65 @@ DispatchQueue.global().async {
 doneSem.wait()
 "#;
 
+#[cfg(target_os = "macos")]
+const MACOS_VOICE_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>io.github.santiago1916.nictalope.voice</string>
+  <key>CFBundleName</key><string>nictalope-voice</string>
+  <key>CFBundleExecutable</key><string>nictalope-voice</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>nictalope usa el micrófono para dictar prompts a tus agentes de IA.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>nictalope usa el reconocimiento de voz para transcribir lo que dictas.</string>
+</dict>
+</plist>
+"#;
+
+#[cfg(target_os = "macos")]
+const MACOS_VOICE_VER: &str = "v1";
+
+/// Compiles and caches `<data_dir>/voice/NictalopeVoice.app` with `Info.plist` privacy keys so
+/// macOS TCC prompts cleanly instead of aborting an unbundled `swift` process.
+#[cfg(target_os = "macos")]
+fn ensure_macos_voice_helper() -> Result<std::path::PathBuf, String> {
+    let base = crate::config::data_dir().join("voice");
+    let app = base.join("NictalopeVoice.app");
+    let contents = app.join("Contents");
+    let macos = contents.join("MacOS");
+    let bin = macos.join("nictalope-voice");
+    let stamp = base.join("helper.ver");
+    if bin.exists() && std::fs::read_to_string(&stamp).ok().as_deref() == Some(MACOS_VOICE_VER) {
+        return Ok(bin);
+    }
+    std::fs::create_dir_all(&macos).map_err(|e| format!("no se pudo crear carpeta de voz: {e}"))?;
+    std::fs::write(contents.join("Info.plist"), MACOS_VOICE_PLIST)
+        .map_err(|e| format!("no se pudo escribir Info.plist de voz: {e}"))?;
+    let src = base.join("nictalope_voice.swift");
+    std::fs::write(&src, MACOS_STT_SWIFT).map_err(|e| format!("no se pudo escribir helper Swift: {e}"))?;
+    let out = Command::new("/usr/bin/swiftc")
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .map_err(|e| format!("no se pudo ejecutar swiftc: {e}"))?;
+    let _ = std::fs::remove_file(&src);
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("falló la compilación del helper de voz: {}", err.lines().next().unwrap_or("")));
+    }
+    let _ = Command::new("/usr/bin/codesign").args(["--force", "--deep", "--sign", "-"]).arg(&app).output();
+    let _ = std::fs::write(&stamp, MACOS_VOICE_VER);
+    Ok(bin)
+}
+
 fn spawn_native_stt(locale: &str) -> Result<Child, String> {
     #[cfg(target_os = "macos")]
     {
-        let mut cmd = Command::new("/usr/bin/swift");
-        cmd.args(["-e", MACOS_STT_SWIFT, locale]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let bin = ensure_macos_voice_helper()?;
+        let mut cmd = Command::new(bin);
+        cmd.arg(locale).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.spawn().map_err(|e| format!("no se pudo iniciar el dictado de macOS: {e}"))
     }
     #[cfg(not(target_os = "macos"))]
