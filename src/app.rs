@@ -1107,6 +1107,15 @@ impl App {
             }
         }
         while let Ok(snap) = self.mon_rx.try_recv() {
+            for (id, pr) in &snap.panes {
+                if pr.agent == Some("claude")
+                    && let Some(sid) = pr.claude.as_ref().and_then(|c| c.session_id.as_ref())
+                    && let Some(pane) = self.panes.get_mut(id)
+                    && (pane.session_id.is_none() || pane.hook.is_none())
+                {
+                    pane.session_id = Some(sid.clone());
+                }
+            }
             self.procs = snap.panes;
             self.rss_kb = snap.rss_kb;
         }

@@ -45,11 +45,18 @@ impl App {
         if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
             h.transcript = Some(PathBuf::from(tp));
         }
+        // Cualquier evento de Claude trae el `session_id` vigente (también tras `/resume` o `/clear`):
+        // mantenerlo al día en el panel y en `procs` evita guardar una conversación vieja al cerrar.
+        if ev.event != "AgentUsage"
+            && let Some(sid) = pay["session_id"].as_str().filter(|s| !s.is_empty())
+        {
+            p.session_id = Some(sid.to_string());
+            if let Some(c) = self.procs.get_mut(&ev.pane).and_then(|pr| pr.claude.as_mut()) {
+                c.session_id = Some(sid.to_string());
+            }
+        }
         match ev.event.as_str() {
             "SessionStart" => {
-                if let Some(sid) = pay["session_id"].as_str() {
-                    p.session_id = Some(sid.to_string());
-                }
                 h.working = false;
                 // La base de la revisión: el commit que había cuando arrancó (no cambia al retomar).
                 if h.base.is_none()
