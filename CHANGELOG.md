@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.8.0](https://github.com/Santiago1916/nictalope/compare/v0.7.0...v0.8.0) (2026-12-02)
+
+
+### Añadido
+
+* **voice:** add microphone dictation and spoken agent replies for desktop and mobile ([#104](https://github.com/Santiago1916/nictalope/issues/104)) ([ea6d989](https://github.com/Santiago1916/nictalope/commit/ea6d9893fed2f25f94a6d375c7549075d8ab4853))
+* **voice:** promote voice mode and Nocturnal Iris to main ([1386bd7](https://github.com/Santiago1916/nictalope/commit/1386bd77c3000281bf2ba5edd5e1429ce46e28df))
+
+## [0.7.0](https://github.com/Santiago1916/nictalope/compare/v0.6.0...v0.7.0) (2026-12-02)
+
+
+### Añadido
+
+* **remote:** add local-first mobile web terminal over LAN and Tailscale ([#100](https://github.com/Santiago1916/nictalope/issues/100)) ([0e837be](https://github.com/Santiago1916/nictalope/commit/0e837bed160141d46002c5479fdfe6dc50dc38d8))
+* **remote:** promote remote web terminal to main ([0122445](https://github.com/Santiago1916/nictalope/commit/0122445e0d6afb472670b2b03a1796d03c5460d3))
+
+
+### Corregido
+
+* **sessions:** preserve per-pane CLAUDE_CONFIG_DIR across restarts ([09ff729](https://github.com/Santiago1916/nictalope/commit/09ff729d4c2bcac5ee0dca811b338f342002dd7b))
+* **sessions:** resolve distinct Claude session IDs per pane ([6b99e36](https://github.com/Santiago1916/nictalope/commit/6b99e36bc67841e53af10a88f22fb22cdf6d4565))
+* **sessions:** resolve distinct Claude session IDs per pane ([dac701b](https://github.com/Santiago1916/nictalope/commit/dac701b4b9adb10eaaf943ea42d5485cc48b9fe6))
+
 ## [0.6.0](https://github.com/Santiago1916/nictalope/compare/v0.5.0...v0.6.0) (2026-12-02)
 
 
