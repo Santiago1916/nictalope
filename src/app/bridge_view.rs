@@ -43,13 +43,26 @@ impl App {
         let stop_cwd = pay["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from);
         let h = p.hook.get_or_insert_with(Default::default);
         if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
-            h.transcript = Some(PathBuf::from(tp));
+            let tp_path = PathBuf::from(tp);
+            if p.claude_dir.is_none()
+                && let Some(dir) = crate::sessions::claude_dir_from_transcript(&tp_path)
+            {
+                p.claude_dir = Some(dir);
+            }
+            h.transcript = Some(tp_path);
+        }
+        // Cualquier evento de Claude trae el `session_id` vigente (también tras `/resume` o `/clear`):
+        // mantenerlo al día en el panel y en `procs` evita guardar una conversación vieja al cerrar.
+        if ev.event != "AgentUsage"
+            && let Some(sid) = pay["session_id"].as_str().filter(|s| !s.is_empty())
+        {
+            p.session_id = Some(sid.to_string());
+            if let Some(c) = self.procs.get_mut(&ev.pane).and_then(|pr| pr.claude.as_mut()) {
+                c.session_id = Some(sid.to_string());
+            }
         }
         match ev.event.as_str() {
             "SessionStart" => {
-                if let Some(sid) = pay["session_id"].as_str() {
-                    p.session_id = Some(sid.to_string());
-                }
                 h.working = false;
                 // La base de la revisión: el commit que había cuando arrancó (no cambia al retomar).
                 if h.base.is_none()

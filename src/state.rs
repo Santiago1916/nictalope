@@ -58,6 +58,9 @@ pub enum SavedNode {
         /// Perfil de cuenta del panel (para retomar la conversación con la misma cuenta).
         #[serde(default)]
         profile: Option<String>,
+        /// Carpeta de configuración de Claude (`CLAUDE_CONFIG_DIR`) cuando el panel usó otra cuenta sin perfil.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claude_dir: Option<PathBuf>,
         /// El panel en el daemon (`[daemon] enabled`): al reabrir se reconecta en vez de recrearse.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         daemon: Option<DaemonRef>,
@@ -184,6 +187,7 @@ mod tests {
                     session_id: None,
                     focused: true,
                     profile: None,
+                    claude_dir: None,
                     daemon: None,
                 }),
                 b: Box::new(SavedNode::Leaf {
@@ -193,6 +197,7 @@ mod tests {
                     session_id: Some("x".into()),
                     focused: false,
                     profile: Some("Trabajo".into()),
+                    claude_dir: Some("/Users/u/.claude-work".into()),
                     daemon: Some(DaemonRef { id: 9_007_199_254_740_991, key: "k".repeat(64), cols: 120, rows: 40 }),
                 }),
             }],
