@@ -1,22 +1,22 @@
-//! nictalope como «IDE» de Claude Code: el mismo protocolo que usan la extensión de VS Code y
-//! claudecode.nvim (un servidor WebSocket local que habla MCP / JSON-RPC 2.0).
+//! nictalope as a Claude Code "IDE": implements the same protocol used by the VS Code extension
+//! and claudecode.nvim (a local WebSocket server speaking MCP / JSON-RPC 2.0).
 //!
-//! - Cada `claude` lanzado desde un panel tiene su propio servidor en `127.0.0.1` (así se sabe de
-//!   qué panel viene cada pedido) y un lock file `<CLAUDE_CONFIG_DIR o ~/.claude>/ide/<puerto>.lock`
-//!   con el pid, la carpeta, el nombre del IDE y un token; Claude lo encuentra por
-//!   `CLAUDE_CODE_SSE_PORT` y se autentica con el header `x-claude-code-ide-authorization`.
-//! - `openDiff` es bloqueante: el pedido se le pasa a la interfaz, que muestra el diff con
-//!   Aceptar / Rechazar y contesta `FILE_SAVED` (con el contenido) o `DIFF_REJECTED`. Claude escribe
-//!   el archivo; nictalope no lo toca.
-//! - nictalope le manda contexto a Claude con `selection_changed` y `at_mentioned`.
+//! - Each `claude` launched from a pane gets its own server on `127.0.0.1` (so every request is
+//!   tied to its pane) and a lock file `<CLAUDE_CONFIG_DIR or ~/.claude>/ide/<port>.lock` holding
+//!   the pid, workspace folder, IDE name, and auth token; Claude discovers it via
+//!   `CLAUDE_CODE_SSE_PORT` and authenticates with the `x-claude-code-ide-authorization` header.
+//! - `openDiff` is blocking: the request is forwarded to the UI, which displays the diff with
+//!   Accept / Reject controls and replies with `FILE_SAVED` (with contents) or `DIFF_REJECTED`.
+//!   Claude writes the file; nictalope does not touch it.
+//! - nictalope sends context to Claude via `selection_changed` and `at_mentioned`.
 //!
-//! Protocolo: <https://github.com/coder/claudecode.nvim/blob/main/PROTOCOL.md>.
+//! Protocol: <https://github.com/coder/claudecode.nvim/blob/main/PROTOCOL.md>.
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,29 +24,34 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tungstenite::Message;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::protocol::WebSocketConfig;
 
 use crate::layout::PaneId;
 use crate::review::{FileDiff, FileStatus, Line, LineKind};
 
-/// Así aparece en `/ide` de Claude.
+/// Name displayed in Claude's `/ide` command.
 pub const IDE_NAME: &str = "nictalope";
 const AUTH_HEADER: &str = "x-claude-code-ide-authorization";
-/// Versión de MCP si Claude no dice la suya.
+/// Default MCP protocol version when Claude does not specify one.
 const MCP_VERSION: &str = "2025-03-26";
-/// Cada cuánto mira la conexión si hay algo para mandarle a Claude.
+/// Interval for polling outbound messages to send to Claude.
 const POLL: Duration = Duration::from_millis(40);
-/// Líneas de contexto alrededor de cada cambio.
+/// Context lines around each change.
 const CONTEXT: usize = 3;
-/// Tope de líneas del diff (como en el modo revisión).
+/// Maximum number of diff lines (matches review mode).
 const MAX_LINES: usize = 4000;
-/// Más allá de esta distancia de edición el diff se muestra como «todo lo de en medio cambió».
+/// Above this edit distance, the diff falls back to "everything in the middle changed".
 const MAX_EDIT: usize = 2000;
-/// Archivos más grandes no se leen para el diff.
+/// Files larger than this are not read for diffing.
 const MAX_FILE: u64 = 4 * 1024 * 1024;
+/// Maximum concurrent WebSocket connections per server.
+const MAX_CONNECTIONS: usize = 16;
+/// Maximum WebSocket message/frame size.
+const MAX_WS_MESSAGE: usize = 8 * 1024 * 1024;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// Lo que el servidor le pide a la interfaz.
+/// Events sent from the IDE server to the UI.
 pub enum Event {
     Connected {
         pane: PaneId,
@@ -54,14 +59,14 @@ pub enum Event {
     Disconnected {
         pane: PaneId,
     },
-    /// Claude propone una edición y espera la decisión.
+    /// Claude proposes an edit and waits for the user's decision.
     OpenDiff {
         pane: PaneId,
         client: u64,
         diff: Box<DiffRequest>,
         reply: Reply,
     },
-    /// Claude cierra un diff (p. ej. porque se respondió en su terminal).
+    /// Claude closes a diff (e.g. because the user responded in its terminal).
     CloseTab {
         pane: PaneId,
         client: u64,
@@ -79,17 +84,17 @@ pub enum Event {
 
 pub struct DiffRequest {
     pub tab: String,
-    /// Contenido propuesto: es lo que vuelve con `FILE_SAVED`.
+    /// Proposed file contents: returned verbatim with `FILE_SAVED`.
     pub contents: String,
-    /// El diff ya armado (ruta corta, líneas, +/−).
+    /// Precomputed diff (short path, lines, +/−).
     pub file: FileDiff,
 }
 
-/// Respuesta pendiente a un pedido de Claude; se manda por la conexión que lo hizo.
+/// Pending reply to a Claude request; sent back over the originating connection.
 pub struct Reply {
     id: Value,
     out: Sender<String>,
-    /// Pestaña de diff que se da por cerrada al contestar.
+    /// Diff tab marked closed when replying.
     tab: Option<(Arc<Mutex<Shared>>, u64, String)>,
 }
 
@@ -101,7 +106,7 @@ impl Reply {
         let _ = self.out.send(json!({"jsonrpc": "2.0", "id": self.id, "result": result}).to_string());
     }
 
-    /// El usuario aceptó: Claude escribe `contents` en el archivo.
+    /// User accepted: Claude writes `contents` to disk.
     pub fn accept(self, contents: &str) {
         self.send(texts(&["FILE_SAVED", contents]));
     }
@@ -110,7 +115,7 @@ impl Reply {
         self.send(texts(&["DIFF_REJECTED", tab]));
     }
 
-    /// Claude cerró el diff por su cuenta (se respondió en su terminal): ni sí ni no.
+    /// Claude closed the diff on its own (answered in its terminal): neither accept nor reject.
     pub fn closed(self) {
         self.send(text("TAB_CLOSED"));
     }
@@ -128,19 +133,19 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Estado que comparten las conexiones de un servidor.
+/// State shared across connections of a single server.
 #[derive(Default)]
 pub struct Shared {
     folder: PathBuf,
-    /// Última selección mandada (para `getCurrentSelection` / `getLatestSelection`).
+    /// Most recent selection sent (for `getCurrentSelection` / `getLatestSelection`).
     selection: Option<Value>,
-    /// Conexiones abiertas: su id y por dónde se les escribe.
+    /// Active connections: client id and outbound channel.
     clients: Vec<(u64, Sender<String>)>,
-    /// Diffs abiertos (cliente, `tab_name`), para `closeAllDiffTabs`.
+    /// Open diffs (client, `tab_name`), tracked for `closeAllDiffTabs`.
     tabs: Vec<(u64, String)>,
 }
 
-/// Servidor de un panel. Al soltarlo se cierra y se borra su lock file.
+/// Per-pane IDE server. Dropping it stops the listener and deletes its lock file.
 pub struct Server {
     pub port: u16,
     lock: PathBuf,
@@ -150,8 +155,27 @@ pub struct Server {
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 
+/// Counts an active connection for its lifetime.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(active: &Arc<AtomicUsize>) -> Option<Self> {
+        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            active.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self(active.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Server {
-    /// Abre el servidor del panel `pane` y escribe su lock file en `lock_dir` (`…/.claude/ide`).
+    /// Starts the server for `pane` and writes its lock file into `lock_dir` (`…/.claude/ide`).
     pub fn start(pane: PaneId, folder: PathBuf, lock_dir: &Path, tx: Sender<Event>, wake: Wake) -> io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
@@ -159,6 +183,7 @@ impl Server {
         let lock = write_lock(lock_dir, port, &folder, &token)?;
         let shared = Arc::new(Mutex::new(Shared { folder, ..Default::default() }));
         let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicUsize::new(0));
         let (sh, st) = (shared.clone(), stop.clone());
         let spawned = std::thread::Builder::new().name(format!("nictalope-ide-{pane}")).spawn(move || {
             for stream in listener.incoming() {
@@ -166,6 +191,7 @@ impl Server {
                     break;
                 }
                 let Ok(stream) = stream else { continue };
+                let Some(slot) = Slot::take(&active) else { continue };
                 let conn = Conn {
                     pane,
                     client: NEXT_CLIENT.fetch_add(1, Ordering::Relaxed),
@@ -175,7 +201,10 @@ impl Server {
                     stop: st.clone(),
                 };
                 let token = token.clone();
-                let _ = std::thread::Builder::new().name("nictalope-ide-conn".into()).spawn(move || conn.serve(stream, &token));
+                let _ = std::thread::Builder::new().name("nictalope-ide-conn".into()).spawn(move || {
+                    let _slot = slot;
+                    conn.serve(stream, &token);
+                });
             }
         });
         if let Err(e) = spawned {
@@ -189,20 +218,20 @@ impl Server {
         !lock(&self.shared).clients.is_empty()
     }
 
-    /// Notificación a todos los Claude conectados a este panel.
+    /// Sends a JSON-RPC notification to all Claude clients connected to this pane.
     pub fn notify(&self, method: &str, params: Value) -> bool {
         let msg = json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string();
         let sh = lock(&self.shared);
         sh.clients.iter().filter(|(_, out)| out.send(msg.clone()).is_ok()).count() > 0
     }
 
-    /// Le muestra a Claude una selección (`text` vacío la borra) y la deja para `getLatestSelection`.
+    /// Sends a selection to Claude (empty `text` clears it) and caches it for `getLatestSelection`.
     pub fn select(&self, file: &Path, text: &str) -> bool {
         let mut params = selection(file, text);
         if text.is_empty()
             && let Some(o) = params.as_object_mut()
         {
-            // Sin archivo: si no, Claude lo toma como «archivo abierto» y lo adjunta al próximo prompt.
+            // Omit file fields: otherwise Claude treats it as an "open file" and attaches it to the next prompt.
             o.remove("filePath");
             o.remove("fileUrl");
         }
@@ -210,7 +239,7 @@ impl Server {
         self.notify("selection_changed", params)
     }
 
-    /// `@archivo#L<a>-<b>` en el prompt de Claude (`line_*` desde 1; se mandan desde 0).
+    /// Sends `@file#L<a>-<b>` to Claude's prompt (`line_*` are 1-based; converted to 0-based on the wire).
     pub fn mention(&self, file: &Path, line_start: Option<u32>, line_end: Option<u32>) -> bool {
         let mut params = json!({"filePath": file.to_string_lossy()});
         if let Some(a) = line_start {
@@ -230,12 +259,12 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         let _ = std::fs::remove_file(&self.lock);
-        // Despierta al hilo que espera conexiones para que vea `stop` y termine.
+        // Wake the accept loop so it observes `stop` and exits.
         let _ = TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_millis(200));
     }
 }
 
-/// Los parámetros de `selection_changed` (posiciones desde 0, `end` exclusivo como en VS Code).
+/// Builds `selection_changed` params (0-based positions, exclusive `end` as in VS Code).
 fn selection(file: &Path, text: &str) -> Value {
     let lines: Vec<&str> = text.split('\n').collect();
     let last = lines.len().saturating_sub(1);
@@ -256,7 +285,7 @@ fn file_url(p: &Path) -> String {
     format!("file://{}", p.to_string_lossy())
 }
 
-/// Carpeta de los lock files: la de la cuenta del panel o la normal (`$CLAUDE_CONFIG_DIR`, `~/.claude`).
+/// Directory for lock files: the pane's account dir or the default (`$CLAUDE_CONFIG_DIR`, `~/.claude`).
 pub fn lock_dir(claude_dir: Option<&Path>) -> Option<PathBuf> {
     let base = match claude_dir {
         Some(d) => d.to_path_buf(),
@@ -268,9 +297,14 @@ pub fn lock_dir(claude_dir: Option<&Path>) -> Option<PathBuf> {
     Some(base.join("ide"))
 }
 
-/// Escribe `<dir>/<puerto>.lock` (0600, en una carpeta 0700) de una vez: primero a un temporal.
+/// Atomically writes `<dir>/<port>.lock` (mode 0600 inside a 0700 dir) via a temp file + rename.
 fn write_lock(dir: &Path, port: u16, folder: &Path, token: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     let body = json!({
         "pid": std::process::id(),
         "workspaceFolders": [folder.to_string_lossy()],
@@ -278,25 +312,43 @@ fn write_lock(dir: &Path, port: u16, folder: &Path, token: &str) -> io::Result<P
         "transport": "ws",
         "runningInWindows": cfg!(windows),
         "authToken": token,
-    });
+    })
+    .to_string();
     let path = dir.join(format!("{port}.lock"));
-    let tmp = dir.join(format!(".{port}.lock.{}", std::process::id()));
-    std::fs::write(&tmp, body.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    let tmp = dir.join(format!(".{port}.lock.{}.{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+    write_private_file(&tmp, body.as_bytes())?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
-    std::fs::rename(&tmp, &path)?;
     Ok(path)
 }
 
-/// Comparación de tokens que no se corta en el primer byte distinto.
+/// Creates a new file with mode `0600` from the start (no `umask` race window, no symlink following).
+fn write_private_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(path)?;
+    if let Err(e) = file.write_all(data) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Constant-time token comparison (does not short-circuit on the first differing byte).
 fn same_token(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-// ------------------------------------------------------------------ una conexión
+// ------------------------------------------------------------------ single connection
 
 struct Conn {
     pane: PaneId,
@@ -319,13 +371,13 @@ impl Conn {
         }
         debug("conexión nueva");
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        // El tipo del error lo fija tungstenite.
+        // Error type is fixed by tungstenite.
         #[allow(clippy::result_large_err)]
         let auth = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
             let given = req.headers().get(AUTH_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");
             debug(&format!("handshake: token {}", if same_token(given, token) { "ok" } else { "inválido" }));
             if same_token(given, token) {
-                // Claude pide el subprotocolo `mcp`: se confirma.
+                // Claude requests the `mcp` subprotocol: echo it back.
                 let wants_mcp = req
                     .headers()
                     .get("sec-websocket-protocol")
@@ -341,7 +393,8 @@ impl Conn {
                 Err(deny)
             }
         };
-        let mut ws = match tungstenite::accept_hdr(stream, auth) {
+        let ws_cfg = WebSocketConfig::default().max_message_size(Some(MAX_WS_MESSAGE)).max_frame_size(Some(MAX_WS_MESSAGE));
+        let mut ws = match tungstenite::accept_hdr_with_config(stream, auth, Some(ws_cfg)) {
             Ok(ws) => ws,
             Err(e) => {
                 debug(&format!("handshake fallido: {e}"));
@@ -392,7 +445,7 @@ impl Conn {
                     last_io = std::time::Instant::now();
                 }
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    // Sin nada que leer: se aprovecha para mandar lo pendiente (pongs incluidos).
+                    // Nothing to read: flush any pending outbound frames (including pongs).
                     let _ = ws.flush();
                 }
                 Err(_) => break,
@@ -406,7 +459,7 @@ impl Conn {
         self.emit(Event::Disconnected { pane: self.pane });
     }
 
-    /// Un mensaje JSON-RPC de Claude; devuelve la respuesta si se contesta ya.
+    /// Handles a JSON-RPC message from Claude; returns an immediate reply when applicable.
     fn handle(&self, raw: &str, out: &Sender<String>) -> Option<String> {
         debug(&format!("← {}", raw.chars().take(300).collect::<String>()));
         let Ok(msg) = serde_json::from_str::<Value>(raw) else {
@@ -416,7 +469,7 @@ impl Conn {
         let method = msg["method"].as_str().unwrap_or("");
         let params = &msg["params"];
         let Some(id) = id.filter(|i| !i.is_null()) else {
-            // Notificaciones (`notifications/initialized`, `ide_connected`…): no llevan respuesta.
+            // Notifications (`notifications/initialized`, `ide_connected`...): no reply expected.
             return None;
         };
         let result = match method {
@@ -443,7 +496,7 @@ impl Conn {
         Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
     }
 
-    /// Las herramientas. `Ok(None)`: la respuesta llega después (openDiff).
+    /// Dispatches MCP tools. `Ok(None)` means the response will be sent asynchronously (`openDiff`).
     fn call(&self, name: &str, args: &Value, id: Value, out: &Sender<String>) -> Result<Option<Value>, (i64, String)> {
         let path_arg = |k: &str| args[k].as_str().map(PathBuf::from);
         let folder = lock(&self.shared).folder.clone();
@@ -453,7 +506,8 @@ impl Conn {
                     |k: &str| args[k].as_str().map(str::to_string).ok_or((-32602, format!("Missing required parameter: {k}")));
                 let (old, new, contents, tab) =
                     (s("old_file_path")?, s("new_file_path")?, s("new_file_contents")?, s("tab_name")?);
-                let diff = build_request(Path::new(&old), Path::new(&new), contents, tab.clone(), &folder);
+                let old_path = confine_to_workspace(&folder, Path::new(&old))?;
+                let diff = build_request(&old_path, Path::new(&new), contents, tab.clone(), &folder);
                 lock(&self.shared).tabs.push((self.client, tab.clone()));
                 let reply = Reply { id, out: out.clone(), tab: Some((self.shared.clone(), self.client, tab)) };
                 self.emit(Event::OpenDiff { pane: self.pane, client: self.client, diff: Box::new(diff), reply });
@@ -479,7 +533,7 @@ impl Conn {
                 let Some(path) = path_arg("filePath") else {
                     return Err((-32602, "Missing required parameter: filePath".into()));
                 };
-                let path = if path.is_absolute() { path } else { folder.join(path) };
+                let path = confine_to_workspace(&folder, &path)?;
                 let front = args["makeFrontmost"].as_bool().unwrap_or(true);
                 let needle = args["startText"].as_str().filter(|s| !s.is_empty());
                 let body = if needle.is_some() || !front {
@@ -525,7 +579,7 @@ impl Conn {
             "getDiagnostics" => text("[]"),
             "checkDocumentDirty" | "saveDocument" => {
                 let p = args["filePath"].as_str().unwrap_or("");
-                // nictalope no tiene buffers: nada queda sin guardar.
+                // nictalope has no editor buffers, so nothing is ever unsaved.
                 text(json!({"success": false, "message": format!("Document not open: {p}")}).to_string())
             }
             _ => return Err((-32601, format!("Tool not found: {name}"))),
@@ -534,7 +588,43 @@ impl Conn {
     }
 }
 
-/// Con `NICTALOPE_IDE_DEBUG=1`, el protocolo se anota en la salida de error (sin contenidos largos).
+/// Verifies that `target` (relative to `folder` or absolute) stays inside `folder`, resolving
+/// symlinks. For files that do not exist yet (e.g. `openDiff` for a new file), resolves the
+/// nearest existing ancestor and rejects `..` in the non-existent tail.
+fn confine_to_workspace(folder: &Path, target: &Path) -> Result<PathBuf, (i64, String)> {
+    let root = folder.canonicalize().map_err(|_| (-32602, "Invalid workspace folder".into()))?;
+    let resolved = if target.is_absolute() { target.to_path_buf() } else { folder.join(target) };
+    let canon = if let Ok(c) = resolved.canonicalize() {
+        c
+    } else {
+        let mut cur = resolved.as_path();
+        let mut tail = Vec::new();
+        let base = loop {
+            if let Ok(c) = cur.canonicalize() {
+                break c;
+            }
+            let Some(name) = cur.file_name() else {
+                return Err((-32602, "Path is outside workspace".into()));
+            };
+            tail.push(name.to_os_string());
+            let Some(parent) = cur.parent() else {
+                return Err((-32602, "Path is outside workspace".into()));
+            };
+            cur = parent;
+        };
+        let mut out = base;
+        for seg in tail.into_iter().rev() {
+            out.push(seg);
+        }
+        out
+    };
+    if !canon.starts_with(&root) {
+        return Err((-32602, "Path is outside workspace".into()));
+    }
+    Ok(canon)
+}
+
+/// When `NICTALOPE_IDE_DEBUG=1` is set, logs protocol traffic to stderr (without large payloads).
 fn debug(msg: &str) {
     if std::env::var_os("NICTALOPE_IDE_DEBUG").is_some() {
         eprintln!("[ide] {msg}");
@@ -545,13 +635,13 @@ fn error(id: Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
 }
 
-/// Primera línea (desde 1) donde aparece `needle`.
+/// 1-based line number of the first occurrence of `needle`.
 fn line_of(text: &str, needle: &str) -> Option<u32> {
     let at = text.find(needle)?;
     Some(text[..at].matches('\n').count() as u32 + 1)
 }
 
-/// Las herramientas que se le ofrecen a Claude (`close_tab` no se lista: es interna, como en VS Code).
+/// Tools advertised to Claude (`close_tab` is intentionally omitted: internal, matching VS Code).
 fn tool_list() -> Value {
     let path = |d: &str| json!({"type": "string", "description": d});
     let obj = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
@@ -586,13 +676,13 @@ fn tool_list() -> Value {
     ])
 }
 
-/// Arma el diff de una propuesta: lo que hay en disco contra `contents`.
+/// Builds the diff for a proposed edit: compares on-disk contents against `contents`.
 fn build_request(old: &Path, new: &Path, contents: String, tab: String, folder: &Path) -> DiffRequest {
     let exists = old.is_file();
     let big = std::fs::metadata(old).map(|m| m.len() > MAX_FILE).unwrap_or(false);
     let before =
         if exists && !big { std::fs::read(old).ok().map(|b| String::from_utf8(b).ok()) } else { Some(Some(String::new())) };
-    // Ruta corta, relativa a la carpeta del panel (`/tmp` y `/private/tmp` cuentan como la misma).
+    // Short path relative to the pane folder (`/tmp` and `/private/tmp` count as the same).
     let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
     let shown = new
         .strip_prefix(folder)
@@ -613,7 +703,7 @@ fn build_request(old: &Path, new: &Path, contents: String, tab: String, folder: 
     DiffRequest { tab, contents, file }
 }
 
-// ------------------------------------------------------------------ diff de líneas
+// ------------------------------------------------------------------ line diff
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
@@ -622,7 +712,7 @@ enum Op {
     Ins(usize),
 }
 
-/// Diff unificado de `old` contra `new` como el que dibuja el modo revisión.
+/// Unified diff of `old` against `new`, in the same format rendered by review mode.
 pub fn line_diff(path: &str, old: &str, new: &str) -> FileDiff {
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
@@ -637,7 +727,7 @@ pub fn line_diff(path: &str, old: &str, new: &str) -> FileDiff {
         truncated: false,
         by_agent: true,
     };
-    // Qué operaciones se muestran: los cambios y `CONTEXT` líneas iguales a cada lado.
+    // Operations to display: changes plus `CONTEXT` equal lines on each side.
     let changed: Vec<usize> = ops.iter().enumerate().filter(|(_, o)| !matches!(o, Op::Eq(..))).map(|(i, _)| i).collect();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for &i in &changed {
@@ -656,7 +746,7 @@ pub fn line_diff(path: &str, old: &str, new: &str) -> FileDiff {
         let part = &ops[s..e];
         let old_n = part.iter().filter(|o| !matches!(o, Op::Ins(_))).count();
         let new_n = part.iter().filter(|o| !matches!(o, Op::Del(_))).count();
-        // Dónde empieza el tramo en cada lado (las líneas de antes de él).
+        // Starting line of the hunk on each side (count of preceding lines).
         let old_before = ops[..s].iter().filter(|o| !matches!(o, Op::Ins(_))).count();
         let new_before = ops[..s].iter().filter(|o| !matches!(o, Op::Del(_))).count();
         let start = |before: usize, n: usize| if n == 0 { before } else { before + 1 };
@@ -685,14 +775,14 @@ pub fn line_diff(path: &str, old: &str, new: &str) -> FileDiff {
     f
 }
 
-/// Prefijo y sufijo comunes aparte; lo de en medio, con Myers.
+/// Strips common prefix/suffix and runs Myers diff on the middle slice.
 fn diff_ops(a: &[&str], b: &[&str]) -> Vec<Op> {
     let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
     let (ma, mb) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
     let mut ops: Vec<Op> = (0..pre).map(|i| Op::Eq(i, i)).collect();
     let middle = myers(ma, mb, MAX_EDIT).unwrap_or_else(|| {
-        // Demasiado distinto: todo lo de en medio sale y entra.
+        // Too different: treat the entire middle section as deleted then inserted.
         (0..ma.len()).map(Op::Del).chain((0..mb.len()).map(Op::Ins)).collect()
     });
     ops.extend(middle.into_iter().map(|o| match o {
@@ -704,7 +794,7 @@ fn diff_ops(a: &[&str], b: &[&str]) -> Vec<Op> {
     ops
 }
 
-/// Myers (O(ND)): el camino más corto de ediciones; `None` si hacen falta más de `max_d`.
+/// Myers O(ND) shortest edit script; returns `None` if more than `max_d` edits are required.
 fn myers(a: &[&str], b: &[&str], max_d: usize) -> Option<Vec<Op>> {
     let (n, m) = (a.len() as isize, b.len() as isize);
     let max = (n + m) as usize;
@@ -713,7 +803,7 @@ fn myers(a: &[&str], b: &[&str], max_d: usize) -> Option<Vec<Op>> {
     }
     let off = max as isize;
     let mut v = vec![0isize; 2 * max + 2];
-    // Por cada paso d, los x alcanzados en las diagonales -d..=d.
+    // For each step d, stores the furthest x reached on diagonals -d..=d.
     let mut trace: Vec<Vec<isize>> = Vec::new();
     for d in 0..=(max.min(max_d) as isize) {
         let mut k = -d;
@@ -770,10 +860,10 @@ fn backtrack(trace: &[Vec<isize>], n: isize, m: isize) -> Vec<Op> {
     ops
 }
 
-// ------------------------------------------------------------------ lo que guarda la interfaz
+// ------------------------------------------------------------------ UI state
 
-/// Una edición esperando la decisión del usuario. Si se descarta sin decidir (se cerró el panel o
-/// la app), Claude recibe `DIFF_REJECTED` para no quedarse esperando.
+/// An edit awaiting the user's decision. If dropped undecided (pane or app closed), Claude
+/// receives `DIFF_REJECTED` so it does not hang waiting.
 pub struct Pending {
     pub pane: PaneId,
     pub client: u64,
@@ -790,20 +880,20 @@ impl Drop for Pending {
     }
 }
 
-/// Servidores de los paneles, eventos y la cola de diffs.
+/// Per-pane IDE servers, event channel, and pending diff queue.
 pub struct Hub {
     pub servers: HashMap<PaneId, Server>,
     pub tx: Sender<Event>,
     pub rx: Receiver<Event>,
     pub wake: Wake,
     pub queue: Vec<Pending>,
-    /// El diff se muestra (Esc lo esconde sin decidir; queda en la tarjeta del sidebar).
+    /// Whether the diff overlay is visible (Esc hides it without deciding; it stays in the sidebar card).
     pub shown: bool,
-    /// Orden en que se conectaron los paneles (el último es el destino por defecto del contexto).
+    /// Order in which panes connected (last entry is the default context target).
     pub recent: Vec<PaneId>,
-    /// Paneles a los que se les mandó una selección: (archivo, ¿ya vio un turno?).
+    /// Panes that were sent a selection: `(file, has_seen_a_turn)`.
     pub selections: HashMap<PaneId, (PathBuf, bool)>,
-    /// Ganchos de demo ya disparados.
+    /// Demo hooks already triggered.
     pub dev_done: Vec<&'static str>,
 }
 
@@ -823,7 +913,7 @@ impl Hub {
         }
     }
 
-    /// Abre el servidor de un panel y devuelve las variables para su `claude`.
+    /// Starts the IDE server for a pane and returns the env vars to pass to its `claude` process.
     pub fn open(&mut self, pane: PaneId, folder: PathBuf, claude_dir: Option<&Path>) -> Option<HashMap<String, String>> {
         let dir = lock_dir(claude_dir)?;
         let server = Server::start(pane, folder, &dir, self.tx.clone(), self.wake.clone()).ok()?;
@@ -838,7 +928,7 @@ impl Hub {
         self.servers.get(&pane).is_some_and(Server::connected)
     }
 
-    /// Se cierran los servidores (y se borran sus lock files); los diffs pendientes se rechazan.
+    /// Stops all servers (deleting their lock files) and rejects any pending diffs.
     pub fn shutdown(&mut self) {
         self.queue.clear();
         self.servers.clear();
@@ -915,6 +1005,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("ide")).unwrap().permissions().mode() & 0o777, 0o700);
             assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o600);
         }
         drop(s);
@@ -951,7 +1042,7 @@ mod tests {
         let inner: Value = serde_json::from_str(folders["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(inner["rootPath"], dir.to_string_lossy().as_ref());
 
-        // openDiff no contesta hasta que la interfaz decide.
+        // openDiff does not reply until the UI decides.
         let path = file.to_string_lossy();
         let call = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "openDiff", "arguments": {
             "old_file_path": path, "new_file_path": path, "new_file_contents": "uno\nDOS\ntres\n", "tab_name": "t1"}}});
@@ -973,10 +1064,10 @@ mod tests {
         assert_eq!(answer["id"], 4);
         assert_eq!(answer["result"]["content"][0]["text"], "FILE_SAVED");
         assert_eq!(answer["result"]["content"][1]["text"], "uno\nDOS\ntres\n");
-        // nictalope no escribe el archivo: eso lo hace Claude.
+        // nictalope does not write the file: Claude does.
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "uno\ndos\ntres\n");
 
-        // Rechazar y cerrar.
+        // Reject and close.
         let call = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "openDiff", "arguments": {
             "old_file_path": path, "new_file_path": path, "new_file_contents": "x\n", "tab_name": "t2"}}});
         ws.send(Message::text(call.to_string())).unwrap();
@@ -995,7 +1086,7 @@ mod tests {
         let closed = rpc(&mut ws, 6, "tools/call", json!({"name": "close_tab", "arguments": {"tab_name": "t2"}}));
         assert_eq!(closed["result"]["content"][0]["text"], "TAB_CLOSED");
 
-        // Contexto hacia Claude.
+        // Context sent to Claude.
         assert!(s.mention(&file, Some(2), Some(3)));
         let note = loop {
             if let Message::Text(t) = ws.read().unwrap() {
@@ -1032,17 +1123,81 @@ mod tests {
         assert_eq!(shown, ["@@ -2,9 +2,10 @@", " b", " c", " d", "-e", "+E", " f", " g", " h", " i", " j", "+k"]);
         let removed = f.lines.iter().find(|l| l.kind == LineKind::Removed).unwrap();
         assert_eq!((removed.old, removed.new), (Some(5), None));
-        // Archivo nuevo y archivo vaciado.
+        // New file and emptied file.
         let n = line_diff("n", "", "x\ny\n");
         assert_eq!(n.lines[0].text, "@@ -0,0 +1,2 @@");
         let e = line_diff("e", "x\n", "");
         assert_eq!(e.lines[0].text, "@@ -1,1 +0,0 @@");
-        // Dos cambios lejanos: dos tramos.
+        // Two distant changes: two hunks.
         let old: String = (0..40).map(|i| format!("linea {i}\n")).collect();
         let new = old.replace("linea 3\n", "tres\n").replace("linea 30\n", "treinta\n");
         assert_eq!(line_diff("x", &old, &new).lines.iter().filter(|l| l.kind == LineKind::Hunk).count(), 2);
-        // Myers encuentra el camino mínimo.
+        // Myers finds the shortest edit script.
         let ops = diff_ops(&["a", "b", "c", "a", "b", "b", "a"], &["c", "b", "a", "b", "a", "c"]);
         assert_eq!(ops.iter().filter(|o| !matches!(o, Op::Eq(..))).count(), 5);
+    }
+
+    #[test]
+    fn rejects_paths_outside_workspace_in_open_file_and_open_diff() {
+        let (s, rx, dir) = start("confine");
+        let outside_dir = temp("outside");
+        let outside_file = outside_dir.join("secret.txt");
+        std::fs::write(&outside_file, "top-secret\n").unwrap();
+        let mut ws = connect(s.port, Some(&token_of(s.lock_path()))).unwrap();
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+
+        // openFile outside workspace (absolute and relative with ..).
+        let r1 =
+            rpc(&mut ws, 1, "tools/call", json!({"name": "openFile", "arguments": {"filePath": outside_file.to_string_lossy()}}));
+        assert_eq!(r1["error"]["code"], -32602, "{r1}");
+        let r2 = rpc(&mut ws, 2, "tools/call", json!({"name": "openFile", "arguments": {"filePath": "../escape.txt"}}));
+        assert_eq!(r2["error"]["code"], -32602, "{r2}");
+
+        // openDiff outside workspace (existing and non-existent).
+        let r3 = rpc(
+            &mut ws,
+            3,
+            "tools/call",
+            json!({"name": "openDiff", "arguments": {
+                "old_file_path": outside_file.to_string_lossy(),
+                "new_file_path": outside_file.to_string_lossy(),
+                "new_file_contents": "x\n",
+                "tab_name": "evil1"
+            }}),
+        );
+        assert_eq!(r3["error"]["code"], -32602, "{r3}");
+        let r4 = rpc(
+            &mut ws,
+            4,
+            "tools/call",
+            json!({"name": "openDiff", "arguments": {
+                "old_file_path": outside_dir.join("new.txt").to_string_lossy(),
+                "new_file_path": outside_dir.join("new.txt").to_string_lossy(),
+                "new_file_contents": "x\n",
+                "tab_name": "evil2"
+            }}),
+        );
+        assert_eq!(r4["error"]["code"], -32602, "{r4}");
+
+        // openDiff for a new file inside the workspace is allowed.
+        let new_inside = dir.join("sub/nuevo.rs");
+        let call = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "openDiff", "arguments": {
+            "old_file_path": new_inside.to_string_lossy(),
+            "new_file_path": new_inside.to_string_lossy(),
+            "new_file_contents": "fn main() {}\n",
+            "tab_name": "ok-new"
+        }}});
+        ws.send(Message::text(call.to_string())).unwrap();
+        let (diff, reply) = loop {
+            match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                Event::OpenDiff { diff, reply, .. } => break (diff, reply),
+                _ => continue,
+            }
+        };
+        assert_eq!(diff.file.status, FileStatus::Added);
+        reply.reject("ok-new");
+
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&outside_dir);
     }
 }

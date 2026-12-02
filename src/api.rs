@@ -1,16 +1,16 @@
-//! API de la terminal para los agentes: un proceso que corre dentro de un panel de nictalope puede
-//! abrir paneles, escribir en ellos, leer su pantalla, avisar y listar lo que hay
-//! (`nictalope split | send | read-screen | notify | list`; ver `docs/API.md`).
+//! Terminal API for agents: a process running inside a nictalope pane can open panes, write to
+//! them, read their screen, send notifications, and list open panes
+//! (`nictalope split | send | read-screen | notify | list`; see `docs/API.md`).
 //!
-//! Va por el mismo canal local de los hooks (`bridge.rs`: TCP en 127.0.0.1 con el token de cada
-//! panel, que solo tienen los procesos de ese panel en su entorno). A diferencia de la mayoría de
-//! los hooks es de ida y vuelta: el pedido es una línea JSON y la respuesta otra.
+//! Uses the same local hook channel (`bridge.rs`: TCP on 127.0.0.1 with a per-pane token exposed
+//! only in that pane's environment). Unlike most hooks, it is request/response: one JSON line for
+//! the request and one JSON line for the response.
 //!
-//! Pedido:    `{"token": "…", "cmd": "send", "target": 5, "text": "ls", "enter": true}`
-//! Respuesta: `{"ok": true, "result": …}` o `{"ok": false, "error": "…"}`
+//! Request:  `{"token": "…", "cmd": "send", "target": 5, "text": "ls", "enter": true}`
+//! Response: `{"ok": true, "result": …}` or `{"ok": false, "error": "…"}`
 //!
-//! El panel que corre el comando sale del token (nunca del pedido); `target` es el que se pidió
-//! con `--pane` (sin él, el mismo panel).
+//! The calling pane is always derived from the token (never from the request); `target` is the
+//! pane requested via `--pane` (defaults to the calling pane).
 
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::TcpStream;
@@ -29,41 +29,41 @@ use serde_json::{Value, json};
 use crate::bridge::BridgeEvent;
 use crate::layout::PaneId;
 
-/// Nombre del evento con el que un pedido de la API cruza el canal de los hooks hasta la app.
+/// Event name under which an API request travels across the hook channel to the app.
 pub const EVENT: &str = "nictalope.api";
-/// Cuánto espera el canal a que la app conteste (la app contesta en el cuadro siguiente).
+/// How long the channel waits for the app to reply (the app replies on the next frame).
 pub const REPLY_WAIT: Duration = Duration::from_secs(10);
-/// Un pedido que la app ve más tarde que esto ya no se ejecuta: el CLI está por decir «no
-/// respondió» (o ya lo dijo), y ejecutarlo igual haría que un reintento lo hiciera dos veces.
+/// Requests seen by the app later than this are dropped instead of executed: the CLI is about to
+/// time out (or already has), and running it anyway could cause a retry to execute twice.
 pub const RUN_WITHIN: Duration = Duration::from_secs(8);
-/// Tope de líneas de `read-screen --lines` (el historial tampoco guarda más que `scrollback`).
+/// Upper bound for `read-screen --lines` (history is also capped by `scrollback`).
 pub const MAX_LINES: usize = 100_000;
 
-/// `[api]` en config.toml.
+/// `[api]` section in config.toml.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct ApiConfig {
-    /// Atender los pedidos de `nictalope split|send|read-screen|notify|list`.
+    /// Handle `nictalope split|send|read-screen|notify|list` requests.
     pub enabled: bool,
-    /// `read-screen --pane` de un panel que no es el que corre el comando (ni uno que abrió él).
+    /// Allow `read-screen --pane` on panes other than the caller (or panes it opened).
     pub read_other_panes: bool,
-    /// `send --pane` a un panel que no es el que corre el comando (ni uno que abrió él).
+    /// Allow `send --pane` to panes other than the caller (or panes it opened).
     pub send_other_panes: bool,
 }
 
 impl Default for ApiConfig {
-    /// Apagados de fábrica: cualquier proceso del panel (también las herramientas de un agente)
-    /// hereda su token, así que leer o escribir en tus otros paneles se enciende a propósito.
+    /// Disabled by default: every process in a pane (including agent tools) inherits its token,
+    /// so reading or writing other panes must be opted into explicitly.
     fn default() -> Self {
         Self { enabled: true, read_other_panes: false, send_other_panes: false }
     }
 }
 
-/// Lo que se le puede pedir a la app.
+/// Operations an agent can request from the app.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "cmd", rename_all = "kebab-case")]
 pub enum Request {
-    /// Abre un panel al lado (o debajo) de `target` y devuelve su id.
+    /// Opens a pane beside (or below) `target` and returns its id.
     Split {
         #[serde(default)]
         target: Option<PaneId>,
@@ -76,7 +76,7 @@ pub enum Request {
         #[serde(default)]
         focus: bool,
     },
-    /// Pega `text` en `target` (con `enter`, manda además el Enter aparte, por el Outbox).
+    /// Pastes `text` into `target` (when `enter` is true, also sends Enter separately via Outbox).
     Send {
         #[serde(default)]
         target: Option<PaneId>,
@@ -85,35 +85,35 @@ pub enum Request {
         #[serde(default)]
         enter: bool,
     },
-    /// La pantalla de `target` o, con `lines`, sus últimas N líneas contando el historial.
+    /// Returns the screen of `target`, or with `lines`, its last N lines including scrollback.
     ReadScreen {
         #[serde(default)]
         target: Option<PaneId>,
         #[serde(default)]
         lines: Option<usize>,
     },
-    /// Aviso del sistema y en la barra de la app.
+    /// Desktop notification and in-app toast.
     Notify {
         title: String,
         #[serde(default)]
         body: String,
     },
-    /// Paneles abiertos.
+    /// Lists open panes.
     List,
 }
 
-/// Qué tipo de acceso pide un comando sobre su panel destino.
+/// Kind of access a command requires on its target pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Read,
     Send,
-    /// Abrir un panel junto a otro no expone ni cambia lo que ese otro tiene.
+    /// Opening a pane next to another neither exposes nor modifies that pane's contents.
     Other,
 }
 
-/// El panel sobre el que actúa un pedido: el de `--pane` o, sin él, el que corre el comando.
-/// Leer o escribir en otro panel se puede apagar en `[api]` (y viene apagado); los paneles que
-/// abrió el mismo que pregunta (`opened_by_caller`, con `nictalope split`) cuentan como suyos.
+/// Resolves the pane a request acts on: `--pane` if provided, otherwise the caller.
+/// Reading or writing another pane can be disabled in `[api]` (and is off by default); panes
+/// opened by the caller itself (`opened_by_caller`, via `nictalope split`) count as its own.
 pub fn resolve_target(
     caller: PaneId,
     target: Option<PaneId>,
@@ -134,7 +134,7 @@ pub fn resolve_target(
     }
 }
 
-// ------------------------------------------------------------------ respuestas
+// ------------------------------------------------------------------ responses
 
 pub fn ok(result: Value) -> String {
     json!({"ok": true, "result": result}).to_string()
@@ -144,7 +144,7 @@ pub fn err(message: &str) -> String {
     json!({"ok": false, "error": message}).to_string()
 }
 
-/// Lee la línea de respuesta: el `result` si salió bien, el mensaje de error si no.
+/// Parses a response line: returns `result` on success or the error message on failure.
 pub fn parse_response(line: &str) -> Result<Value, String> {
     let v: Value = serde_json::from_str(line.trim()).map_err(|_| "respuesta ilegible de nictalope".to_string())?;
     match v["ok"].as_bool() {
@@ -154,18 +154,18 @@ pub fn parse_response(line: &str) -> Result<Value, String> {
     }
 }
 
-// ------------------------------------------------------------------ lado de la app
+// ------------------------------------------------------------------ app side
 
-/// Un pedido ya validado, tal como lo recibe la app.
+/// A validated request as received by the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
-    /// El panel que corre el comando: el dueño del token, no lo que diga el pedido.
+    /// Calling pane: derived from the token, never from the request payload.
     pub caller: PaneId,
     pub request: Request,
 }
 
 impl Call {
-    /// Lo que viaja en `BridgeEvent::payload`.
+    /// Serializes into `BridgeEvent::payload`.
     pub fn to_payload(&self) -> Value {
         json!({"caller": self.caller, "request": self.request})
     }
@@ -176,19 +176,19 @@ impl Call {
     }
 }
 
-/// Interpreta una línea del canal. `caller` es el panel dueño del token (ya comprobado): un
-/// `pane` en el pedido no cuenta.
+/// Parses a channel message. `caller` is the already-verified pane owning the token; any `pane`
+/// field in the request is ignored.
 pub fn parse_message(msg: &Value, caller: PaneId) -> Result<Call, String> {
     let request: Request = serde_json::from_value(msg.clone()).map_err(|e| format!("pedido inválido: {e}"))?;
     Ok(Call { caller, request })
 }
 
-/// ¿El pedido que llegó a `at` ya venció cuando la app lo ve a `now`? (ms Unix)
+/// Returns whether a request arriving at `at` has already expired when observed at `now` (Unix ms).
 pub fn expired(at: crate::flight::Ms, now: crate::flight::Ms) -> bool {
     now.saturating_sub(at) >= RUN_WITHIN.as_millis() as crate::flight::Ms
 }
 
-/// Atiende un pedido del canal: lo pasa a la app y devuelve la línea de respuesta.
+/// Dispatches a channel request to the app and returns the JSON response line.
 pub fn dispatch(msg: &Value, caller: PaneId, tx: &Sender<BridgeEvent>, ctx: &eframe::egui::Context) -> String {
     let call = match parse_message(msg, caller) {
         Ok(c) => c,
@@ -209,8 +209,8 @@ pub fn dispatch(msg: &Value, caller: PaneId, tx: &Sender<BridgeEvent>, ctx: &efr
     reply_rx.recv_timeout(REPLY_WAIT).unwrap_or_else(|_| err("nictalope no respondió a tiempo"))
 }
 
-/// Texto de la terminal: la pantalla, o las últimas `lines` líneas contando el historial. Sin los
-/// espacios del final de cada línea ni las líneas vacías del final.
+/// Extracts terminal text: the visible screen, or the last `lines` lines including scrollback.
+/// Trims trailing spaces on each line and trailing blank lines.
 pub fn screen_text<T: EventListener>(term: &Term<T>, lines: Option<usize>) -> String {
     let grid = term.grid();
     let screen = grid.screen_lines() as i32;
@@ -246,9 +246,9 @@ fn tidy(rows: Vec<String>, lines: Option<usize>) -> String {
     rows.join("\n")
 }
 
-// ------------------------------------------------------------------ lado del agente (CLI)
+// ------------------------------------------------------------------ agent side (CLI)
 
-/// Los subcomandos de la API.
+/// API subcommands.
 pub const COMMANDS: &[&str] = &["split", "send", "read-screen", "notify", "list"];
 
 const USAGE: &str = "uso (dentro de un panel de nictalope):
@@ -259,17 +259,17 @@ const USAGE: &str = "uso (dentro de un panel de nictalope):
   nictalope list [--json]
 más en docs/API.md";
 
-/// Lo que pidió la línea de comandos.
+/// Parsed CLI invocation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Parsed {
     pub request: Request,
     pub json: bool,
-    /// `send` sin texto: se lee de la entrada estándar.
+    /// `send` without text: read from stdin.
     pub text_from_stdin: bool,
 }
 
-/// Interpreta `nictalope <cmd> <args...>`. `cwd` es la carpeta del proceso (para `--cwd` relativo
-/// y para que `split` abra donde estás). `Ok(None)` = pidió la ayuda.
+/// Parses `nictalope <cmd> <args...>`. `cwd` is the process working directory (used for relative
+/// `--cwd` and as the default directory for `split`). `Ok(None)` means help was requested.
 pub fn parse_args(cmd: &str, args: &[String], cwd: Option<&Path>) -> Result<Option<Parsed>, String> {
     let mut it = args.iter();
     let mut json = false;
@@ -308,7 +308,7 @@ pub fn parse_args(cmd: &str, args: &[String], cwd: Option<&Path>) -> Result<Opti
             }
             s if s.starts_with("--") => return Err(format!("opción desconocida para {cmd}: {s}")),
             _ => {
-                // Lo primero que no es opción empieza el comando / el texto.
+                // First non-flag token starts the command / text payload.
                 rest.push(a.clone());
                 rest.extend(it.by_ref().cloned());
                 break;
@@ -318,11 +318,11 @@ pub fn parse_args(cmd: &str, args: &[String], cwd: Option<&Path>) -> Result<Opti
     let mut text_from_stdin = false;
     let request = match cmd {
         "split" => {
-            // Sin --cwd ni --pane, el panel nuevo abre en la carpeta donde estás.
+            // Without --cwd or --pane, the new pane opens in the current working directory.
             let cwd = split_cwd.or_else(|| target.is_none().then(|| cwd.map(Path::to_path_buf)).flatten());
             let command = match rest.len() {
                 0 => None,
-                // Un solo argumento va tal cual al shell: `-- "npm run dev | tee log"`.
+                // A single argument is passed verbatim to the shell: `-- "npm run dev | tee log"`.
                 1 => Some(rest[0].clone()),
                 _ => Some(rest.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ")),
             };
@@ -353,13 +353,13 @@ pub fn parse_args(cmd: &str, args: &[String], cwd: Option<&Path>) -> Result<Opti
     Ok(Some(Parsed { request, json, text_from_stdin }))
 }
 
-/// Comillas solo si hacen falta: `claude --model x` sigue viéndose como `claude` (y lleva sus hooks).
+/// Quotes only when needed so `claude --model x` is still recognized as `claude` (and gets its hooks).
 fn quote_arg(a: &str) -> String {
     let plain = !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "_./:=@%+,-".contains(c));
     if plain { a.to_string() } else { crate::mcp::shell_quote(a) }
 }
 
-/// Manda el pedido por el canal de los hooks y espera la respuesta.
+/// Sends a request over the hook channel and waits for the reply.
 pub fn request(req: &Request) -> Result<Value, String> {
     let (Ok(addr), Ok(token)) = (std::env::var("NICTALOPE_HOOK_ADDR"), std::env::var("NICTALOPE_HOOK_TOKEN")) else {
         return Err("esto se corre dentro de un panel de nictalope (falta NICTALOPE_HOOK_TOKEN en el entorno)".into());
@@ -368,7 +368,7 @@ pub fn request(req: &Request) -> Result<Value, String> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
         .map_err(|e| format!("no se pudo hablar con nictalope ({e}): ¿se cerró la app?"))?;
     let mut msg = serde_json::to_value(req).map_err(|e| e.to_string())?;
-    // El panel que pregunta lo sabe la app por el token: no se manda.
+    // Calling pane is derived by the app from the token; not sent here.
     msg["token"] = json!(token);
     let line = format!("{msg}\n");
     if line.len() > crate::bridge::MAX_REQUEST {
@@ -379,7 +379,7 @@ pub fn request(req: &Request) -> Result<Value, String> {
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).map_err(|e| format!("nictalope no respondió ({e})"))?;
     if line.trim().is_empty() {
-        // El canal corta sin contestar si el token no es de un panel abierto de esta ejecución.
+        // The bridge closes without replying if the token does not match an open pane in this run.
         return Err(
             "nictalope no aceptó el pedido (¿el panel es de otra ejecución de nictalope, o de antes de actualizarla?)".into()
         );
@@ -387,8 +387,8 @@ pub fn request(req: &Request) -> Result<Value, String> {
     parse_response(&line)
 }
 
-/// `nictalope <split|send|read-screen|notify|list> ...`: 0 si salió bien, 1 si nictalope dijo que
-/// no (o no está), 2 si los argumentos no sirven.
+/// `nictalope <split|send|read-screen|notify|list> ...`: returns 0 on success, 1 if nictalope
+/// rejected or is unreachable, 2 on invalid arguments.
 pub fn cli(cmd: &str, args: &[String]) -> i32 {
     let cwd = std::env::current_dir().ok();
     let mut parsed = match parse_args(cmd, args, cwd.as_deref()) {
@@ -415,7 +415,7 @@ pub fn cli(cmd: &str, args: &[String]) -> i32 {
             eprintln!("nictalope send: no se pudo leer la entrada estándar");
             return 1;
         }
-        // El salto final de `echo` no cuenta: el Enter lo decide `--enter`.
+        // Strip the trailing newline from `echo`: sending Enter is controlled by `--enter`.
         *text = input.strip_suffix('\n').map(|s| s.strip_suffix('\r').unwrap_or(s)).unwrap_or(&input).to_string();
     }
     let result = match request(&parsed.request) {
@@ -438,7 +438,7 @@ pub fn cli(cmd: &str, args: &[String]) -> i32 {
     0
 }
 
-/// La tabla de `nictalope list` (sin `--json`). `*` marca el panel que corre el comando.
+/// Formats the `nictalope list` table (without `--json`). `*` marks the calling pane.
 pub fn format_list(panes: &Value) -> String {
     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
     let mut rows = vec![["ID".to_string(), "TAB".into(), "AGENTE".into(), "ESTADO".into(), "CARPETA".into(), "TÍTULO".into()]];
@@ -448,7 +448,7 @@ pub fn format_list(panes: &Value) -> String {
         if let Some(h) = home.as_deref().filter(|h| !h.is_empty() && cwd.starts_with(*h)) {
             cwd = format!("~{}", &cwd[h.len()..]);
         }
-        // Un panel sin título muestra su carpeta: no hace falta repetirla.
+        // An untitled pane shows its cwd; no need to repeat it.
         let title = p["title"].as_str().filter(|t| *t != cwd && Some(*t) != p["cwd"].as_str()).unwrap_or("").to_string();
         rows.push([
             format!("{mark}{}", p["id"]),
@@ -459,7 +459,7 @@ pub fn format_list(panes: &Value) -> String {
             title,
         ]);
     }
-    // Sin ningún título, la columna sobra (y su encabezado no empuja la línea).
+    // If no pane has a title, omit the column header so it doesn't pad the line.
     if rows[1..].iter().all(|r| r[5].is_empty()) {
         rows[0][5].clear();
     }
@@ -515,7 +515,7 @@ mod tests {
                 focus: false,
             }
         );
-        // Sin --cwd abre donde estás; un solo argumento va tal cual al shell.
+        // Without --cwd, opens in current directory; a single argument goes verbatim to the shell.
         let Request::Split { command, .. } = parse("split", &["claude", "--append-system-prompt", "sé breve"]).request else {
             panic!()
         };
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(cwd.as_deref(), Some(Path::new("/proyecto")));
         assert_eq!(command.as_deref(), Some("ls -la | head"));
         assert!(!down);
-        // Con --pane (y sin --cwd) hereda la carpeta de ese panel: la elige la app.
+        // With --pane (and no --cwd), inherits that pane's directory (resolved by the app).
         let p = parse("split", &["--pane", "4", "--json", "--focus"]);
         assert!(p.json);
         assert_eq!(p.request, Request::Split { target: Some(4), down: false, cwd: None, command: None, focus: true });
@@ -539,7 +539,7 @@ mod tests {
         let p = parse("send", &["--pane", "2", "--enter", "echo", "hola"]);
         assert_eq!(p.request, Request::Send { target: Some(2), text: "echo hola".into(), enter: true });
         assert!(!p.text_from_stdin);
-        // `--` deja mandar texto que empieza con guion.
+        // `--` allows sending text starting with a dash.
         let p = parse("send", &["--", "--version"]);
         assert_eq!(p.request, Request::Send { target: None, text: "--version".into(), enter: false });
         assert!(parse("send", &["--enter"]).text_from_stdin);
@@ -568,17 +568,17 @@ mod tests {
 
     #[test]
     fn wire_format_round_trips() {
-        // Lo que manda el CLI (con el token y el panel que lo corre) es lo que entiende la app.
+        // What the CLI sends (with token and calling pane) matches what the app parses.
         let req = Request::Send { target: Some(5), text: "ls".into(), enter: true };
         let mut msg = serde_json::to_value(&req).unwrap();
         assert_eq!(msg["cmd"], "send");
         msg["token"] = json!("abc");
-        // El panel que pregunta es el del token (3), aunque el pedido diga otro.
+        // Calling pane comes from the token (3), even if the request specifies another.
         msg["pane"] = json!("5");
         let call = parse_message(&msg, 3).unwrap();
         assert_eq!(call, Call { caller: 3, request: req });
         assert_eq!(Call::from_payload(&call.to_payload()), Some(call));
-        // Campos que faltan toman su valor por defecto; un comando desconocido es un error claro.
+        // Missing fields fall back to defaults; an unknown command yields a clear error.
         let call = parse_message(&json!({"cmd": "read-screen"}), 2).unwrap();
         assert_eq!(call, Call { caller: 2, request: Request::ReadScreen { target: None, lines: None } });
         assert!(parse_message(&json!({"cmd": "rm-rf"}), 1).unwrap_err().starts_with("pedido inválido"));
@@ -592,7 +592,7 @@ mod tests {
         assert!(!expired(at, at));
         assert!(!expired(at, at + RUN_WITHIN.as_millis() as i64 - 1));
         assert!(expired(at, at + RUN_WITHIN.as_millis() as i64));
-        // Vence antes de que el canal deje de esperar: no se ejecuta algo que el CLI dio por perdido.
+        // Expires before the channel stops waiting so timed-out CLI calls are never executed late.
         assert!(RUN_WITHIN < REPLY_WAIT);
     }
 
@@ -615,7 +615,7 @@ mod tests {
         assert!(resolve_target(3, Some(4), Access::Read, &off, none).unwrap_err().contains("read_other_panes"));
         assert!(resolve_target(3, Some(4), Access::Send, &off, none).unwrap_err().contains("send_other_panes"));
         assert_eq!(resolve_target(3, Some(4), Access::Other, &off, none), Ok(4));
-        // Un panel que abrió el mismo que pregunta (`nictalope split`) cuenta como suyo.
+        // A pane opened by the caller itself (`nictalope split`) counts as its own.
         let mine = |id| id == 4;
         assert_eq!(resolve_target(3, Some(4), Access::Send, &off, mine), Ok(4));
         assert_eq!(resolve_target(3, Some(4), Access::Read, &off, mine), Ok(4));
@@ -630,7 +630,7 @@ mod tests {
             (cfg.api.enabled, cfg.api.read_other_panes, cfg.api.send_other_panes),
             (d.enabled, d.read_other_panes, d.send_other_panes)
         );
-        // De fábrica, ni leer ni escribir en otros paneles.
+        // By default, reading and writing other panes are both off.
         assert!(d.enabled && !d.read_other_panes && !d.send_other_panes);
         let on: crate::config::Config = toml::from_str("[api]\nsend_other_panes = true").unwrap();
         assert!(on.api.enabled && !on.api.read_other_panes && on.api.send_other_panes);
@@ -646,12 +646,12 @@ mod tests {
     #[test]
     fn screen_and_history() {
         let term = term_with(20, 3, "uno\r\ndos\r\ntres\r\ncuatro   \r\n");
-        // La pantalla (3 filas): sin espacios ni filas vacías al final.
+        // Visible screen (3 rows): no trailing spaces or blank lines.
         assert_eq!(screen_text(&term, None), "tres\ncuatro");
-        // Con historial: las últimas N líneas.
+        // With scrollback: last N lines.
         assert_eq!(screen_text(&term, Some(3)), "dos\ntres\ncuatro");
         assert_eq!(screen_text(&term, Some(100)), "uno\ndos\ntres\ncuatro");
-        // Los caracteres anchos no dejan huecos.
+        // Wide characters leave no gaps.
         let term = term_with(20, 2, "日本 ok");
         assert_eq!(screen_text(&term, None), "日本 ok");
     }

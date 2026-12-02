@@ -1,14 +1,14 @@
-//! Quién está del otro lado del socket, y las claves del daemon (ver «Seguridad» en daemon.rs).
+//! Peer identity verification over the Unix socket and daemon keys (see "Security" in daemon.rs).
 //!
-//! - [`same_user`]: el par es del mismo usuario (alcanza para el saludo y para reconocer y retirar
-//!   un daemon de otra versión o de otro binario).
-//! - [`check`]: además corre este mismo ejecutable (macOS: `LOCAL_PEERPID` + `proc_pidpath`;
-//!   Linux: `SO_PEERCRED` + `/proc/<pid>/exe`), para el tráfico de verdad.
-//! - La clave del daemon vive en `<carpeta>/key` (0600, sin seguir enlaces) y nunca va al entorno
-//!   de los paneles; la de cada panel sale en `Ready` y la guarda state.json.
+//! - [`same_user`]: the peer belongs to the same user (sufficient for the handshake and for
+//!   recognizing and retiring a daemon from another version or binary).
+//! - [`check`]: additionally verifies it runs this exact executable (macOS: `LOCAL_PEERPID` +
+//!   `proc_pidpath`; Linux: `SO_PEERCRED` + `/proc/<pid>/exe`), used for real traffic.
+//! - The daemon key lives in `<dir>/key` (0600, no symlink following) and is never placed in pane
+//!   environments; each pane's key is returned in `Ready` and stored in `state.json`.
 //!
-//! Nada de esto es una barrera contra un proceso del mismo usuario (ver «Seguridad» en
-//! daemon.rs): solo sube la vara contra errores y procesos torpes.
+//! None of this is a security boundary against a same-user process (see "Security" in daemon.rs):
+//! it only raises the bar against mistakes and misbehaving processes.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -17,7 +17,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-/// uid y pid del proceso del otro lado.
+/// Returns the uid and pid of the peer process.
 pub fn cred(s: &UnixStream) -> io::Result<(u32, i32)> {
     let fd = s.as_raw_fd();
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -51,7 +51,7 @@ pub fn cred(s: &UnixStream) -> io::Result<(u32, i32)> {
     }
 }
 
-/// Ejecutable de un proceso.
+/// Executable path of a process.
 pub fn exe_of(pid: i32) -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -75,8 +75,8 @@ pub fn exe_of(pid: i32) -> io::Result<PathBuf> {
     }
 }
 
-/// Ruta comparable: sin enlaces y sin el « (deleted)» que pone Linux si el binario se reemplazó
-/// (una actualización en el mismo lugar sigue siendo «el mismo nictalope»).
+/// Comparable path: symlinks resolved and without the " (deleted)" suffix Linux appends when the
+/// binary was replaced in place (an in-place update still counts as "the same nictalope").
 fn normal(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     let p = match s.strip_suffix(" (deleted)") {
@@ -86,18 +86,19 @@ fn normal(p: PathBuf) -> PathBuf {
     std::fs::canonicalize(&p).unwrap_or(p)
 }
 
-/// Este ejecutable, para compararlo con el del par.
+/// Current executable path, normalized for comparison against the peer.
 pub fn own_exe() -> io::Result<PathBuf> {
     std::env::current_exe().map(normal)
 }
 
-/// Un pid al que se le puede mandar una señal: ni 0 (`SO_PEERCRED` lo da si el par está en otro
-/// espacio de pids, y `kill(0, …)` es «a todo mi grupo»), ni 1, ni negativo, ni el propio.
+/// A pid that is safe to signal: neither 0 (`SO_PEERCRED` returns 0 if the peer is in another
+/// pid namespace, and `kill(0, ...)` signals our entire process group), nor 1, nor negative,
+/// nor our own pid.
 pub fn signalable(pid: i32) -> bool {
     pid > 1 && pid as u32 != std::process::id()
 }
 
-/// El par es del mismo usuario (y tiene un pid que se puede señalar). Devuelve su pid.
+/// Verifies the peer belongs to the same user (with a valid signalable pid). Returns its pid.
 pub fn same_user(s: &UnixStream) -> io::Result<i32> {
     let (uid, pid) = cred(s)?;
     if uid != unsafe { libc::getuid() } {
@@ -109,13 +110,14 @@ pub fn same_user(s: &UnixStream) -> io::Result<i32> {
     Ok(pid)
 }
 
-/// ¿El proceso `pid` corre `exe`? `Err` si no se pudo saber (que no es lo mismo que «no»).
+/// Checks whether `pid` is running `exe`. Returns `Err` if it could not be determined (distinct
+/// from a definite "no").
 pub fn runs(pid: i32, exe: &Path) -> io::Result<(bool, PathBuf)> {
     let theirs = normal(exe_of(pid)?);
     Ok((theirs == exe, theirs))
 }
 
-/// El par es del mismo usuario y corre este mismo ejecutable. Devuelve su pid.
+/// Verifies the peer belongs to the same user and runs this exact executable. Returns its pid.
 pub fn check(s: &UnixStream, exe: &Path) -> io::Result<i32> {
     let pid = same_user(s)?;
     match runs(pid, exe) {
@@ -127,18 +129,18 @@ pub fn check(s: &UnixStream, exe: &Path) -> io::Result<i32> {
     }
 }
 
-/// Clave nueva (256 bits del generador del sistema, en hexadecimal).
+/// Generates a new 256-bit hex key from the system CSPRNG.
 pub fn new_key() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
 
-/// Comparación que no se corta en el primer byte distinto.
+/// Constant-time key comparison (does not short-circuit on the first differing byte).
 pub fn same_key(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     a.len() == b.len() && !a.is_empty() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Abre (o crea) un archivo de la carpeta del daemon sin seguir enlaces, en 0600.
+/// Opens (or creates) a file in the daemon directory with mode 0600 without following symlinks.
 pub fn open_private(path: &Path, append: bool) -> io::Result<File> {
     let mut o = std::fs::OpenOptions::new();
     o.create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
@@ -150,14 +152,14 @@ pub fn open_private(path: &Path, append: bool) -> io::Result<File> {
     o.open(path)
 }
 
-/// Escribe la clave del daemon (reemplaza la anterior).
+/// Writes the daemon key (replacing any previous file).
 pub fn write_key(path: &Path, key: &str) -> io::Result<()> {
     let _ = std::fs::remove_file(path);
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)?;
     f.write_all(key.as_bytes())
 }
 
-/// Lee la clave del daemon: tiene que ser un archivo tuyo, 0600 y no un enlace.
+/// Reads the daemon key: must be a regular file owned by the current user, mode 0600, not a symlink.
 pub fn read_key(path: &Path) -> io::Result<String> {
     let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
     let meta = f.metadata()?;
@@ -199,7 +201,7 @@ mod tests {
         let exe = own_exe().unwrap();
         assert_eq!(check(&a, &exe).unwrap(), std::process::id() as i32);
         let _ = b;
-        // Con otro ejecutable esperado, no pasa.
+        // With a different expected executable, verification fails.
         assert!(check(&a, Path::new("/bin/sh")).is_err());
     }
 
@@ -213,7 +215,7 @@ mod tests {
         assert_eq!(read_key(&p).unwrap(), "abc");
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(read_key(&p).is_err());
-        // Un enlace no se sigue.
+        // Symlinks are not followed.
         let link = dir.join("link");
         std::os::unix::fs::symlink(&p, &link).unwrap();
         assert!(read_key(&link).is_err());

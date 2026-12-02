@@ -1,2 +1,22 @@
 # Revisión obligatoria del mantenedor
+# Al incorporar nuevos mantenedores, asignar equipos o usuarios por sección.
 * @Santiago1916
+
+# Canales locales, hooks de agentes y API
+/src/bridge.rs @Santiago1916
+/src/ide.rs @Santiago1916
+/src/api.rs @Santiago1916
+/src/cauce.rs @Santiago1916
+
+# Daemon y gestión de procesos
+/src/daemon.rs @Santiago1916
+/src/daemon/ @Santiago1916
+
+# Plugins, integración de plataforma, actualizaciones y verificación
+/src/plugins.rs @Santiago1916
+/src/platform.rs @Santiago1916
+/src/updates.rs @Santiago1916
+/src/verify.rs @Santiago1916
+
+# CI/CD y workflows de release
+/.github/workflows/ @Santiago1916

@@ -26,5 +26,6 @@ jobs:
   build:
     needs: verify
     uses: ./.github/workflows/build-release.yml
+    secrets: inherit
     with:
       tag: ${{ github.ref_name }}

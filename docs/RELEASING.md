@@ -68,3 +68,20 @@ gh run rerun <id> --failed
 ```
 
 Si lo que falla es un test, `clippy`, el formato o la prueba de humo de interfaz, **no fusiones ni relances sin cambios**: corrige la causa en la rama del PR con un commit `fix:` o `test:` y espera de nuevo la CI en verde.
+
+## Firma Developer ID y notarización en macOS (opcional)
+
+Por defecto, `scripts/install.sh --no-install` firma `nictalope.app` con firma ad-hoc. Si el repositorio tiene configurados los secrets de Apple Developer ID en **Settings › Secrets and variables › Actions**, el job `macos` de `build-release.yml` firma el bundle con hardened runtime (`--options runtime --timestamp`), lo verifica y —si también están los secrets de notarización— lo envía a Apple y grapa el ticket antes de empaquetar el `.zip`.
+
+| Secret | Obligatorio para | Descripción |
+|---|---|---|
+| `MACOS_CERT_P12` | Firma Developer ID | Certificado `Developer ID Application` exportado en `.p12` y codificado en base64 (`base64 -i cert.p12 \| tr -d '\n'`). |
+| `MACOS_CERT_PASSWORD` | Firma Developer ID | Contraseña del archivo `.p12`. |
+| `MACOS_SIGNING_IDENTITY` | Firma Developer ID | Nombre de la identidad de firma (ej. `Developer ID Application: Nombre (TEAMID)`). |
+| `APPLE_ID` | Notarización | Correo de la cuenta Apple Developer usada con `notarytool`. |
+| `APPLE_APP_PASSWORD` | Notarización | Contraseña específica de app generada en appleid.apple.com. |
+| `APPLE_TEAM_ID` | Notarización | Team ID de 10 caracteres del equipo de Apple Developer. |
+
+- Si `MACOS_CERT_P12` o `MACOS_SIGNING_IDENTITY` no están definidos, el release continúa sin fallar manteniendo la firma ad-hoc.
+- Si solo están los secrets de firma (sin `APPLE_ID`, `APPLE_APP_PASSWORD` o `APPLE_TEAM_ID`), el bundle se firma con Developer ID y se omite la notarización.
+- El llavero temporal (`build.keychain-db`) y el `.p12` decodificado se eliminan siempre en un paso `if: always()`.

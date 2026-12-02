@@ -5,7 +5,7 @@
 #   Linux: copia el binario a ~/.local/bin y agrega nictalope al menú de aplicaciones.
 # Uso: ./scripts/install.sh               compila e instala
 #      ./scripts/install.sh --no-install  solo arma el paquete en target/bundle
-# NICTALOPE_BIN=/ruta/binario usa un binario ya compilado (lo usa el workflow de releases).
+# NICTALOPE_PREBUILT_BIN=/ruta/binario usa un binario ya compilado (lo usa el workflow de releases).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,8 +13,8 @@ VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 OS=$(uname -s)
 NO_INSTALL=${1:-}
 
-if [[ -n "${NICTALOPE_BIN:-}" ]]; then
-  BIN="$NICTALOPE_BIN"
+if [[ -n "${NICTALOPE_PREBUILT_BIN:-}" ]]; then
+  BIN="$NICTALOPE_PREBUILT_BIN"
 else
   echo "› compilando nictalope $VERSION"
   cargo build --release

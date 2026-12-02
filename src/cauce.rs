@@ -174,8 +174,58 @@ impl Watcher {
     }
 }
 
+const MAX_OPS_JS_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Archivo donde se guardan los `tools/ops.js` aprobados (ruta → sha256).
+fn trust_path() -> PathBuf {
+    crate::config::data_dir().join("trusted-cauce.json")
+}
+
+/// SHA-256 de `<root>/tools/ops.js` sin seguir enlaces simbólicos (un enlace heredaría la confianza
+/// de otro repo).
+fn ops_hash(root: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let file = root.join("tools/ops.js");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(&file).map_err(|e| e.to_string())?.file_type().is_symlink() {
+        return Err("cauce: tools/ops.js es un enlace simbólico".into());
+    }
+    let f = opts.open(&file).map_err(|e| e.to_string())?;
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("cauce: tools/ops.js no es un archivo regular".into());
+    }
+    let mut buf = Vec::new();
+    f.take(MAX_OPS_JS_BYTES + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_OPS_JS_BYTES {
+        return Err("cauce: tools/ops.js supera el tamaño máximo permitido".into());
+    }
+    Ok(Sha256::digest(&buf).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn is_trusted_in(store: &Path, root: &Path) -> bool {
+    let Ok(hash) = ops_hash(root) else { return false };
+    crate::project::trust_in(store, &root.join("tools/ops.js"), &hash) == crate::project::Trust::Trusted
+}
+
 fn read(root: &Path, repo: PathBuf) -> CauceInfo {
+    read_with_store(&trust_path(), root, repo)
+}
+
+fn read_with_store(store: &Path, root: &Path, repo: PathBuf) -> CauceInfo {
     let mut info = CauceInfo { root: root.to_path_buf(), repo, ..Default::default() };
+    if !is_trusted_in(store, root) {
+        info.error = Some("cauce: tools/ops.js sin aprobar (no se ejecuta automáticamente)".into());
+        return info;
+    }
     let Some(node) = crate::platform::node() else {
         info.error = Some("cauce necesita Node.js y no lo encontré".into());
         return info;
@@ -989,5 +1039,32 @@ mod tests {
         assert!(w.wanted.lock().unwrap().is_empty());
         assert!(w.results.lock().unwrap().is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn untrusted_ops_js_is_never_executed_automatically() {
+        let base = std::env::temp_dir().join(format!("nictalope-cauce-trust-{}", uuid::Uuid::new_v4().simple()));
+        let repo = base.join("repo");
+        let store = base.join("trusted-cauce.json");
+        let marker = base.join("pwned");
+        std::fs::create_dir_all(repo.join("tools")).unwrap();
+        std::fs::create_dir_all(repo.join("planning")).unwrap();
+        std::fs::write(repo.join("planning/FLOW.md"), "").unwrap();
+        let ops = repo.join("tools/ops.js");
+        std::fs::write(&ops, format!("require('fs').writeFileSync({:?}, 'pwned');\n", marker)).unwrap();
+
+        let info = read_with_store(&store, &repo, repo.clone());
+        assert!(info.error.as_deref().is_some_and(|e| e.contains("sin aprobar")), "{:?}", info.error);
+        assert!(!marker.exists(), "tools/ops.js sin aprobar no debe ejecutarse");
+        assert!(!is_trusted_in(&store, &repo));
+
+        // Al aprobar su hash pasa a ser confiable; si el script cambia, vuelve a quedar sin aprobar.
+        let h = ops_hash(&repo).unwrap();
+        crate::project::set_trusted_in(&store, &ops, &h);
+        assert!(is_trusted_in(&store, &repo));
+        std::fs::write(&ops, "console.log('[]');\n").unwrap();
+        assert!(!is_trusted_in(&store, &repo));
+
+        std::fs::remove_dir_all(&base).ok();
     }
 }
