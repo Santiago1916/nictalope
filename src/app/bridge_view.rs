@@ -43,7 +43,13 @@ impl App {
         let stop_cwd = pay["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from);
         let h = p.hook.get_or_insert_with(Default::default);
         if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
-            h.transcript = Some(PathBuf::from(tp));
+            let tp_path = PathBuf::from(tp);
+            if p.claude_dir.is_none()
+                && let Some(dir) = crate::sessions::claude_dir_from_transcript(&tp_path)
+            {
+                p.claude_dir = Some(dir);
+            }
+            h.transcript = Some(tp_path);
         }
         // Cualquier evento de Claude trae el `session_id` vigente (también tras `/resume` o `/clear`):
         // mantenerlo al día en el panel y en `procs` evita guardar una conversación vieja al cerrar.

@@ -33,6 +33,8 @@ pub struct ClaudeInfo {
     pub model: Option<String>,
     /// Id de la conversación (nombre del .jsonl), para `claude --resume`.
     pub session_id: Option<String>,
+    /// `CLAUDE_CONFIG_DIR` del proceso `claude` cuando usa una cuenta distinta a la por defecto.
+    pub claude_dir: Option<PathBuf>,
     /// Tokens totales de la conversación (entrada + salida + caché), sin duplicados.
     pub total_tokens: u64,
 }
@@ -181,25 +183,43 @@ fn scan(sys: &mut System, targets: &[Target], usage: &mut UsageCache) -> Snapsho
         per_pane.push((t, cwd_pid, foreground, agent, agent_args, pids));
     }
 
-    // La carpeta solo se pide para los procesos que importan.
+    // La carpeta solo se pide para los procesos que importan; el entorno solo para `claude`
+    // (para detectar `CLAUDE_CONFIG_DIR` cuando se usan varias cuentas sin `[[profiles]]`).
     sys.refresh_processes_specifics(
         ProcessesToUpdate::Some(&cwd_pids),
         false,
         ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
     );
-    // Primera pasada: resolvemos el session_id exacto de cada panel de Claude (por archivo
-    // `<claude_dir>/sessions/<pid>.json`, flags de línea de comandos o el id que ya conoce el panel)
-    // antes de usar el fallback de `newest_jsonl`, para que dos paneles en la misma carpeta nunca
-    // terminen compartiendo el mismo `session_id`.
+    let claude_pids: Vec<Pid> =
+        per_pane.iter().filter_map(|(_, _, _, a, _, _)| (*a).filter(|(_, k)| *k == "claude").map(|(p, _)| p)).collect();
+    if !claude_pids.is_empty() {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&claude_pids),
+            false,
+            ProcessRefreshKind::nothing().with_environ(UpdateKind::OnlyIfNotSet),
+        );
+    }
+    // Primera pasada: resolvemos `CLAUDE_CONFIG_DIR` y el `session_id` exacto de cada panel de
+    // Claude (por `<claude_dir>/sessions/<pid>.json`, flags de línea de comandos o el id que ya
+    // conoce el panel) antes de usar el fallback de `newest_jsonl`, para que dos paneles en la
+    // misma carpeta nunca terminen compartiendo el mismo `session_id` ni la misma cuenta.
     let mut resolved = Vec::with_capacity(per_pane.len());
-    let mut claimed: HashSet<(PathBuf, String)> = HashSet::new();
-    let mut ambiguous_per_dir: HashMap<PathBuf, usize> = HashMap::new();
+    let mut claimed: HashSet<(Option<PathBuf>, PathBuf, String)> = HashSet::new();
+    let mut ambiguous_per_dir: HashMap<(Option<PathBuf>, PathBuf), usize> = HashMap::new();
     for (t, cwd_pid, foreground, agent, agent_args, pids) in per_pane {
         let cwd = sys.process(cwd_pid).and_then(|p| p.cwd()).map(Path::to_path_buf);
         let kind = agent.map(|(_, k)| k);
+        let effective_claude_dir = if kind == Some("claude") {
+            agent
+                .and_then(|(p, _)| sys.process(p))
+                .and_then(|p| claude_dir_from_environ(p.environ()))
+                .or_else(|| t.claude_dir.clone())
+        } else {
+            None
+        };
         let exact_sid = if kind == Some("claude") {
             let agent_pid = agent.map(|(p, _)| p.as_u32());
-            claude_pid_session(t.claude_dir.as_deref(), agent_pid, &pids, t.shell_pid)
+            claude_pid_session(effective_claude_dir.as_deref(), agent_pid, &pids, t.shell_pid)
                 .or_else(|| agent_args.as_deref().and_then(claude_arg_session))
                 .or_else(|| t.session_id.clone())
         } else {
@@ -209,18 +229,20 @@ fn scan(sys: &mut System, targets: &[Target], usage: &mut UsageCache) -> Snapsho
             && let Some(dir) = cwd.as_ref()
         {
             if let Some(sid) = &exact_sid {
-                claimed.insert((dir.clone(), sid.clone()));
+                claimed.insert((effective_claude_dir.clone(), dir.clone(), sid.clone()));
             } else {
-                *ambiguous_per_dir.entry(dir.clone()).or_insert(0) += 1;
+                *ambiguous_per_dir.entry((effective_claude_dir.clone(), dir.clone())).or_insert(0) += 1;
             }
         }
-        resolved.push((t, cwd, foreground, kind, exact_sid, pids));
+        resolved.push((t, cwd, foreground, kind, effective_claude_dir, exact_sid, pids));
     }
-    for (t, cwd, foreground, agent, exact_sid, pids) in resolved {
+    for (t, cwd, foreground, agent, effective_claude_dir, exact_sid, pids) in resolved {
         let claude = (agent == Some("claude")).then(|| {
-            let allow_fallback =
-                exact_sid.is_none() && cwd.as_ref().is_some_and(|d| ambiguous_per_dir.get(d).copied().unwrap_or(0) == 1);
-            usage.claude(t.claude_dir.as_deref(), cwd.as_deref(), exact_sid.as_deref(), allow_fallback, &claimed)
+            let allow_fallback = exact_sid.is_none()
+                && cwd.as_ref().is_some_and(|d| {
+                    ambiguous_per_dir.get(&(effective_claude_dir.clone(), d.clone())).copied().unwrap_or(0) == 1
+                });
+            usage.claude(effective_claude_dir.as_deref(), cwd.as_deref(), exact_sid.as_deref(), allow_fallback, &claimed)
         });
         snap.panes.insert(t.pane, PaneProc { cwd, foreground, agent, claude, cauce: None, pids });
     }
@@ -312,7 +334,7 @@ impl UsageCache {
         cwd: Option<&Path>,
         session_id: Option<&str>,
         allow_newest_fallback: bool,
-        claimed: &HashSet<(PathBuf, String)>,
+        claimed: &HashSet<(Option<PathBuf>, PathBuf, String)>,
     ) -> ClaudeInfo {
         let root = claude_dir.map(Path::to_path_buf).or_else(default_claude_dir);
         let Some(projects) = root.map(|r| r.join("projects")) else { return ClaudeInfo::default() };
@@ -324,12 +346,16 @@ impl UsageCache {
             (Some(id), None) => find_session(&projects, id),
             (None, Some(cwd)) if allow_newest_fallback => newest_jsonl(&projects.join(slug(cwd))).filter(|p| {
                 let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                !stem.is_empty() && !claimed.contains(&(cwd.to_path_buf(), stem))
+                !stem.is_empty() && !claimed.contains(&(claude_dir.map(Path::to_path_buf), cwd.to_path_buf(), stem))
             }),
             (None, _) => None,
         };
         let Some(file) = file else {
-            return ClaudeInfo { session_id: session_id.map(str::to_string), ..Default::default() };
+            return ClaudeInfo {
+                session_id: session_id.map(str::to_string),
+                claude_dir: claude_dir.map(Path::to_path_buf),
+                ..Default::default()
+            };
         };
         let sid = file.file_stem().map(|s| s.to_string_lossy().into_owned());
         let tick = self.tick;
@@ -340,9 +366,32 @@ impl UsageCache {
             context_tokens: u.last.as_ref().map(|(c, _)| *c),
             model: u.last.as_ref().and_then(|(_, m)| m.clone()),
             session_id: sid,
+            claude_dir: claude_dir.map(Path::to_path_buf),
             total_tokens: u.total,
         }
     }
+}
+
+/// Extrae `CLAUDE_CONFIG_DIR` del entorno de un proceso `claude` (cuando usa una cuenta aparte).
+fn claude_dir_from_environ(environ: &[std::ffi::OsString]) -> Option<PathBuf> {
+    environ.iter().find_map(|entry| {
+        let s = entry.to_str()?;
+        let val = s.strip_prefix("CLAUDE_CONFIG_DIR=")?.trim();
+        (!val.is_empty()).then(|| crate::profiles::expand(val))
+    })
+}
+
+/// Deduce `CLAUDE_CONFIG_DIR` a partir de un `transcript_path` (`<claude_dir>/projects/<slug>/<id>.jsonl`).
+pub fn claude_dir_from_transcript(transcript: &Path) -> Option<PathBuf> {
+    let projects = transcript.parent()?.parent()?;
+    if projects.file_name().and_then(|n| n.to_str()) != Some("projects") {
+        return None;
+    }
+    let dir = projects.parent()?.to_path_buf();
+    if default_claude_dir().as_deref() == Some(dir.as_path()) {
+        return None;
+    }
+    Some(dir)
 }
 
 #[derive(serde::Deserialize)]
@@ -640,9 +689,9 @@ mod tests {
 
         let mut cache = UsageCache::default();
         let mut claimed = HashSet::new();
-        claimed.insert((cwd.to_path_buf(), "sess-latest".to_string()));
+        claimed.insert((Some(dir.clone()), cwd.to_path_buf(), "sess-latest".to_string()));
 
-        // Claimed by another pane in the same cwd: fallback must not reuse it.
+        // Claimed by another pane in the same cwd and account: fallback must not reuse it.
         let info = cache.claude(Some(&dir), Some(cwd), None, true, &claimed);
         assert_eq!(info.session_id, None);
 
@@ -654,6 +703,15 @@ mod tests {
         // Single unclaimed pane: fallback still works for older Claude versions.
         let info = cache.claude(Some(&dir), Some(cwd), None, true, &empty);
         assert_eq!(info.session_id.as_deref(), Some("sess-latest"));
+        assert_eq!(info.claude_dir.as_deref(), Some(dir.as_path()));
+
+        // Per-process CLAUDE_CONFIG_DIR extraction from environ and transcript_path.
+        let env = vec![std::ffi::OsString::from("FOO=bar"), std::ffi::OsString::from("CLAUDE_CONFIG_DIR=/tmp/claude-work")];
+        assert_eq!(claude_dir_from_environ(&env), Some(PathBuf::from("/tmp/claude-work")));
+        assert_eq!(
+            claude_dir_from_transcript(Path::new("/tmp/claude-work/projects/-tmp-repo/abc.jsonl")),
+            Some(PathBuf::from("/tmp/claude-work"))
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
