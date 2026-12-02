@@ -52,9 +52,12 @@ impl App {
             return;
         }
         if self.browser.session.is_some() {
-            // Si comparte el panel derecho con Notas y estaba viéndose Notas, pasa al navegador.
-            if self.notes_visible() && self.browser_dock() == Dock::Right && self.inspector_prefer_notes {
-                self.inspector_prefer_notes = false;
+            // Si comparte el panel derecho con otro inspector y no estaba activo, pasa al navegador.
+            if self.browser_dock() == Dock::Right
+                && self.other_right_inspector_open(InspectorTab::Browser)
+                && self.inspector_tab != InspectorTab::Browser
+            {
+                self.inspector_tab = InspectorTab::Browser;
                 return;
             }
             self.close_browser();
@@ -80,7 +83,7 @@ impl App {
     /// Abre el panel de navegador: si el panel activo tiene sesión CDP de Playwright se engancha a
     /// ella; si tiene un servidor local (`:3000`, etc.) abre ese puerto; si no, abre `about:blank`.
     pub(super) fn open_browser_default(&mut self) {
-        self.inspector_prefer_notes = false;
+        self.inspector_tab = InspectorTab::Browser;
         let focused = self.focused_id();
         if let Some(id) = focused
             && let Some(&cdp_port) = self.browser.cdp_ports.get(&id)
@@ -104,7 +107,7 @@ impl App {
         if !self.cfg.browser.enabled {
             return;
         }
-        self.inspector_prefer_notes = false;
+        self.inspector_tab = InspectorTab::Browser;
         self.browser.dismissed_ports.remove(&port);
         if let Some(sess) = &self.browser.session
             && let Ok(s) = sess.shared.lock()
@@ -122,7 +125,7 @@ impl App {
             platform::open(&browser::normalize_url(url));
             return;
         }
-        self.inspector_prefer_notes = false;
+        self.inspector_tab = InspectorTab::Browser;
         let norm = browser::normalize_url(url);
         if norm != "about:blank" {
             self.browser.url_input = norm.clone();
@@ -147,7 +150,7 @@ impl App {
         if !self.cfg.browser.enabled {
             return;
         }
-        self.inspector_prefer_notes = false;
+        self.inspector_tab = InspectorTab::Browser;
         let baseline: HashSet<u16> = self.git.watcher_ports(pane).unwrap_or_default().into_iter().collect();
         self.browser.watch_pane = Some((pane, baseline, Instant::now()));
         if self.browser.session.is_none() {
@@ -231,10 +234,23 @@ impl App {
         }
     }
 
+    /// ¿Hay algún otro panel derecho abierto aparte de `me`?
+    pub(super) fn other_right_inspector_open(&self, me: InspectorTab) -> bool {
+        let right_browser = self.browser_right_open();
+        let notes_on = self.notes_visible();
+        let sys_on = self.sysmetrics_visible();
+        match me {
+            InspectorTab::Browser => notes_on || sys_on,
+            InspectorTab::Notes => right_browser || sys_on,
+            InspectorTab::System => right_browser || notes_on,
+        }
+    }
+
     /// Dibuja los paneles laterales/inferiores compartiendo espacio para no aplastar nunca la terminal.
     pub(super) fn side_panels(&mut self, ui: &mut egui::Ui) {
         let notes_on = self.notes_visible();
         let browser_on = self.browser_open();
+        let sys_on = self.sysmetrics_visible();
         let dock = self.browser_dock();
 
         // Si el navegador va abajo, tiene su propio panel inferior con alto acotado.
@@ -251,15 +267,27 @@ impl App {
         }
 
         let right_browser = browser_on && dock == Dock::Right;
-        if !notes_on && !right_browser {
+        let open_count = usize::from(right_browser) + usize::from(notes_on) + usize::from(sys_on);
+        if open_count == 0 {
             return;
         }
+        // Asegurar que la pestaña activa apunte a uno de los paneles abiertos.
+        let active = match self.inspector_tab {
+            InspectorTab::Browser if right_browser => InspectorTab::Browser,
+            InspectorTab::Notes if notes_on => InspectorTab::Notes,
+            InspectorTab::System if sys_on => InspectorTab::System,
+            _ if right_browser => InspectorTab::Browser,
+            _ if notes_on => InspectorTab::Notes,
+            _ => InspectorTab::System,
+        };
+        self.inspector_tab = active;
+
         // El panel derecho nunca puede comerse el área del terminal (deja siempre >= 360 px al terminal).
         let max_w = (ui.available_width() - 360.0).max(260.0);
-        let pref = if right_browser && (!notes_on || !self.inspector_prefer_notes) {
-            self.cfg.browser.size
-        } else {
-            self.cfg.notes.width
+        let pref = match active {
+            InspectorTab::Browser => self.cfg.browser.size,
+            InspectorTab::Notes => self.cfg.notes.width,
+            InspectorTab::System => self.cfg.system_metrics.width,
         };
         let default_w = pref.clamp(280.0, max_w);
         egui::Panel::right("side-inspector")
@@ -269,46 +297,39 @@ impl App {
             .show_separator_line(true)
             .frame(egui::Frame::new().fill(self.ui.chrome).inner_margin(Margin::same(0)))
             .show(ui, |ui| {
-                // Si ambos están abiertos a la derecha, muestra pestañas arriba para alternar sin aplastar la terminal.
-                if notes_on && right_browser {
+                // Si hay 2+ paneles abiertos a la derecha, muestra pestañas arriba para alternar sin aplastar la terminal.
+                if open_count > 1 {
                     let (text_col, muted, surface) = (self.ui.text, self.ui.muted, self.ui.surface);
                     egui::Frame::new().fill(self.ui.chrome).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let show_notes = self.inspector_prefer_notes;
-                            let b_btn = egui::Button::new(
-                                RichText::new(format!("🌐 {}", t("browser.tab"))).size(11.5).color(if !show_notes {
+                            let tab_btn = |ui: &mut egui::Ui, label: String, selected: bool| {
+                                let btn = egui::Button::new(RichText::new(label).size(11.5).color(if selected {
                                     text_col
                                 } else {
                                     muted
-                                }),
-                            )
-                            .fill(if !show_notes { surface } else { Color32::TRANSPARENT });
-                            if ui.add(b_btn).clicked() {
-                                self.inspector_prefer_notes = false;
+                                }))
+                                .fill(if selected { surface } else { Color32::TRANSPARENT });
+                                ui.add(btn).clicked()
+                            };
+                            if right_browser && tab_btn(ui, format!("🌐 {}", t("browser.tab")), active == InspectorTab::Browser)
+                            {
+                                self.inspector_tab = InspectorTab::Browser;
                             }
-                            let n_btn = egui::Button::new(
-                                RichText::new(format!("✎ {}", t("notes.title"))).size(11.5).color(if show_notes {
-                                    text_col
-                                } else {
-                                    muted
-                                }),
-                            )
-                            .fill(if show_notes { surface } else { Color32::TRANSPARENT });
-                            if ui.add(n_btn).clicked() {
-                                self.inspector_prefer_notes = true;
+                            if notes_on && tab_btn(ui, format!("✎ {}", t("notes.title")), active == InspectorTab::Notes) {
+                                self.inspector_tab = InspectorTab::Notes;
+                            }
+                            if sys_on && tab_btn(ui, format!("📊 {}", t("sysmetrics.tab")), active == InspectorTab::System) {
+                                self.inspector_tab = InspectorTab::System;
                             }
                         });
                     });
                     ui.separator();
-                    if self.inspector_prefer_notes {
-                        self.notes_body(ui);
-                    } else {
-                        self.browser_body(ui, Dock::Right);
-                    }
-                } else if notes_on {
-                    self.notes_body(ui);
-                } else {
-                    self.browser_body(ui, Dock::Right);
+                }
+                match self.inspector_tab {
+                    InspectorTab::Browser if right_browser => self.browser_body(ui, Dock::Right),
+                    InspectorTab::Notes if notes_on => self.notes_body(ui),
+                    InspectorTab::System if sys_on => self.sysmetrics_body(ui),
+                    _ => {}
                 }
             });
     }

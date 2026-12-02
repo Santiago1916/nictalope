@@ -76,6 +76,7 @@ mod sidebar_context_view;
 mod sidebar_rail_view;
 mod sidebar_view;
 mod stuck_view;
+mod system_metrics_view;
 mod term_input;
 mod terminals_view;
 mod translucency_view;
@@ -297,14 +298,25 @@ pub struct App {
     browser: browser_view::BrowserSide,
     /// Panel lateral de notas y checklists de procesos.
     notes: notes_view::NotesSide,
-    /// Cuando Notas y Navegador están ambos abiertos a la derecha, cuál pestaña mostrar arriba.
-    inspector_prefer_notes: bool,
+    /// Pestaña activa cuando varios paneles comparten el inspector derecho (Navegador, Notas, Métricas).
+    inspector_tab: InspectorTab,
+    /// Panel lateral de métricas de sistema, RAM, disco y tiempos.
+    sysmetrics: system_metrics_view::SystemMetricsSide,
     /// Terminal web remota local (LAN / Tailscale) para controlar sesiones desde el celular.
     remote: remote_view::RemoteSide,
     /// Modo voz: micrófono (dictado) y lectura en voz alta de respuestas de agentes.
     voice: voice_view::VoiceSide,
     /// Confirmación al cerrar la ventana (conservar o descartar datos de la sesión).
     close: close_view::CloseSide,
+}
+
+/// Pestaña activa del inspector derecho cuando hay varios paneles abiertos a la vez.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum InspectorTab {
+    #[default]
+    Browser,
+    Notes,
+    System,
 }
 
 struct Approval {
@@ -480,7 +492,8 @@ impl App {
             daemon: Default::default(),
             browser: Default::default(),
             notes: Default::default(),
-            inspector_prefer_notes: false,
+            inspector_tab: InspectorTab::Browser,
+            sysmetrics: Default::default(),
             remote: Default::default(),
             voice: Default::default(),
             close: Default::default(),
@@ -1709,6 +1722,7 @@ impl eframe::App for App {
         self.flight_tick();
         self.unattended_tick();
         self.browser_tick();
+        self.sysmetrics_tick();
         self.remote_tick();
         self.voice_tick();
 
@@ -1788,6 +1802,7 @@ impl eframe::App for App {
         self.stop_recordings();
         self.notes_shutdown();
         self.browser_shutdown();
+        self.sysmetrics_shutdown();
         self.remote_shutdown();
         self.voice_shutdown();
         let keep = self.close_keep_on_exit();
