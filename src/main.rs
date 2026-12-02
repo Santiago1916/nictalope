@@ -73,6 +73,7 @@ mod underline;
 mod updates;
 mod vault;
 mod verify;
+mod voice;
 mod welcome;
 mod workflows;
 

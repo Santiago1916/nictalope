@@ -65,6 +65,7 @@ impl App {
             (Action::Browser, "act.browser"),
             (Action::Notes, "act.notes"),
             (Action::Remote, "act.remote"),
+            (Action::Voice, "act.voice"),
             (Action::CheckUpdates, "act.check_updates"),
         ] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
