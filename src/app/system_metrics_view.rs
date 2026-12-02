@@ -1,12 +1,10 @@
-//! Right-side inspector panel for live system, storage, and session metrics
+//! Side inspector panel for live system, storage, and session metrics
 //! (RAM, CPU, disk usage of Níctalope and open projects, and session timings).
 //! Toggled from the status bar right next to Browser and Notes.
 
 use std::time::Instant;
 
-use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, vec2,
-};
+use eframe::egui::{self, Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, vec2};
 
 use crate::i18n::{t, tf};
 use crate::pane::Status;
@@ -19,6 +17,7 @@ use super::helpers::{leaves, truncate};
 
 pub(super) struct SystemMetricsSide {
     pub(super) visible: bool,
+    pub(super) dock_left: bool,
     monitor: Option<Monitor>,
     pub(super) started_at: Instant,
     last_tick: Instant,
@@ -29,7 +28,15 @@ pub(super) struct SystemMetricsSide {
 impl Default for SystemMetricsSide {
     fn default() -> Self {
         let now = Instant::now();
-        Self { visible: false, monitor: None, started_at: now, last_tick: now, working_secs: 0.0, idle_secs: 0.0 }
+        Self {
+            visible: false,
+            dock_left: false,
+            monitor: None,
+            started_at: now,
+            last_tick: now,
+            working_secs: 0.0,
+            idle_secs: 0.0,
+        }
     }
 }
 
@@ -105,13 +112,16 @@ impl App {
         out
     }
 
-    /// Body of the right-side System & Storage metrics inspector panel.
+    /// Body of the System & Storage metrics inspector panel.
     pub(super) fn sysmetrics_body(&mut self, ui: &mut egui::Ui) {
+        let panel_w = ui.available_width().clamp(240.0, 720.0);
+        ui.set_max_width(panel_w);
         let snap: SystemSnapshot = self.sysmetrics.monitor.as_ref().map(Monitor::snapshot).unwrap_or_default();
         let kit = self.kit();
         let c = &self.ui;
 
         let mut close = false;
+        let mut toggle_dock = false;
         let mut refresh_disk = false;
         let mut open_cost_view = false;
         let mut focus_pane_id = None;
@@ -120,6 +130,7 @@ impl App {
 
         // Header bar.
         egui::Frame::new().fill(c.chrome).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+            ui.set_max_width((panel_w - 20.0).max(200.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("📊 {}", t("sysmetrics.title"))).size(13.0).strong().color(c.text));
                 if snap.scanning_disk {
@@ -128,6 +139,10 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if kit.close_button(ui, t("common.close")) {
                         close = true;
+                    }
+                    let move_tip = if self.sysmetrics.dock_left { t("sysmetrics.move_right") } else { t("sysmetrics.move_left") };
+                    if kit.icon_button(ui, "⇄", move_tip).clicked() {
+                        toggle_dock = true;
                     }
                     if kit.icon_button(ui, "↻", t("sysmetrics.refresh")).clicked() {
                         refresh_disk = true;
@@ -149,56 +164,65 @@ impl App {
         });
         ui.separator();
 
-        egui::ScrollArea::vertical().id_salt("sysmetrics-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        let inner_w = (panel_w - 28.0).max(200.0);
+        let card_w = ((inner_w - 52.0) / 2.0).max(90.0);
+        let bar_w_card = (inner_w - 20.0).max(120.0);
+
+        egui::ScrollArea::vertical().id_salt("sysmetrics-scroll").max_width(panel_w).auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
-                // ── 1. Summary cards (RAM, Disk, Uptime, Activity) ──
+                ui.set_max_width(inner_w);
+
+                // ── 1. Summary cards (2x2 grid: RAM, Disk, Uptime, Activity) ──
                 let total_ram = snap.app_mem_bytes.saturating_add(snap.panes_mem_bytes);
                 let total_cpu = snap.app_cpu_pct + snap.panes_cpu_pct;
                 let uptime = self.sysmetrics.started_at.elapsed().as_secs();
                 let work_s = self.sysmetrics.working_secs as u64;
                 let idle_s = self.sysmetrics.idle_secs as u64;
 
-                let card_w = ((ui.available_width() - 32.0) / 2.0).max(108.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                let ram_sub = if snap.sys_total_mem_bytes > 0 {
+                    tf(
+                        "sysmetrics.ram_sub_sys",
+                        &[
+                            ("app", &system_metrics::fmt_bytes(snap.app_mem_bytes)),
+                            ("panes", &system_metrics::fmt_bytes(snap.panes_mem_bytes)),
+                            ("used", &system_metrics::fmt_bytes(snap.sys_used_mem_bytes)),
+                            ("total", &system_metrics::fmt_bytes(snap.sys_total_mem_bytes)),
+                        ],
+                    )
+                } else {
+                    tf(
+                        "sysmetrics.ram_sub",
+                        &[
+                            ("app", &system_metrics::fmt_bytes(snap.app_mem_bytes)),
+                            ("panes", &system_metrics::fmt_bytes(snap.panes_mem_bytes)),
+                        ],
+                    )
+                };
+                let disk_sub = match snap.volume {
+                    Some(v) => tf(
+                        "sysmetrics.disk_free",
+                        &[(
+                            "free",
+                            &format!(
+                                "{} / {}",
+                                system_metrics::fmt_bytes(v.available_bytes),
+                                system_metrics::fmt_bytes(v.total_bytes)
+                            ),
+                        )],
+                    ),
+                    None => t("sysmetrics.disk_sub").to_string(),
+                };
+                let time_sub = tf(
+                    "sysmetrics.time_sub",
+                    &[("work", &system_metrics::fmt_elapsed(work_s)), ("idle", &system_metrics::fmt_elapsed(idle_s))],
+                );
+                let pane_count = snap.panes.len();
+                let tab_count = self.tabs.len();
+                let cpu_sub = tf("sysmetrics.cpu_sub", &[("tabs", &tab_count.to_string()), ("cpu", &format!("{total_cpu:.1}%"))]);
 
-                    // RAM card.
-                    let ram_sub = if snap.sys_total_mem_bytes > 0 {
-                        tf(
-                            "sysmetrics.ram_sub_sys",
-                            &[
-                                ("app", &system_metrics::fmt_bytes(snap.app_mem_bytes)),
-                                ("panes", &system_metrics::fmt_bytes(snap.panes_mem_bytes)),
-                                ("used", &system_metrics::fmt_bytes(snap.sys_used_mem_bytes)),
-                                ("total", &system_metrics::fmt_bytes(snap.sys_total_mem_bytes)),
-                            ],
-                        )
-                    } else {
-                        tf(
-                            "sysmetrics.ram_sub",
-                            &[
-                                ("app", &system_metrics::fmt_bytes(snap.app_mem_bytes)),
-                                ("panes", &system_metrics::fmt_bytes(snap.panes_mem_bytes)),
-                            ],
-                        )
-                    };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     kit.stat_card(ui, card_w, None, t("sysmetrics.ram"), &system_metrics::fmt_bytes(total_ram), &ram_sub);
-
-                    // Disk card.
-                    let disk_sub = match snap.volume {
-                        Some(v) => tf(
-                            "sysmetrics.disk_free",
-                            &[(
-                                "free",
-                                &format!(
-                                    "{} / {}",
-                                    system_metrics::fmt_bytes(v.available_bytes),
-                                    system_metrics::fmt_bytes(v.total_bytes)
-                                ),
-                            )],
-                        ),
-                        None => t("sysmetrics.disk_sub").to_string(),
-                    };
                     kit.stat_card(
                         ui,
                         card_w,
@@ -207,19 +231,11 @@ impl App {
                         &system_metrics::fmt_bytes(snap.data_total_bytes),
                         &disk_sub,
                     );
-
-                    // Uptime & working time card.
-                    let time_sub = tf(
-                        "sysmetrics.time_sub",
-                        &[("work", &system_metrics::fmt_elapsed(work_s)), ("idle", &system_metrics::fmt_elapsed(idle_s))],
-                    );
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     kit.stat_card(ui, card_w, None, t("sysmetrics.uptime"), &system_metrics::fmt_elapsed(uptime), &time_sub);
-
-                    // Active panes & CPU card.
-                    let pane_count = snap.panes.len();
-                    let tab_count = self.tabs.len();
-                    let cpu_sub =
-                        tf("sysmetrics.cpu_sub", &[("tabs", &tab_count.to_string()), ("cpu", &format!("{total_cpu:.1}%"))]);
                     kit.stat_card(
                         ui,
                         card_w,
@@ -244,6 +260,7 @@ impl App {
                             .corner_radius(CornerRadius::same(5))
                             .inner_margin(Margin::symmetric(8, 5))
                             .show(ui, |ui| {
+                                ui.set_max_width(bar_w_card);
                                 ui.horizontal(|ui| {
                                     let dot_col = if p.working { c.working } else { c.muted };
                                     let (dot_r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
@@ -268,7 +285,7 @@ impl App {
                                     });
                                 });
                                 ui.add_space(3.0);
-                                paint_bar(ui, p.mem_bytes as f32 / max_mem as f32, c.accent, c.bg);
+                                paint_bar(ui, bar_w_card, p.mem_bytes as f32 / max_mem as f32, c.accent, c.bg);
                             });
                         let resp = row.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                         if resp.clicked() {
@@ -298,6 +315,7 @@ impl App {
                             .corner_radius(CornerRadius::same(5))
                             .inner_margin(Margin::symmetric(8, 6))
                             .show(ui, |ui| {
+                                ui.set_max_width(bar_w_card);
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(truncate(&proj.name, 20)).size(11.5).strong().color(c.text))
                                         .on_hover_text(proj.path.display().to_string());
@@ -321,7 +339,7 @@ impl App {
                                 });
                                 ui.add_space(3.0);
                                 let bar_col = if proj.total_bytes >= 2 * 1024 * 1024 * 1024 { c.working } else { c.accent };
-                                paint_bar(ui, proj.total_bytes as f32 / max_proj as f32, bar_col, c.bg);
+                                paint_bar(ui, bar_w_card, proj.total_bytes as f32 / max_proj as f32, bar_col, c.bg);
 
                                 if !proj.heavy.is_empty() {
                                     ui.add_space(4.0);
@@ -397,7 +415,7 @@ impl App {
                                 );
                             });
                         });
-                        paint_bar(ui, entry.bytes as f32 / max_d as f32, c.accent.gamma_multiply(0.8), c.surface);
+                        paint_bar(ui, inner_w, entry.bytes as f32 / max_d as f32, c.accent.gamma_multiply(0.8), c.surface);
                         ui.add_space(5.0);
                     }
                 }
@@ -407,6 +425,9 @@ impl App {
         if close {
             self.sysmetrics.visible = false;
             self.sysmetrics.monitor = None;
+        }
+        if toggle_dock {
+            self.sysmetrics.dock_left = !self.sysmetrics.dock_left;
         }
         if refresh_disk && let Some(m) = &self.sysmetrics.monitor {
             m.request_disk_refresh();
@@ -434,11 +455,10 @@ impl App {
     }
 }
 
-fn paint_bar(ui: &mut egui::Ui, frac: f32, fill: Color32, track: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+fn paint_bar(ui: &mut egui::Ui, width: f32, frac: f32, fill: Color32, track: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width.max(40.0), 4.0), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, CornerRadius::same(2), track);
     let w = (rect.width() * frac.clamp(0.0, 1.0)).max(if frac > 0.0 { 2.0 } else { 0.0 });
     p.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), CornerRadius::same(2), fill);
-    let _ = Align2::LEFT_CENTER;
 }

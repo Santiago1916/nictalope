@@ -251,12 +251,18 @@ impl App {
         let sys_on = self.sysmetrics_visible();
         let dock = self.browser_dock();
 
-        // Métricas abre en su propio panel a la izquierda (mismo ancho inicial que Notas: 400 px)
-        // para convivir en vivo con Notas y Navegador.
+        // Métricas abre por defecto a la derecha (mismo ancho inicial que Notas: 400 px).
+        // Al dibujarse antes que `side-inspector`, Notas/Navegador quedan justo a su izquierda
+        // ([Terminal] | [Notas/Navegador] | [Métricas]), y el usuario puede moverlo con ⇄.
         if sys_on {
             let max_w = (ui.available_width() - 360.0).max(260.0);
             let default_w = self.cfg.system_metrics.width.clamp(260.0, max_w);
-            egui::Panel::left("sysmetrics-panel")
+            let panel = if self.sysmetrics.dock_left {
+                egui::Panel::left("sysmetrics-panel-left")
+            } else {
+                egui::Panel::right("sysmetrics-panel-right")
+            };
+            panel
                 .resizable(true)
                 .default_size(default_w)
                 .size_range(260.0..=max_w)
