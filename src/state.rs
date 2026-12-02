@@ -29,6 +29,44 @@ pub struct State {
     /// Ya se avisó lo que cuesta prender el daemon (`[daemon] enabled`).
     #[serde(default)]
     pub daemon_notice: bool,
+    /// `true` cuando la ventana se cerró normalmente; `false` mientras corre la app.
+    /// Si al abrir sigue en `false`, la app se cerró inesperadamente y se recupera la última sesión.
+    #[serde(default = "default_clean_exit")]
+    pub clean_exit: bool,
+    /// Decisión explícita del usuario al cerrar (`Some(true)` conservar, `Some(false)` descartar).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_session: Option<bool>,
+}
+
+fn default_clean_exit() -> bool {
+    true
+}
+
+/// Cómo abrir la sesión al arrancar la app según el estado guardado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreMode {
+    /// La app no cerró limpiamente (`clean_exit == false`): siempre recupera lo último.
+    CrashRecovery,
+    /// Cierre limpio donde se conservó la sesión.
+    Normal,
+    /// Empezar limpio (sin pestañas guardadas o descartadas al cerrar).
+    Fresh,
+}
+
+/// Decide si hay que restaurar las pestañas guardadas al arrancar.
+pub fn restore_mode(restore_sessions: bool, saved: &State) -> RestoreMode {
+    if saved.tabs.is_empty() {
+        return RestoreMode::Fresh;
+    }
+    if !saved.clean_exit {
+        return RestoreMode::CrashRecovery;
+    }
+    match saved.keep_session {
+        Some(true) => RestoreMode::Normal,
+        Some(false) => RestoreMode::Fresh,
+        None if restore_sessions => RestoreMode::Normal,
+        None => RestoreMode::Fresh,
+    }
 }
 
 /// Tema y mascotas que versiones anteriores guardaban en `state.json`.
@@ -292,5 +330,49 @@ mod tests {
         let s: State = serde_json::from_str(old).unwrap();
         assert!(matches!(&s.tabs[0], SavedNode::Leaf { daemon: None, .. }));
         assert!(!serde_json::to_string(&s).unwrap().contains("\"daemon\""));
+        assert!(s.clean_exit);
+        assert_eq!(s.keep_session, None);
+    }
+
+    #[test]
+    fn crash_recovery_always_restores_even_when_restore_sessions_is_false() {
+        let leaf = SavedNode::Leaf {
+            cwd: None,
+            command: None,
+            agent: None,
+            session_id: None,
+            focused: true,
+            profile: None,
+            claude_dir: None,
+            daemon: None,
+        };
+        let crashed = State { version: VERSION, tabs: vec![leaf.clone()], clean_exit: false, ..Default::default() };
+        assert_eq!(restore_mode(false, &crashed), RestoreMode::CrashRecovery);
+        assert_eq!(restore_mode(true, &crashed), RestoreMode::CrashRecovery);
+
+        let kept = State {
+            version: VERSION,
+            tabs: vec![leaf.clone()],
+            clean_exit: true,
+            keep_session: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(restore_mode(false, &kept), RestoreMode::Normal);
+
+        let discarded = State {
+            version: VERSION,
+            tabs: vec![leaf.clone()],
+            clean_exit: true,
+            keep_session: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(restore_mode(true, &discarded), RestoreMode::Fresh);
+
+        let legacy = State { version: VERSION, tabs: vec![leaf], clean_exit: true, keep_session: None, ..Default::default() };
+        assert_eq!(restore_mode(true, &legacy), RestoreMode::Normal);
+        assert_eq!(restore_mode(false, &legacy), RestoreMode::Fresh);
+
+        let empty = State { version: VERSION, tabs: vec![], clean_exit: false, ..Default::default() };
+        assert_eq!(restore_mode(true, &empty), RestoreMode::Fresh);
     }
 }
