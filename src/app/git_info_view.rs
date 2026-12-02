@@ -19,6 +19,10 @@ impl GitSide {
     pub(super) fn watcher_ports(&self, id: PaneId) -> Option<Vec<u16>> {
         self.watcher.as_ref()?.get(id).map(|g| g.ports)
     }
+
+    pub(super) fn branch(&self, id: PaneId) -> Option<String> {
+        self.watcher.as_ref()?.get(id).and_then(|g| g.repo).and_then(|r| r.branch)
+    }
 }
 
 impl App {

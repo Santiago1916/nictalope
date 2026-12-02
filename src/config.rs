@@ -68,6 +68,8 @@ pub struct Config {
     pub browser: crate::browser::BrowserConfig,
     /// Panel lateral de notas en Markdown (por proyecto y generales). Ver notes.rs.
     pub notes: crate::notes::NotesConfig,
+    /// Terminal web remota local (LAN / Tailscale, sin nube) para usar desde el celular. Ver remote.rs.
+    pub remote: crate::remote::RemoteConfig,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -390,6 +392,7 @@ impl Default for Config {
             daemon: crate::daemon::DaemonConfig::default(),
             browser: crate::browser::BrowserConfig::default(),
             notes: crate::notes::NotesConfig::default(),
+            remote: crate::remote::RemoteConfig::default(),
             launchers: vec![
                 Launcher { name: "Shell".into(), command: String::new() },
                 Launcher { name: "Claude Code".into(), command: "claude".into() },
