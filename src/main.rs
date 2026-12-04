@@ -127,6 +127,8 @@ fn main() -> eframe::Result {
     }
 
     updates::cleanup_old_binary();
+    // Flight logs: delete the old ones and keep the folder under its total cap.
+    flight::sweep_in_background();
     scrub_host_agent_env();
     // TERM / COLORTERM for child processes.
     alacritty_terminal::tty::setup_env();

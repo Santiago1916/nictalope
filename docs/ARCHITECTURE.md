@@ -219,6 +219,7 @@ Con `[daemon] enabled = true` (macOS y Linux), `nictalope daemon run` es dueño 
   - `daemon/` (si el daemon está prendido): socket y clave (`0600`, carpeta `0700`), candado y `daemon.log`.
   - `secrets.json` (solo nombres y notas; los secretos viven en el llavero del sistema vía `keyring`).
   - `metrics-index.json`, `flight/<sesión>.jsonl`, `schedule-log.jsonl` (y su candado de líder), copias temporales de imágenes pegadas y archivos generados por sesión en `hooks/` y `mcp/`.
+  - **Retención de `flight/`** (carpeta `0700`, archivos `0600`): cada registro se recorta a su último MiB al pasar de 2 MiB (a un temporal que después se renombra, así nunca queda a medias); al abrir la app se borran los que no se escriben hace 60 días y después los más viejos hasta que la carpeta quede bajo 64 MiB.
 
 ## Decisiones
 
