@@ -5,7 +5,6 @@ use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -58,6 +57,10 @@ pub struct Target {
 
 pub type Targets = Arc<Mutex<Vec<Target>>>;
 
+/// The monitor's latest snapshot, until the UI takes it. A newer one replaces an unread older one
+/// (each is a full picture), so nothing piles up while the window is hidden.
+pub type Latest = Arc<Mutex<Option<Snapshot>>>;
+
 /// ¿Cambió algo visible en `next` respecto de la foto anterior? El RSS se muestra redondeado en MB,
 /// así que las variaciones menores de KB no justifican despertar y repintar toda la ventana.
 fn snapshot_changed(prev: Option<&(HashMap<PaneId, PaneProc>, u64)>, next: &Snapshot) -> bool {
@@ -65,9 +68,10 @@ fn snapshot_changed(prev: Option<&(HashMap<PaneId, PaneProc>, u64)>, next: &Snap
     prev.is_none_or(|(panes, mb)| *mb != next_mb || *panes != next.panes)
 }
 
-pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targets, Receiver<Snapshot>) {
+pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targets, Latest) {
     let targets: Targets = Arc::default();
-    let (tx, rx) = mpsc::channel();
+    let latest: Latest = Arc::default();
+    let slot = latest.clone();
     let t = targets.clone();
     std::thread::Builder::new()
         .name("nictalope-monitor".into())
@@ -88,11 +92,16 @@ pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targe
                     }
                 }
                 let all_idle = !snap.panes.is_empty() && snap.panes.values().all(|p| p.agent.is_none() && p.foreground.is_none());
+                // The app is gone (only this thread holds the slot): stop.
+                if Arc::strong_count(&slot) == 1 {
+                    break;
+                }
                 if snapshot_changed(prev.as_ref(), &snap) {
                     let mb = (snap.rss_kb + 512) / 1024;
                     let copy = snap.panes.clone();
-                    if tx.send(snap).is_err() {
-                        break;
+                    match slot.lock() {
+                        Ok(mut s) => *s = Some(snap),
+                        Err(_) => break,
                     }
                     prev = Some((copy, mb));
                     ctx.request_repaint();
@@ -113,7 +122,7 @@ pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targe
             }
         })
         .ok();
-    (targets, rx)
+    (targets, latest)
 }
 
 /// Lista de procesos con `sysinfo`: funciona igual en macOS, Linux y Windows,

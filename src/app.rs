@@ -27,7 +27,7 @@ use crate::pane::{Mark, Pane, Status, Theme, View};
 use crate::pet::{self, Mood, Pet};
 use crate::platform::{self, IS_MAC};
 use crate::profiles;
-use crate::sessions::{self, PaneProc, Snapshot, Target, Targets};
+use crate::sessions::{self, PaneProc, Target, Targets};
 use crate::state::{self, SavedNode, State};
 use crate::themes;
 use crate::tips::{TIPS, TipAction};
@@ -174,7 +174,8 @@ pub struct App {
     cfg_rx: Receiver<()>,
     _watcher: Option<notify::RecommendedWatcher>,
     targets: Targets,
-    mon_rx: Receiver<Snapshot>,
+    /// The process monitor's latest snapshot (see `sessions::Latest`).
+    mon_slot: sessions::Latest,
     procs: HashMap<PaneId, PaneProc>,
     rss_kb: u64,
 
@@ -388,7 +389,7 @@ impl App {
             .cauce
             .enabled
             .then(|| crate::cauce::Watcher::spawn(Duration::from_secs(cfg.integrations.cauce.interval_secs.max(5))));
-        let (targets, mon_rx) = sessions::spawn(ctx.clone(), cauce_watcher);
+        let (targets, mon_slot) = sessions::spawn(ctx.clone(), cauce_watcher);
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             theme: Theme::from_config(&cfg),
@@ -409,7 +410,7 @@ impl App {
             cfg_rx,
             _watcher: watcher,
             targets,
-            mon_rx,
+            mon_slot,
             procs: HashMap::new(),
             rss_kb: 0,
             cell: vec2(8.0, 16.0),
@@ -1199,7 +1200,8 @@ impl App {
                 self.close_pane(id);
             }
         }
-        while let Ok(snap) = self.mon_rx.try_recv() {
+        let snap = self.mon_slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(snap) = snap {
             for (id, pr) in &snap.panes {
                 if pr.agent == Some("claude")
                     && let Some(claude) = pr.claude.as_ref()
@@ -1670,33 +1672,15 @@ impl eframe::App for App {
     /// Corre antes de cada `ui` y también con la ventana minimizada, tapada o escondida (sin `ui`).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quick_logic(ctx);
-        // Con la ventana escondida, minimizada o tapada eframe no corre `ui()`; los canales en segundo
-        // plano ya piden `request_repaint()` al recibir salida o hooks, así que solo se fuerza un cuadro
-        // por segundo cuando queda algún panel trabajando, envíos en cola o ganchos de prueba activos.
-        let needs_periodic = self.panes.values().any(|p| p.status == Status::Working)
-            || self.orch.outbox.next_wake().is_some()
-            || self.unattended_has_pending()
-            || has_demo_env();
-        if needs_periodic
-            && ctx.input(|i| i.viewport().visible() == Some(false))
-            && self.hidden_tick.elapsed() >= Duration::from_secs(1)
-        {
-            self.hidden_tick = Instant::now();
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
-            ctx.request_repaint_after(Duration::from_secs(1));
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Channels, hooks and status are handled here, not in `ui()`: with the window hidden,
+        // minimized or covered eframe runs only `logic`, and the background threads' `request_repaint()`
+        // still gets here, so nothing piles up and notifications keep firing.
         if self.cfg_rx.try_recv().is_ok() {
             while self.cfg_rx.try_recv().is_ok() {}
             self.reload_config();
         }
-        self.window_fx(frame);
         self.drain_events();
-        self.a11y_frame(ui.ctx());
-        self.dev_inject(ui);
-        let focused_now = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
+        let focused_now = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if focused_now != self.window_focus {
             self.window_focus = focused_now;
             // Modo 1004: el programa quiere saber cuándo la ventana gana o pierde el foco.
@@ -1713,20 +1697,41 @@ impl eframe::App for App {
         self.budget_tick();
         self.ide_tick(focused_now);
         self.tick_attempts();
-        let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
-        self.update_status(window_focused);
-        self.shell_marks_tick(window_focused);
-        self.stuck_tick(window_focused);
-        self.verify_tick(window_focused);
+        self.update_status(focused_now);
+        self.shell_marks_tick(focused_now);
+        self.stuck_tick(focused_now);
+        self.verify_tick(focused_now);
         self.flight_tick();
         self.unattended_tick();
         self.browser_tick();
         self.sysmetrics_tick();
         self.remote_tick();
         self.voice_tick();
-
-        self.measure_cell();
         self.sync_targets();
+        let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
+        if hidden {
+            // `ui()` saves at its end; hidden, there is no `ui()`.
+            self.save_state(false);
+            // Queued prompts and unattended runs schedule their own wakeups; this is a safety net.
+            if self.orch.outbox.next_wake().is_some() || self.unattended_has_pending() {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
+        // The test hooks (`NICTALOPE_DEMO_*`, screenshots) need real frames: with the window hidden,
+        // ask for one per second.
+        if has_demo_env() && hidden && self.hidden_tick.elapsed() >= Duration::from_secs(1) {
+            self.hidden_tick = Instant::now();
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Channels, hooks and status were already handled in `logic`, which runs right before.
+        self.window_fx(frame);
+        self.a11y_frame(ui.ctx());
+        self.dev_inject(ui);
+        self.measure_cell();
 
         let ui_bg = self.ui.chrome;
         let sidebar = self.sidebar_panel(ui_bg);

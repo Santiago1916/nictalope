@@ -193,6 +193,7 @@ UI (hilo principal: única dueña de App)
 ```
 
 - **Propiedad única:** solo el hilo de `egui` lee y muta `App`. Los hilos en segundo plano reciben objetivos por `Arc<Mutex<…>>` o canales y despiertan el repintado con `egui::Context::request_repaint()`.
+- **Drenajes en `logic()`:** los canales (PTY, puente de hooks, agy, OSC, config), el outbox, los ticks y `update_status` corren en `App::logic`, no en `ui()`. Con la ventana escondida, minimizada o tapada eframe solo corre `logic`, así que cada `request_repaint()` de un hilo igual se atiende: no se acumulan eventos, la API (`nictalope list`) responde y los avisos de «terminó» siguen saliendo. El monitor de procesos deja su última foto en un slot (`sessions::Latest`) en vez de un canal: una foto nueva reemplaza a la que no se leyó.
 - **Indexador compartido:** `metrics::shared_indexer` mantiene un único hilo `nictalope-metrics` compartido entre la vista de métricas (`⌘⇧U`) y el cálculo de costo por rama del sidebar (`git_info.rs`), evitando leer o escribir dos veces el mismo índice.
 - **Repintado bajo demanda:** `egui` solo dibuja cuando llegan eventos del PTY, de los hilos o del usuario. Mientras algún agente está en *Working*, repinta a ~20 fps para animar el estado (o cada 0,5 s si `[ui] animations = false`).
 
