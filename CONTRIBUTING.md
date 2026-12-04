@@ -129,7 +129,7 @@ Los cambios que toquen módulos sensibles o superficies de ejecución requieren 
 
 ## Prueba de humo de la interfaz
 
-`scripts/ui-smoke.sh` abre la app real una vez por escenario (`arranque`, `paleta`, `ajustes-diseno`, `ajustes-distribucion`, `bienvenida`, `lector`, `metricas`, `vuelo`, `revision` y `split`) y guarda una captura de cada uno. Falla si la app se cae, se cuelga o entra en pánico, si la captura no se generó, si sale chica o casi de un solo color, o si difiere en menos de 1 % de píxeles respecto del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia con un transcript sintético; no lee `~/.claude` ni tu `.zshrc`.
+`scripts/ui-smoke.sh` abre la app real una vez por escenario (`arranque`, `paleta`, `ajustes-diseno`, `ajustes-distribucion`, `bienvenida`, `lector`, `metricas`, `vuelo`, `revision`, `split` y los paneles acoplados: `navegador-notas`, `notas-navegador`, `sys-notas`, `sys-navegador-notas`, `abajo-notas` y `abajo-sys`) y guarda una captura de cada uno. Falla si la app se cae, se cuelga o entra en pánico, si la captura no se generó, si sale chica o casi de un solo color, o si difiere en menos de 1 % de píxeles respecto del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia con un transcript sintético; no lee `~/.claude` ni tu `.zshrc`.
 
 ```bash
 scripts/ui-smoke.sh
@@ -140,7 +140,7 @@ scripts/ui-smoke.sh
 - `--only paleta,revision` corre solo esos escenarios (`--list` los muestra), `--bin <ruta>` prueba otro binario, `--out <carpeta>` cambia la salida y `-h`/`--help` muestra la ayuda.
 - `UI_SMOKE_DELAY_MS` (`6000` por defecto) dice cuándo se toma la captura y `UI_SMOKE_TIMEOUT` (`60` s) cuándo se da la app por colgada. Si existe `GITHUB_STEP_SUMMARY`, agrega ahí la tabla.
 - Solo necesita `bash`, `git` y `python3` >= 3.8 (biblioteca estándar: `scripts/ui-shot.py` genera el transcript sintético, valida el BMP y lo convierte a PNG). En Linux sin pantalla: `xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh`. En Windows, desde Git Bash.
-- Para un escenario nuevo, agrega una línea a `SCENARIOS` en el script con las variables `NICTALOPE_DEMO_*` que lo arman (si falta un gancho, súmalo en la vista, mínimo y comentado).
+- Para un escenario nuevo, agrega una línea a `SCENARIOS` en el script con las variables `NICTALOPE_DEMO_*` que lo arman (si falta un gancho, súmalo en la vista, mínimo y comentado). Un cuarto campo opcional agrega TOML al config solo en ese escenario (p. ej. `[browser] dock = 'bottom'`).
 
 En la CI (`.github/workflows/ci.yml`), el job `build` compila y pasa los tests en los 4 sistemas (`macos-apple-silicon`, `macos-intel`, `linux` y `windows`, exigidos por `check`). Detrás corre el job `ui` en Linux (Xvfb + Mesa `llvmpipe`), macOS Apple Silicon (con App Nap desactivado) y Windows con el binario `release` que ya compiló `build` (`UI_SMOKE_DELAY_MS=9000`, `UI_SMOKE_TIMEOUT=90`), sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run.
 

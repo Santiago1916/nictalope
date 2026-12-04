@@ -64,6 +64,7 @@ impl App {
             (Action::Awake, "act.awake"),
             (Action::Browser, "act.browser"),
             (Action::Notes, "act.notes"),
+            (Action::SystemMetrics, "act.system_metrics"),
             (Action::Remote, "act.remote"),
             (Action::Voice, "act.voice"),
             (Action::CheckUpdates, "act.check_updates"),

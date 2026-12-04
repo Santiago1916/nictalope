@@ -1396,6 +1396,7 @@ impl App {
             Action::Awake => self.awake_cycle(),
             Action::Browser => self.toggle_browser(),
             Action::Notes => self.toggle_notes(),
+            Action::SystemMetrics => self.toggle_sysmetrics(),
             Action::Remote => self.toggle_remote_modal(),
             Action::Voice => self.toggle_voice_modal(),
             Action::CheckUpdates => self.check_updates_now(),
