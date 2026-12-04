@@ -6,6 +6,10 @@ impl App {
     pub(super) fn drain_bridge(&mut self, window_focused: bool) {
         let Some(rx) = &self.bridge_rx else { return };
         let events: Vec<_> = rx.try_iter().collect();
+        if !events.is_empty() {
+            // Hooks change the card's status, tasks, subagents and permission prompt.
+            self.sidebar_dirty();
+        }
         for ev in events {
             // Pedidos de `nictalope split|send|read-screen|notify|list` (ver api_view.rs).
             if ev.event == crate::api::EVENT {

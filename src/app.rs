@@ -278,6 +278,15 @@ pub struct App {
     checkpoints: checkpoints_view::Checkpoints,
     /// Último cuadro pedido con la ventana escondida (ver `logic`).
     hidden_tick: Instant,
+    /// Panes painted in this frame: at the end of `ui` they become the on-screen ones, whose output
+    /// repaints right away (the rest wake the UI at most every `pane::OFFSCREEN_REPAINT`).
+    painted: Vec<PaneId>,
+    /// Bumped when something the sidebar cards show may have changed (see `sidebar_dirty`).
+    side_gen: u64,
+    /// The sidebar cards from the last rebuild.
+    side_cards: sidebar_view::SideCards,
+    /// `NICTALOPE_FRAME_LOG`: frames counted in the current second (prints frames/s to stderr).
+    frame_log: Option<(Instant, u32)>,
     /// Rama, PR, puertos y costo de la rama de cada panel (hilos de `git_info`).
     git: git_info_view::GitSide,
     /// Agente atascado: el hilo que lee los transcripts y lo que se detectó por panel.
@@ -481,6 +490,10 @@ impl App {
             cauce_done: None,
             checkpoints: Default::default(),
             hidden_tick: Instant::now(),
+            painted: Vec::new(),
+            side_gen: 0,
+            side_cards: Default::default(),
+            frame_log: std::env::var_os("NICTALOPE_FRAME_LOG").map(|_| (Instant::now(), 0)),
             git: Default::default(),
             stuck: Default::default(),
             budget: HashMap::new(),
@@ -995,6 +1008,46 @@ impl App {
         }
     }
 
+    /// Start of a frame: tell the panes' repaint clock (it caps output-driven frames) and count
+    /// frames for `NICTALOPE_FRAME_LOG`.
+    fn frame_start(&mut self, ctx: &egui::Context) {
+        // Typing, clicks and scrolling (not the pointer just moving over the window).
+        let input = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Ime(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::MouseWheel { .. }
+                )
+            })
+        });
+        crate::pane::repaint_clock().frame(input);
+        if input {
+            // Clicks, keys and menus can change what the cards show (filters, queue, renames…).
+            self.sidebar_dirty();
+        }
+        self.painted.clear();
+        if let Some((since, n)) = self.frame_log.as_mut() {
+            *n += 1;
+            if since.elapsed() >= Duration::from_secs(1) {
+                eprintln!("frame-log frames/s={n} panes={}", self.panes.len());
+                *since = Instant::now();
+                *n = 0;
+            }
+        }
+    }
+
+    /// End of a frame: the panes painted in it are the on-screen ones.
+    fn sync_pane_visibility(&self) {
+        for (id, p) in &self.panes {
+            p.wake.set_visible(self.painted.contains(id));
+        }
+    }
+
     fn sync_targets(&self) {
         let list: Vec<Target> = self
             .panes
@@ -1030,6 +1083,7 @@ impl App {
     }
 
     fn reload_config(&mut self) {
+        self.sidebar_dirty();
         self.load_mcp();
         if let Some(m) = self.metrics.as_mut() {
             m.invalidate();
@@ -1109,14 +1163,24 @@ impl App {
         let mut exited = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         let mut clips: Vec<String> = Vec::new();
+        let mut titled = false;
         while let Ok((id, ev)) = self.rx.try_recv() {
             let cell = self.cell;
             let Some(p) = self.panes.get_mut(&id) else { continue };
             match ev {
-                TermEvent::Wakeup => p.on_output(),
+                TermEvent::Wakeup => {
+                    p.wake.drained();
+                    p.on_output();
+                }
                 // El título lo pone cualquier programa: sin caracteres de control y con largo acotado.
-                TermEvent::Title(t) => p.title = t.chars().filter(|c| !c.is_control()).take(200).collect(),
-                TermEvent::ResetTitle => p.title.clear(),
+                TermEvent::Title(t) => {
+                    p.title = t.chars().filter(|c| !c.is_control()).take(200).collect();
+                    titled = true;
+                }
+                TermEvent::ResetTitle => {
+                    p.title.clear();
+                    titled = true;
+                }
                 TermEvent::Bell => p.bell = true,
                 TermEvent::ClipboardStore(_, s) => {
                     if self.cfg.security.allow_clipboard_write {
@@ -1142,6 +1206,9 @@ impl App {
                 TermEvent::ChildExit(_) | TermEvent::Exit => exited.push(id),
                 _ => {}
             }
+        }
+        if titled {
+            self.sidebar_dirty();
         }
         for s in clips {
             // OSC 52: si trae un secreto, pregunta antes de dejarlo en el portapapeles.
@@ -1217,6 +1284,7 @@ impl App {
             }
             self.procs = snap.panes;
             self.rss_kb = snap.rss_kb;
+            self.sidebar_dirty();
         }
     }
 
@@ -1225,6 +1293,7 @@ impl App {
         let visible = self.tabs.get(self.active).map(|t| leaves(&t.root)).unwrap_or_default();
         let focused = self.focused_id();
         let mut any_working = false;
+        let mut status_changed = false;
         for (id, p) in self.panes.iter_mut() {
             let agent = self.procs.get(id).and_then(|x| x.agent);
             // Con hooks, el estado es el que avisa el agente; si no, se deduce de la salida reciente.
@@ -1251,6 +1320,10 @@ impl App {
                 }
             }
             any_working |= p.status == Status::Working;
+            status_changed |= prev != p.status;
+        }
+        if status_changed {
+            self.sidebar_dirty();
         }
         let terminals_shown = !self.ide_diff_visible()
             && self.review.is_none()
@@ -1275,8 +1348,9 @@ impl App {
             }
         }
         if any_working {
-            // Con animaciones y sidebar visible, el punto de estado late (~20 fps); si no, cada 0,5 s.
-            let ms = if self.cfg.ui.animations && window_focused && self.sidebar_visible { 50 } else { 500 };
+            // With animations and the sidebar visible the status dot pulses at ~10 fps (it used to be
+            // ~20 fps, a full frame every 50 ms while any agent worked); otherwise every 0.5 s.
+            let ms = if self.cfg.ui.animations && window_focused && self.sidebar_visible { 100 } else { 500 };
             self.ctx.request_repaint_after(Duration::from_millis(ms));
         }
     }
@@ -1670,6 +1744,12 @@ impl eframe::App for App {
     /// Corre antes de cada `ui` y también con la ventana minimizada, tapada o escondida (sin `ui`).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quick_logic(ctx);
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            // Nothing is on screen: output only wakes the UI every `pane::OFFSCREEN_REPAINT`.
+            for p in self.panes.values() {
+                p.wake.set_visible(false);
+            }
+        }
         // Con la ventana escondida, minimizada o tapada eframe no corre `ui()`; los canales en segundo
         // plano ya piden `request_repaint()` al recibir salida o hooks, así que solo se fuerza un cuadro
         // por segundo cuando queda algún panel trabajando, envíos en cola o ganchos de prueba activos.
@@ -1692,6 +1772,7 @@ impl eframe::App for App {
             while self.cfg_rx.try_recv().is_ok() {}
             self.reload_config();
         }
+        self.frame_start(ui.ctx());
         self.window_fx(frame);
         self.drain_events();
         self.a11y_frame(ui.ctx());
@@ -1795,6 +1876,7 @@ impl eframe::App for App {
         self.quick_frame(ui);
         self.paint_toast(ui);
         self.save_state(false);
+        self.sync_pane_visibility();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
