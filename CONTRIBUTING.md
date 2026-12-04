@@ -110,6 +110,7 @@ Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) jun
   - `NICTALOPE_TYPE='texto\n'` (con `NICTALOPE_TYPE_DELAY_MS`) teclea en el panel, y `NICTALOPE_DEMO_INPUT='cmd+p'` (con `NICTALOPE_DEMO_INPUT_MS`) simula atajos o clics en la interfaz.
   - `NICTALOPE_DEMO_ARRANGE=1` (con `NICTALOPE_DEMO_SECOND`) arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
   - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` aíslan la configuración y el estado.
+  - `NICTALOPE_FRAME_LOG=1` imprime en stderr los cuadros por segundo que dibuja la app (`frame-log frames/s=N`), para medir repintados.
   - `NICTALOPE_DEMO_ACTION` (con `NICTALOPE_DEMO_ACTION_MS`) abre una vista (`reader`, `flight`, `metrics`, `review:archivo:línea:texto`…); `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_READER` les pasan un transcript; `NICTALOPE_DEMO_SETTINGS` (con `NICTALOPE_DEMO_SETTINGS_MS`) abre Ajustes en una pestaña (`design`, `layout`, `colors`, `pet`, `window`, `privacy`, `keys`, `schedule`, `plugins`).
 
 ## Idioma del código (Code language policy)

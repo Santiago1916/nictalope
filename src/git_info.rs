@@ -497,9 +497,13 @@ struct PrCache {
     ttl: Duration,
 }
 
+/// What the scan thread publishes per pane. Entries are shared (`Arc`) and only replaced when
+/// they change, so the UI reads them every frame without copying.
+type Published = Arc<Mutex<HashMap<PaneId, Arc<PaneGit>>>>;
+
 pub struct Watcher {
     inbox: Arc<Mutex<Inbox>>,
-    out: Arc<Mutex<HashMap<PaneId, PaneGit>>>,
+    out: Published,
     stop: Arc<AtomicBool>,
 }
 
@@ -512,7 +516,7 @@ impl Drop for Watcher {
 impl Watcher {
     pub fn spawn(ctx: egui::Context) -> Watcher {
         let inbox: Arc<Mutex<Inbox>> = Arc::default();
-        let out: Arc<Mutex<HashMap<PaneId, PaneGit>>> = Arc::default();
+        let out: Published = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let prs: Arc<Mutex<PrCache>> = Arc::default();
         {
@@ -549,18 +553,28 @@ impl Watcher {
         i.metrics = metrics;
     }
 
-    pub fn get(&self, pane: PaneId) -> Option<PaneGit> {
+    pub fn get(&self, pane: PaneId) -> Option<Arc<PaneGit>> {
         self.out.lock().ok()?.get(&pane).cloned()
     }
 }
 
-fn scan_loop(
-    inbox: Arc<Mutex<Inbox>>,
-    out: Arc<Mutex<HashMap<PaneId, PaneGit>>>,
-    stop: Arc<AtomicBool>,
-    prs: Arc<Mutex<PrCache>>,
-    ctx: egui::Context,
-) {
+/// Publishes `next`, keeping the `Arc` of every entry that did not change. `true` if any did.
+fn publish(out: &mut HashMap<PaneId, Arc<PaneGit>>, next: HashMap<PaneId, PaneGit>) -> bool {
+    let mut changed = out.len() != next.len();
+    out.retain(|id, _| next.contains_key(id));
+    for (id, g) in next {
+        match out.get(&id) {
+            Some(old) if **old == g => {}
+            _ => {
+                out.insert(id, Arc::new(g));
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn scan_loop(inbox: Arc<Mutex<Inbox>>, out: Published, stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) {
     let mut cached_ports = PortCache::default();
     while !stop.load(Ordering::Relaxed) {
         let (reqs, cfg, prices, shared) = match inbox.lock() {
@@ -643,11 +657,7 @@ fn scan_loop(
             cache.wanted = wanted;
         }
         let changed = match out.lock() {
-            Ok(mut o) => {
-                let changed = *o != next;
-                *o = next;
-                changed
-            }
+            Ok(mut o) => publish(&mut o, next),
             Err(_) => return,
         };
         if changed {
@@ -753,6 +763,21 @@ mod tests {
         assert_eq!(pr("OPEN", "").unwrap().checks, Checks::None);
         assert!(pr("MERGED", ok).is_none() && pr("CLOSED", ok).is_none());
         assert!(parse_pr("no es json").is_none());
+    }
+
+    #[test]
+    fn publishing_keeps_unchanged_entries_shared() {
+        let mut out = HashMap::new();
+        let g = |port: u16| PaneGit { ports: vec![port], ..Default::default() };
+        assert!(publish(&mut out, HashMap::from([(1, g(3000)), (2, g(5173))])));
+        let (a, b) = (out[&1].clone(), out[&2].clone());
+        assert!(!publish(&mut out, HashMap::from([(1, g(3000)), (2, g(5173))])), "nothing changed");
+        assert!(Arc::ptr_eq(&a, &out[&1]) && Arc::ptr_eq(&b, &out[&2]));
+        assert!(publish(&mut out, HashMap::from([(1, g(3000)), (2, g(8080))])));
+        assert!(Arc::ptr_eq(&a, &out[&1]), "pane 1 did not change");
+        assert_eq!(out[&2].ports, vec![8080]);
+        assert!(publish(&mut out, HashMap::from([(2, g(8080))])), "pane 1 closed");
+        assert_eq!(out.len(), 1);
     }
 
     #[test]

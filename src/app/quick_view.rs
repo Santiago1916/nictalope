@@ -414,6 +414,7 @@ impl App {
             ui.ctx().set_cursor_icon(if mouse_mode { CursorIcon::Default } else { CursorIcon::Text });
         }
 
+        self.painted.push(id);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, self.theme.bg);
         // Los secretos se tapan aquí igual que en los paneles de la ventana principal.

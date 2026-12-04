@@ -239,6 +239,7 @@ impl App {
             }
 
             let is_focused = *id == focused && has_focus;
+            self.painted.push(*id);
             let painter = ui.painter_at(*rect);
             if self.theme.fill.is_opaque() {
                 painter.rect_filled(*rect, 0.0, self.theme.bg);

@@ -5,8 +5,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
@@ -31,12 +32,110 @@ pub struct Listener {
     id: PaneId,
     tx: Sender<(PaneId, Event)>,
     ctx: egui::Context,
+    wake: Arc<Wake>,
 }
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
+        if matches!(event, Event::Wakeup) {
+            // One wakeup in flight per pane: the next frame reads the whole grid anyway, so the
+            // rest are dropped until the UI drains this one (see `Wake::drained`).
+            if self.wake.pending.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let _ = self.tx.send((self.id, event));
+            repaint_clock().request(&self.ctx, self.wake.visible.load(Ordering::Relaxed));
+            return;
+        }
         let _ = self.tx.send((self.id, event));
         self.ctx.request_repaint();
+    }
+}
+
+/// Per-pane repaint state shared between the PTY thread (`Listener`) and the UI.
+#[derive(Debug)]
+pub struct Wake {
+    /// A `Wakeup` is queued and the UI has not drained it yet.
+    pending: AtomicBool,
+    /// The pane is on screen (active tab, terminals shown, window visible). Kept by the UI.
+    visible: AtomicBool,
+}
+
+impl Default for Wake {
+    fn default() -> Self {
+        Self { pending: AtomicBool::new(false), visible: AtomicBool::new(true) }
+    }
+}
+
+impl Wake {
+    /// The UI took the queued `Wakeup`: the next output asks for a frame again.
+    pub fn drained(&self) {
+        self.pending.store(false, Ordering::Release);
+    }
+
+    pub fn set_visible(&self, on: bool) {
+        self.visible.store(on, Ordering::Relaxed);
+    }
+}
+
+/// How often an off-screen pane with output may wake the UI (status, sidebar, notifications).
+pub const OFFSCREEN_REPAINT: Duration = Duration::from_millis(300);
+/// Minimum gap between frames caused by output: ~60 fps right after user input (typing echo),
+/// ~30 fps otherwise (logs, builds, agents streaming).
+const OUTPUT_FRAME_INTERACTIVE: u64 = 16;
+const OUTPUT_FRAME_IDLE: u64 = 33;
+/// How long after the last user input output frames keep the interactive rate.
+const INTERACTIVE_WINDOW_MS: u64 = 1000;
+
+/// Shared by every pane: when the UI last painted and last saw user input, to cap the frames
+/// that PTY output asks for. One per process (there is one window).
+pub struct RepaintClock {
+    start: Instant,
+    last_frame: AtomicU64,
+    last_input: AtomicU64,
+}
+
+pub fn repaint_clock() -> &'static RepaintClock {
+    static CLOCK: std::sync::OnceLock<RepaintClock> = std::sync::OnceLock::new();
+    CLOCK.get_or_init(RepaintClock::new)
+}
+
+impl RepaintClock {
+    fn new() -> Self {
+        Self { start: Instant::now(), last_frame: AtomicU64::new(0), last_input: AtomicU64::new(0) }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    /// The UI is painting a frame now (`input`: it carries user input).
+    pub fn frame(&self, input: bool) {
+        let now = self.now_ms();
+        self.last_frame.store(now, Ordering::Relaxed);
+        if input {
+            // 0 means "never".
+            self.last_input.store(now.max(1), Ordering::Relaxed);
+        }
+    }
+
+    /// Delay before the frame that new output in a pane should cause.
+    pub fn output_delay(&self, visible: bool) -> Duration {
+        if !visible {
+            return OFFSCREEN_REPAINT;
+        }
+        let now = self.now_ms();
+        let input = self.last_input.load(Ordering::Relaxed);
+        let interactive = input > 0 && now.saturating_sub(input) < INTERACTIVE_WINDOW_MS;
+        let gap = if interactive { OUTPUT_FRAME_INTERACTIVE } else { OUTPUT_FRAME_IDLE };
+        Duration::from_millis(gap.saturating_sub(now.saturating_sub(self.last_frame.load(Ordering::Relaxed))))
+    }
+
+    fn request(&self, ctx: &egui::Context, visible: bool) {
+        match self.output_delay(visible) {
+            Duration::ZERO => ctx.request_repaint(),
+            d => ctx.request_repaint_after(d),
+        }
     }
 }
 
@@ -293,6 +392,8 @@ pub struct Pane {
     cell_px: Vec2,
     /// Cursor con histéresis y parpadeo (ver cursor.rs); `paint` toma `&self`.
     cursor: std::sync::Mutex<crate::cursor::Cursor>,
+    /// Coalesced wakeups and on-screen flag shared with the PTY thread.
+    pub wake: Arc<Wake>,
 }
 
 /// Lo que mueve el `EventLoop` de un panel: un PTY propio o uno que vive en el daemon.
@@ -391,7 +492,8 @@ impl Pane {
         tx: Sender<(PaneId, Event)>,
         ctx: egui::Context,
     ) -> anyhow::Result<Self> {
-        let listener = Listener { id, tx, ctx: ctx.clone() };
+        let wake = Arc::new(Wake::default());
+        let listener = Listener { id, tx, ctx: ctx.clone(), wake: wake.clone() };
         let term_cfg = term::Config {
             scrolling_history: cfg.terminal.scrollback,
             kitty_keyboard: cfg.terminal.kitty_keyboard,
@@ -471,6 +573,7 @@ impl Pane {
             ctx,
             cell_px: Vec2::ZERO,
             cursor: std::sync::Mutex::new(crate::cursor::Cursor::new(cfg.terminal.cursor_blink)),
+            wake,
         })
     }
 
@@ -1206,6 +1309,42 @@ impl Drop for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wakeups_are_coalesced_until_the_ui_drains_them() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = Arc::new(Wake::default());
+        let l = Listener { id: 7, tx, ctx: egui::Context::default(), wake: wake.clone() };
+        for _ in 0..5 {
+            l.send_event(Event::Wakeup);
+        }
+        assert_eq!(rx.try_iter().count(), 1, "one wakeup in flight");
+        l.send_event(Event::Wakeup);
+        assert_eq!(rx.try_iter().count(), 0, "still pending until drained");
+        wake.drained();
+        l.send_event(Event::Wakeup);
+        l.send_event(Event::Wakeup);
+        assert_eq!(rx.try_iter().count(), 1);
+        // Everything else always goes through (titles, bells, replies to the program).
+        l.send_event(Event::Title("a".into()));
+        l.send_event(Event::Bell);
+        assert_eq!(rx.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn output_frames_are_capped_and_offscreen_panes_wait() {
+        let clock = RepaintClock::new();
+        assert_eq!(clock.output_delay(false), OFFSCREEN_REPAINT);
+        clock.frame(false);
+        let idle = clock.output_delay(true);
+        assert!(idle > Duration::from_millis(OUTPUT_FRAME_INTERACTIVE) && idle <= Duration::from_millis(OUTPUT_FRAME_IDLE));
+        clock.frame(true);
+        let typing = clock.output_delay(true);
+        assert!(typing > Duration::ZERO && typing <= Duration::from_millis(OUTPUT_FRAME_INTERACTIVE));
+        std::thread::sleep(Duration::from_millis(OUTPUT_FRAME_IDLE + 5));
+        assert_eq!(clock.output_delay(true), Duration::ZERO, "a frame long ago: repaint now");
+        assert_eq!(clock.output_delay(false), OFFSCREEN_REPAINT);
+    }
 
     #[test]
     fn shell_args_per_platform() {

@@ -92,6 +92,9 @@ impl App {
         if self.stuck.detail.is_some_and(|id| !found.contains_key(&id)) {
             self.stuck.detail = None;
         }
+        if found != self.stuck.found {
+            self.sidebar_dirty();
+        }
         self.stuck.found = found;
     }
 

@@ -45,50 +45,16 @@ impl App {
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(t("side.search")).desired_width(f32::INFINITY));
         ui.add_space(6.0);
 
-        // Entradas: todos los paneles de todas las pestañas.
-        struct Entry {
-            id: PaneId,
-            group: String,
-            name: String,
-            sub: String,
-            status: Status,
-            agent: bool,
-            age: Duration,
-            profile: Option<(String, Color32)>,
-            /// Carpeta del grupo (la del repo con cauce), para «Nueva sesión de Claude aquí».
-            dir: Option<PathBuf>,
-            /// Agente atascado: (texto corto, detalle).
-            stuck: Option<(String, String)>,
+        // Entradas: todos los paneles de todas las pestañas. Se rearman solo si cambió algo que muestran
+        // (`sidebar_dirty`), si cambiaron las pestañas o cada `CARD_TTL`; no en cada cuadro.
+        let order: Vec<PaneId> = self.tabs.iter().flat_map(|t| leaves(&t.root)).collect();
+        let mut cards = std::mem::take(&mut self.side_cards);
+        if !cards.fresh(self.side_gen, &order) {
+            cards.entries = order.iter().filter_map(|&id| self.card_entry(id)).collect();
+            cards.built = Some((self.side_gen, Instant::now()));
+            cards.order = order;
         }
-        let mut entries = Vec::new();
-        for tab in &self.tabs {
-            for id in leaves(&tab.root) {
-                let Some(p) = self.panes.get(&id) else { continue };
-                let proc = self.procs.get(&id);
-                // Con cauce se agrupa por el repo de la instancia, no por la subcarpeta del panel.
-                let group = self.pane_group(id);
-                let dir = proc.and_then(|x| x.cauce.as_ref().map(|c| c.repo.clone()).or_else(|| x.cwd.clone()));
-                let agent = proc.and_then(|x| x.agent);
-                let sub = self.card_sub(id);
-                let profile = p.profile.as_ref().map(|name| {
-                    let color =
-                        profiles::by_name(&self.cfg, name).and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.muted);
-                    (name.clone(), color)
-                });
-                entries.push(Entry {
-                    dir,
-                    stuck: self.stuck_card(id),
-                    profile,
-                    id,
-                    group,
-                    name: self.display_name(id),
-                    sub,
-                    status: p.status,
-                    agent: agent.is_some(),
-                    age: p.created.elapsed(),
-                });
-            }
-        }
+        let entries = &cards.entries;
         let working = entries.iter().filter(|e| e.status == Status::Working).count();
         let waiting = entries.iter().filter(|e| matches!(e.status, Status::Waiting | Status::Done)).count();
         let filters = |ui: &mut egui::Ui| {
@@ -119,7 +85,7 @@ impl App {
         self.picked_bar(ui);
 
         let q = self.search.to_lowercase();
-        entries.retain(|e| {
+        let shown = entries.iter().filter(|e| {
             let pass = match self.filter {
                 Filter::All => true,
                 Filter::Waiting => matches!(e.status, Status::Waiting | Status::Done),
@@ -128,11 +94,11 @@ impl App {
             pass && (q.is_empty() || e.name.to_lowercase().contains(&q) || e.group.to_lowercase().contains(&q))
         });
         // Agrupar por proyecto manteniendo el orden de aparición.
-        let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
-        for e in entries {
+        let mut groups: Vec<(&str, Vec<&CardEntry>)> = Vec::new();
+        for e in shown {
             match groups.iter_mut().find(|(g, _)| *g == e.group) {
                 Some((_, v)) => v.push(e),
-                None => groups.push((e.group.clone(), vec![e])),
+                None => groups.push((e.group.as_str(), vec![e])),
             }
         }
 
@@ -150,7 +116,7 @@ impl App {
                     let cauce = items.iter().find_map(|e| self.procs.get(&e.id).and_then(|p| p.cauce.clone()));
                     ui.horizontal(|ui| {
                         let label =
-                            ui.add(egui::Label::new(RichText::new(group).size(11.0).color(self.ui.muted)).sense(Sense::click()));
+                            ui.add(egui::Label::new(RichText::new(*group).size(11.0).color(self.ui.muted)).sense(Sense::click()));
                         if let Some(c) = &cauce {
                             let mut parts = Vec::new();
                             if c.human_pending > 0 {
@@ -246,6 +212,10 @@ impl App {
                         let budget_row = self.budget_row_h(e.id);
                         let h = 38.0 + stuck_row + if git.is_some() { 14.0 } else { 0.0 } + ctx_row + budget_row;
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
+                        // Scrolled out of view: keep its space, skip the drawing (and its text layout).
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
                         let role = Some(Role::Button);
                         a11y_view::name_node(ui.ctx(), resp.id, role, || format!("{}, {}", e.name, e.sub), Some(selected));
                         resp.dnd_set_drag_payload(DragItem::Pane(e.id));
@@ -322,7 +292,7 @@ impl App {
                         painter.text(
                             rect.right_top() + vec2(-8.0, 6.0),
                             egui::Align2::RIGHT_TOP,
-                            fmt_age(e.age),
+                            fmt_age(e.created.elapsed()),
                             FontId::proportional(10.5),
                             self.ui.muted,
                         );
@@ -360,6 +330,7 @@ impl App {
                     ui.add_space(10.0);
                 }
             });
+        self.side_cards = cards;
         if let Some(id) = clicked {
             self.focus_pane(id);
         }
@@ -432,5 +403,70 @@ impl App {
             h += if self.update_state.is_some() { 136.0 } else { 110.0 };
         }
         h
+    }
+
+    /// Something a sidebar card shows may have changed: rebuild the cards on the next frame.
+    pub(super) fn sidebar_dirty(&mut self) {
+        self.side_gen = self.side_gen.wrapping_add(1);
+    }
+
+    /// The data of a pane's card (`None` if the pane is gone).
+    fn card_entry(&self, id: PaneId) -> Option<CardEntry> {
+        let p = self.panes.get(&id)?;
+        let proc = self.procs.get(&id);
+        // Con cauce se agrupa por el repo de la instancia, no por la subcarpeta del panel.
+        let dir = proc.and_then(|x| x.cauce.as_ref().map(|c| c.repo.clone()).or_else(|| x.cwd.clone()));
+        let profile = p.profile.as_ref().map(|name| {
+            let color = profiles::by_name(&self.cfg, name).and_then(|x| x.color.as_deref()).map(hex).unwrap_or(self.ui.muted);
+            (name.clone(), color)
+        });
+        Some(CardEntry {
+            id,
+            group: self.pane_group(id),
+            name: self.display_name(id),
+            sub: self.card_sub(id),
+            status: p.status,
+            agent: proc.and_then(|x| x.agent).is_some(),
+            created: p.created,
+            profile,
+            dir,
+            stuck: self.stuck_card(id),
+        })
+    }
+}
+
+/// How long built cards are reused at most, even if nothing marked them dirty (queue, verify and
+/// IDE badges change without a `sidebar_dirty`).
+const CARD_TTL: Duration = Duration::from_secs(1);
+
+/// The data of one sidebar card.
+pub(super) struct CardEntry {
+    id: PaneId,
+    group: String,
+    name: String,
+    sub: String,
+    status: Status,
+    agent: bool,
+    created: Instant,
+    profile: Option<(String, Color32)>,
+    /// Carpeta del grupo (la del repo con cauce), para «Nueva sesión de Claude aquí».
+    dir: Option<PathBuf>,
+    /// Agente atascado: (texto corto, detalle).
+    stuck: Option<(String, String)>,
+}
+
+/// The sidebar cards from the last rebuild, reused while nothing they show changed.
+#[derive(Default)]
+pub(super) struct SideCards {
+    /// `side_gen` and when they were built.
+    built: Option<(u64, Instant)>,
+    /// Panes in tab order when they were built.
+    order: Vec<PaneId>,
+    entries: Vec<CardEntry>,
+}
+
+impl SideCards {
+    fn fresh(&self, generation: u64, order: &[PaneId]) -> bool {
+        self.built.is_some_and(|(g, at)| g == generation && at.elapsed() < CARD_TTL) && self.order == order
     }
 }
