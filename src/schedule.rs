@@ -509,12 +509,12 @@ pub struct Record {
 }
 
 pub fn log_path() -> PathBuf {
-    crate::config::data_dir().join("schedule-log.jsonl")
+    crate::paths::data_dir().join("schedule-log.jsonl")
 }
 
 /// Candado de instancia única del programador: solo la app que lo tiene dispara.
 fn instance_lock_path() -> PathBuf {
-    crate::config::data_dir().join("schedule.lock")
+    crate::paths::data_dir().join("schedule.lock")
 }
 
 pub fn append(rec: &Record) {

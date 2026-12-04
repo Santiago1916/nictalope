@@ -203,7 +203,7 @@ impl App {
         {
             return;
         }
-        self.update_check_rx = Some(updates::spawn_check_now(self.ctx.clone()));
+        self.update_check_rx = Some(updates::spawn_check_now(self.wake.clone()));
         self.toast(t("update.checking"));
     }
 
@@ -284,7 +284,7 @@ impl App {
         match action {
             Some(UpdateAction::Install) => {
                 self.update_state = Some(InstallProgress::Downloading);
-                self.update_install_rx = Some(updates::spawn_install(r, self.ctx.clone()));
+                self.update_install_rx = Some(updates::spawn_install(r, self.wake.clone()));
             }
             Some(UpdateAction::ViewRelease) => {
                 platform::open(&r.url);
@@ -296,7 +296,7 @@ impl App {
                 self.update_install_rx = None;
             }
             Some(UpdateAction::Restart(target)) => {
-                self.close_force_keep();
+                self.features.close.force_keep();
                 self.save_state(true);
                 match updates::relaunch(&target) {
                     Ok(()) => self.ctx.send_viewport_cmd(ViewportCommand::Close),

@@ -142,7 +142,7 @@ pub fn resume_command(agent: Option<&str>, session_id: Option<&str>, command: Op
 }
 
 pub fn path() -> PathBuf {
-    crate::config::data_dir().join("state.json")
+    crate::paths::data_dir().join("state.json")
 }
 
 pub fn parse(text: &str) -> Option<(State, LegacyLook)> {

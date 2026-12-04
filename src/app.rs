@@ -50,6 +50,7 @@ mod composer_view;
 mod daemon_view;
 mod dev_view;
 mod distribution_view;
+mod feature;
 mod flight_view;
 mod git_info_view;
 mod helpers;
@@ -88,6 +89,7 @@ mod verify_view;
 mod voice_view;
 mod welcome_view;
 mod workflow_view;
+mod workspace_view;
 
 use dev_view::has_demo_env;
 use helpers::{
@@ -159,6 +161,8 @@ impl Ui {
 
 pub struct App {
     ctx: egui::Context,
+    /// Asks for a frame; what background threads get instead of the egui context.
+    wake: crate::waker::Waker,
     cfg: Config,
     theme: Theme,
     ui: Ui,
@@ -314,26 +318,11 @@ pub struct App {
     daemon: daemon_view::DaemonSide,
     /// Visor de navegador headless por CDP (Playwright MCP y localhost).
     browser: browser_view::BrowserSide,
-    /// Panel lateral de notas y checklists de procesos.
-    notes: notes_view::NotesSide,
-    /// Pestaña activa cuando varios paneles comparten el inspector derecho (Navegador, Notas, Métricas).
-    inspector_tab: InspectorTab,
-    /// Panel lateral de métricas de sistema, RAM, disco y tiempos.
-    sysmetrics: system_metrics_view::SystemMetricsSide,
-    /// Terminal web remota local (LAN / Tailscale) para controlar sesiones desde el celular.
-    remote: remote_view::RemoteSide,
-    /// Modo voz: micrófono (dictado) y lectura en voz alta de respuestas de agentes.
-    voice: voice_view::VoiceSide,
-    /// Confirmación al cerrar la ventana (conservar o descartar datos de la sesión).
-    close: close_view::CloseSide,
-}
-
-/// Pestaña activa del inspector derecho cuando hay varios paneles abiertos a la vez.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(super) enum InspectorTab {
-    #[default]
-    Browser,
-    Notes,
+    /// The tab in front when docked panels share a slot (see `crate::dock`).
+    inspector_tab: crate::dock::Panel,
+    /// Self-contained parts of the window (metrics, notes, voice, remote, the close dialog); see
+    /// `feature.rs`.
+    features: feature::Features,
 }
 
 struct Approval {
@@ -399,6 +388,7 @@ const TARGETS_EVERY: Duration = Duration::from_millis(250);
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        let wake = crate::waker::repaint(&ctx);
         let saved = state::load();
         let (cfg, error) = match config::load(None) {
             Ok(c) => (c, None),
@@ -410,7 +400,7 @@ impl App {
             .cauce
             .enabled
             .then(|| crate::cauce::Watcher::spawn(Duration::from_secs(cfg.integrations.cauce.interval_secs.max(5))));
-        let (targets, mon_slot) = sessions::spawn(ctx.clone(), cauce_watcher);
+        let (targets, mon_slot) = sessions::spawn(wake.clone(), cauce_watcher);
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             theme: Theme::from_config(&cfg),
@@ -422,6 +412,7 @@ impl App {
             cfg,
             error,
             ctx: ctx.clone(),
+            wake: wake.clone(),
             panes: HashMap::new(),
             tabs: Vec::new(),
             active: 0,
@@ -498,11 +489,8 @@ impl App {
             approvals: Vec::new(),
             quota_warned: Vec::new(),
             bg_sessions: Arc::default(),
-            plugins: crate::plugins::Runtime::new(ctx.clone()),
-            ide: crate::ide::Hub::new({
-                let ctx = ctx.clone();
-                Arc::new(move || ctx.request_repaint())
-            }),
+            plugins: crate::plugins::Runtime::new(wake.clone()),
+            ide: crate::ide::Hub::new(wake.clone()),
             share: None,
             cauce_done: None,
             checkpoints: Default::default(),
@@ -520,14 +508,10 @@ impl App {
             unattended: Default::default(),
             daemon: Default::default(),
             browser: Default::default(),
-            notes: Default::default(),
-            inspector_tab: InspectorTab::Browser,
-            sysmetrics: Default::default(),
-            remote: Default::default(),
-            voice: Default::default(),
-            close: Default::default(),
+            inspector_tab: crate::dock::Panel::Browser,
+            features: Default::default(),
         };
-        if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
+        if let Some((b, rx)) = crate::bridge::start(wake.clone()) {
             app.bridge = Some(b);
             app.bridge_rx = Some(rx);
         }
@@ -537,7 +521,7 @@ impl App {
         app.load_mcp();
         i18n::set(i18n::resolve(app.lang_override.as_deref().unwrap_or(&app.cfg.ui.language)));
         if app.cfg.updates.check && std::env::var_os("NICTALOPE_SCREENSHOT").is_none() {
-            app.update_rx = Some(updates::spawn_check(ctx.clone()));
+            app.update_rx = Some(updates::spawn_check(wake.clone()));
         }
         if app.error.is_none() {
             app.error = config::insecure_permissions();
@@ -545,8 +529,8 @@ impl App {
         app.rebuild_pets();
         app.quick_apply_config();
         app.unattended_apply_config();
-        app.remote_init();
-        app.voice_init();
+        app.with_features(|fs, cx| fs.remote.init(cx));
+        app.features.voice.init(&app.cfg);
         // El daemon arranca en segundo plano (y retira uno ajeno): la interfaz no lo espera.
         app.daemon_start(saved.as_ref());
         app.restore_rail(saved.as_ref().and_then(|s| s.sidebar_rail));
@@ -1351,13 +1335,7 @@ impl App {
         if status_changed {
             self.sidebar_dirty();
         }
-        let terminals_shown = !self.ide_diff_visible()
-            && self.review.is_none()
-            && !self.comparing()
-            && self.reader.is_none()
-            && self.metrics.is_none()
-            && self.flight.is_none()
-            && !self.schedule_open();
+        let terminals_shown = self.main_view() == workspace_view::MainView::Terminals;
         let pets_visible =
             !self.pets.is_empty() && if self.cfg.pet.place == "terminal" { terminals_shown } else { self.sidebar_visible };
         if pets_visible && self.cfg.ui.animations && window_focused {
@@ -1497,8 +1475,8 @@ impl App {
             Action::Awake => self.awake_cycle(),
             Action::Browser => self.toggle_browser(),
             Action::Notes => self.toggle_notes(),
-            Action::Remote => self.toggle_remote_modal(),
-            Action::Voice => self.toggle_voice_modal(),
+            Action::Remote => self.features.remote.toggle_modal(),
+            Action::Voice => self.features.voice.toggle_modal(),
             Action::CheckUpdates => self.check_updates_now(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
@@ -1535,22 +1513,7 @@ impl App {
     // ---------------------------------------------------------------- vistas
 
     fn display_name(&self, id: PaneId) -> String {
-        // Un cuadro o aviso puede seguir mostrando un panel que ya se cerró: nunca debe tumbar la app.
-        let Some(p) = self.panes.get(&id) else { return tf("pane.closed", &[("n", &id.to_string())]) };
-        let proc = self.procs.get(&id);
-        let title = clean_title(&p.title);
-        if proc.and_then(|x| x.agent).is_some() && !title.is_empty() {
-            return title;
-        }
-        if let Some(fg) = proc.and_then(|x| x.foreground.clone())
-            && !is_shell(&fg)
-        {
-            return fg;
-        }
-        if !title.is_empty() {
-            return title;
-        }
-        proc.and_then(|x| x.cwd.as_ref()).map(|c| short_path(c)).unwrap_or_else(|| "shell".into())
+        self.panes_view().display_name(id)
     }
 
     /// Intensidad del pulso para el estado Working (1.0 = sin animación).
@@ -1588,8 +1551,10 @@ impl App {
             }
         }
 
-        // Con el diálogo de cierre abierto, no mandar teclas al terminal.
-        if self.close_owns_keyboard() {
+        // A blocking dialog (closing the window) takes every key; one with fields only lets the
+        // global shortcuts through (checked below, after the composer, settings and attempts).
+        let feature_keys = self.features_keys();
+        if feature_keys == feature::Keys::Block {
             return;
         }
         // Con el compositor abierto, el teclado es suyo (Esc lo cierra y guarda el borrador).
@@ -1617,6 +1582,13 @@ impl App {
         }
         // Intentos: con su cuadro, la comparación o una confirmación abiertos, el teclado es suyo.
         if self.review.is_none() && self.attempts_own_keyboard(&events) {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
+        // A feature with a dialog open takes the keyboard the same way.
+        if feature_keys == feature::Keys::Shortcuts {
             for a in actions {
                 self.run_action(a);
             }
@@ -1809,9 +1781,7 @@ impl eframe::App for App {
         self.flight_tick();
         self.unattended_tick();
         self.browser_tick();
-        self.sysmetrics_tick();
-        self.remote_tick();
-        self.voice_tick();
+        self.features_tick();
         self.sync_targets();
         let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
         if hidden {
@@ -1859,25 +1829,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.status_bar(ui));
         self.side_panels(ui);
         let term_bg = self.theme.fill;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| {
-            if self.ide_diff_visible() {
-                self.ide_diff_ui(ui)
-            } else if self.review.is_some() {
-                self.review_ui(ui)
-            } else if self.comparing() {
-                self.compare_ui(ui)
-            } else if self.reader.is_some() {
-                self.reader_ui(ui)
-            } else if self.metrics.is_some() {
-                self.metrics_ui(ui)
-            } else if self.flight.is_some() {
-                self.flight_ui(ui)
-            } else if self.schedule_open() {
-                self.schedule_ui(ui)
-            } else {
-                self.terminals(ui)
-            }
-        });
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| self.main_view_ui(ui));
 
         self.first_frame();
         self.show_palette(ui);
@@ -1888,15 +1840,12 @@ impl eframe::App for App {
         self.daemon_notice(ui);
         self.paste_confirm(ui);
         self.confirm_modal(ui);
-        self.close_handle_request(ui);
-        self.close_confirm_modal(ui);
         self.plugins_frame(ui);
         self.broadcast_ui(ui);
         self.attempts_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
-        self.remote_modal(ui);
-        self.voice_modal(ui);
+        self.features_overlay(ui);
         self.stuck_ui(ui);
         self.workflow_modals(ui);
         self.cauce_done_ui(ui);
@@ -1913,12 +1862,9 @@ impl eframe::App for App {
         self.stop_recordings();
         // The flight log is written by its own thread: let it finish before the process ends.
         self.flight_rec.flush();
-        self.notes_shutdown();
         self.browser_shutdown();
-        self.sysmetrics_shutdown();
-        self.remote_shutdown();
-        self.voice_shutdown();
-        let keep = self.close_keep_on_exit();
+        self.features_shutdown();
+        let keep = self.features.close.keep_on_exit(&self.cfg);
         self.save_exit_state(keep);
         // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.
         self.daemon_on_exit(keep);

@@ -1,7 +1,7 @@
 //! Monitor en segundo plano: qué corre en cada panel, en qué carpeta,
 //! qué agente de IA es y cuántos tokens lleva su conversación.
 
-use eframe::egui;
+use crate::waker::Waker;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ fn snapshot_changed(prev: Option<&(HashMap<PaneId, PaneProc>, u64)>, next: &Snap
     prev.is_none_or(|(panes, mb)| *mb != next_mb || *panes != next.panes)
 }
 
-pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targets, Latest) {
+pub fn spawn(wake: Waker, cauce: Option<crate::cauce::Watcher>) -> (Targets, Latest) {
     let targets: Targets = Arc::default();
     let latest: Latest = Arc::default();
     let slot = latest.clone();
@@ -104,7 +104,7 @@ pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targe
                         Err(_) => break,
                     }
                     prev = Some((copy, mb));
-                    ctx.request_repaint();
+                    wake();
                 }
                 // Con todos los paneles quietos en el prompt del shell, escanear cada 3 s ahorra CPU;
                 // si se abre o cierra un panel se corta la espera a los 500 ms.

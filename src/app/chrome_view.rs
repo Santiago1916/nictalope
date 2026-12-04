@@ -218,8 +218,8 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     self.awake_indicator(ui);
                     {
-                        let listening = self.voice_listening();
-                        let speaking_on = self.voice_speaking_on();
+                        let listening = self.features.voice.listening();
+                        let speaking_on = self.features.voice.speaking_on();
                         let col = if listening {
                             kit.danger
                         } else if speaking_on {
@@ -258,8 +258,8 @@ impl App {
                         }
                     }
                     {
-                        let on = self.remote_active();
-                        let clients = self.remote_clients();
+                        let on = self.features.remote.active();
+                        let clients = self.features.remote.clients();
                         let col = if on { self.ui.accent } else { self.ui.text };
                         let fill = if on { self.ui.accent.gamma_multiply(0.18) } else { lift(self.ui.surface, 0.04) };
                         let stroke = if on {
@@ -282,7 +282,7 @@ impl App {
                         }
                     }
                     if self.cfg.system_metrics.enabled {
-                        let on = self.sysmetrics_visible();
+                        let on = self.features.sysmetrics.shown(&self.cfg);
                         let col = if on { self.ui.accent } else { self.ui.text };
                         let fill = if on { self.ui.accent.gamma_multiply(0.18) } else { lift(self.ui.surface, 0.04) };
                         let stroke = if on {
@@ -305,7 +305,7 @@ impl App {
                         }
                     }
                     if self.cfg.notes.enabled {
-                        let on = self.notes_visible();
+                        let on = self.features.notes.shown(&self.cfg);
                         let col = if on { self.ui.accent } else { self.ui.text };
                         let fill = if on { self.ui.accent.gamma_multiply(0.18) } else { lift(self.ui.surface, 0.04) };
                         let stroke = if on {
@@ -385,7 +385,7 @@ impl App {
             });
         }
         if toggle_sysmetrics {
-            self.toggle_sysmetrics();
+            self.with_features(|fs, cx| fs.sysmetrics.toggle(cx));
         }
         if toggle_notes {
             self.toggle_notes();
@@ -394,10 +394,10 @@ impl App {
             self.toggle_browser();
         }
         if toggle_remote {
-            self.toggle_remote_modal();
+            self.features.remote.toggle_modal();
         }
         if toggle_voice {
-            self.toggle_voice_modal();
+            self.features.voice.toggle_modal();
         }
     }
 

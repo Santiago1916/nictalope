@@ -48,7 +48,7 @@ fn kind(shell: &str) -> Option<Kind> {
 
 /// Carpeta con los archivos de la integración de zsh.
 pub fn dir() -> PathBuf {
-    crate::config::data_dir().join("shell-integration")
+    crate::paths::data_dir().join("shell-integration")
 }
 
 const ZSHENV: &str = r#"# nictalope: integración de shell (se regenera sola; no la edites).

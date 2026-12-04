@@ -51,7 +51,7 @@ const AUTH_WINDOW: Duration = Duration::from_secs(60);
 const MAX_HISTORY: usize = 500;
 const POLL_MS: u64 = 40;
 
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
+pub type Wake = crate::waker::Waker;
 
 /// `[remote]` section in `config.toml`.
 #[derive(Deserialize, Clone, Debug)]

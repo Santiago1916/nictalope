@@ -14,6 +14,8 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/daemon.rs` | Daemon opcional dueño de los PTY (`nictalope daemon`, `[daemon] enabled`): protocolo (`proto.rs`), búfer y repetición (`ring.rs`), servidor (`server.rs`), cliente `RemotePty` (`remote.rs`) y par/claves (`peer.rs`). Solo macOS y Linux. |
 | `src/layout.rs` | Árbol binario de splits (`Node::Leaf` / `Node::Split`), geometría y divisores arrastrables. |
 | `src/distribution.rs` | Esquemas predefinidos de ventana (lado/ancho del sidebar y disposición de paneles por pestaña). |
+| `src/dock.rs` | Paneles acoplados alrededor de los terminales (Navegador, Notas, Métricas de sistema): en qué panel de egui va cada uno, cuáles comparten como pestañas, en qué orden se dibujan y cuánto pueden crecer sin aplastar los terminales. Lo dibuja `app/workspace_view.rs`. |
+| `src/waker.rs` | `Waker`: el aviso de "hay novedades, dibuja" que reciben los hilos en segundo plano en vez del contexto de egui. |
 | `src/keys.rs` | Atajos configurables, soporte para teclado español (`option_as_alt`) y traducción de teclas a secuencias VT/kitty. |
 | `src/finder.rs` | Búsqueda regex sobre la grilla y el historial, detección de URLs/`archivo:línea`/hashes y etiquetas rápidas (`⌘E`). |
 | `src/cursor.rs` | Cursor estable: histéresis para que esconderlo o cambiarle la forma solo se vea si dura, y parpadeo opcional (`[terminal] cursor_blink`, cada 530 ms, fijo mientras escribes). |
@@ -48,12 +50,16 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/stuck.rs` | Detector incremental de agentes en bucle (llamadas repetidas, errores repetidos o turnos largos sin editar). |
 | `src/flight.rs` | Grabadora de vuelo: combina cambios de estado en vivo (`flight/<sesión>.jsonl`) con lo reconstruido del transcript. |
 | `src/metrics.rs` | Indexador incremental de transcripts (`metrics-index.json`) y cálculo de tokens y costo por tiempo, proyecto, modelo, perfil y rama. |
+| `src/system_metrics.rs` | Hilo `nictalope-sysmetrics` del panel de métricas de sistema: RAM y CPU de la app y de cada panel con `sysinfo`, uso de disco de `data_dir` y de los proyectos abiertos (con `target/`, `node_modules/` y otras carpetas pesadas) y limpieza de las entradas de `data_dir` que están en una lista permitida. |
+| `src/remote.rs`, `src/remote/` | Terminal web remota local (`[remote]`, apagada por defecto): PWA embebida (`remote/ui.html`) y WebSocket en un solo puerto con `tungstenite`, token efímero por arranque (rotable) cambiado por una cookie `HttpOnly`, validación de `Origin`, `read_only` y `allow_spawn` aplicados en el servidor, y QR del enlace (`remote/qr.rs`, sin dependencias). |
 
 ### Flujo de trabajo, automatización y extensibilidad
 
 | Archivo | Qué hace |
 |---|---|
 | `src/composer.rs` | Compositor multilínea de prompts con autocompletado `@archivo`, biblioteca (`prompts/*.md` y comandos) e historial. |
+| `src/notes.rs` | Notas en Markdown: generales (junto a `config.toml`), privadas por proyecto (`<data_dir>/notes/<proyecto-hash>/`) y compartidas del repo (`.nictalope/notes/`), con checklists y bloques de comandos para pegar en el panel. |
+| `src/browser.rs` | Visor de navegador por Chrome DevTools Protocol, sin ventana externa: se engancha al puerto CDP que abre Playwright MCP en un panel (`nictalope-cdp-probe`) o lanza Chrome, Chromium o Edge del sistema en `--headless=new` con un perfil temporal, y transmite la página (`Page.startScreencast`) reenviando clics, rueda y teclado (`nictalope-cdp`). |
 | `src/orchestrate.rs` | `Outbox` (separa el pegado del `Enter` para TUIs), difusión a varios paneles, colas tras `Stop` y relevo de respuestas. |
 | `src/attempts.rs` | Ejecución paralela de un mismo prompt en varios agentes sobre worktrees git aislados y comparación de sus diffs. |
 | `src/review.rs` | Diff del repositorio desde el commit base de la sesión (`SessionStart`) y armado de comentarios por línea como prompt. |
@@ -74,6 +80,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | Archivo | Qué hace |
 |---|---|
 | `src/config.rs` | Esquema y plantilla de `config.toml`, comprobación de permisos en Unix y recarga en caliente con `notify`. |
+| `src/paths.rs` | Dónde guarda Níctalope sus propios archivos: `paths::data_dir()` (o `NICTALOPE_DATA_DIR`). La ruta de `config.toml` sigue en `config.rs`. |
 | `src/settings.rs` | Diseños completos (`Look`), previsualización reversible y escritura selectiva en `config.toml` con `toml_edit`. |
 | `src/themes.rs` | Paletas de color incluidas. |
 | `src/state.rs` | Persistencia atómica (`0600`) de `state.json` y comandos para retomar conversaciones al reabrir. |
@@ -82,6 +89,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/secrets_guard.rs` | Detección local de API keys, PEM, JWT y asignaciones aleatorias para taparlas en la grilla y advertir al copiar/pegar. |
 | `src/vault.rs` | Modelo de la pestaña «Claves»: cruce de referencias en `config.toml`/`mcp.toml` y limpieza en memoria de entradas ocultas. |
 | `src/palette.rs` | Paleta de búsqueda difusa (`⌘P` / `⌃Espacio`) unificada para acciones, sesiones, archivos, flujos, temas, mascotas e idiomas. |
+| `src/voice.rs` | Modo voz (`[voice]`, opcional): lectura en voz alta nativa (`say`, `spd-say`/`espeak-ng`, `System.Speech`), dictado por micrófono (`SFSpeechRecognizer` en macOS o un `stt_cmd` local como `whisper-cli`) y limpieza de Markdown, código y secretos antes de hablar. |
 | `src/i18n.rs` | Catálogo de textos en español, inglés y portugués con detección del idioma del sistema (`sys-locale`). |
 | `src/pet.rs`, `src/tips.rs` | Mascotas en pixel art que reaccionan al estado de los agentes, generación del ícono y tarjetas de sugerencias. |
 | `src/sidebar_rail.rs` | Lógica del riel de solo íconos (`[sidebar] style = "rail"`): qué estado gana, qué glifo va y qué dice el tooltip de cada panel. |
@@ -93,10 +101,13 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 ### Submódulos de interfaz (`src/app/`)
 
 Cada vista o integración tiene su archivo bajo `src/app/`:
-- **Terminal y ventana:** `a11y_view.rs`, `daemon_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `osc_notify_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
-- **Sidebar y puentes:** `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `sidebar_rail_view.rs`, `stuck_view.rs`.
+- **Terminal y ventana:** `workspace_view.rs` (la vista principal, `MainView`, y los paneles acoplados), `feature.rs` (el trait `Feature` y su contexto `Services`), `terminals_view.rs` (mosaico de terminales, enlaces y búsqueda), `chrome_view.rs` (pestañas, barra de estado y avisos), `palette_view.rs` (paleta de comandos, confirmaciones y vista previa de temas), `close_view.rs` (conservar o descartar la sesión al cerrar; `Feature`), `dev_view.rs` (hooks de automatización, entrada y capturas de demostración), `helpers.rs` (fuentes, formato y utilidades), `a11y_view.rs`, `daemon_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `osc_notify_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
+- **Sidebar y puentes:** `sidebar_view.rs`, `bridge_view.rs` (eventos del canal local: corre `bridge::HookState` y ejecuta sus efectos), `pets_view.rs` (mascotas, consejos y aviso de actualizaciones), `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `sidebar_rail_view.rs`, `stuck_view.rs`.
+- **Paneles acoplados e integraciones:** `browser_view.rs`, y como `Feature`: `notes_view.rs`, `system_metrics_view.rs`, `remote_view.rs`, `voice_view.rs`.
 - **Vistas de sesión y orquestación:** `attempts_view.rs`, `budget_view.rs`, `checkpoints_view.rs`, `composer_view.rs`, `flight_view.rs`, `metrics_view.rs`, `orchestrate_view.rs`, `project_view.rs`, `reader_view.rs`, `review_view.rs`, `share_view.rs`, `unattended_view.rs`, `verify_view.rs`, `workflow_view.rs`.
 - **Ajustes y plugins:** `plugin_agent_view.rs`, `plugins_view.rs`, `settings_plugins.rs`, `settings_view.rs`, `vault_view.rs`, `welcome_view.rs`.
+
+Las vistas nuevas no deberían tocar `App`: una parte autocontenida de la ventana implementa `Feature` (`feature.rs`) con `tick`, `overlay`, `keys` y `shutdown`, todos opcionales, y es un campo de `Features` listado una vez en `Features::all`. El bucle del frame la recorre en ese orden sin que haya que sumarla a la lista de ticks, de overlays, a la cadena del teclado ni a `on_exit`; `keys` dice cuánto del teclado toma (`Pass`; `Shortcuts`, solo los atajos globales; `Block`, nada) y gana el más restrictivo. En vez de `&mut App` recibe `Services`: la configuración, un `Waker` para los hilos que arranque, los colores, el idioma, una vista de solo lectura de los paneles (orden, procesos, rama y nombre) y de los permisos pendientes, avisos (`toast`) y `Request`s para lo que solo la ventana puede hacer (enfocar un panel, escribir, pegar o mandar un prompt por el outbox, responder un permiso, abrir una pestaña o dividir, copiar con el guardián de secretos). Son `Feature` las métricas de sistema, el diálogo de cierre, las notas, la terminal remota y la voz, en ese orden. Entre features no hay `Request`: `Features::tick` le copia al remoto la opción de envío automático de la voz, y lo que la voz anuncia lo reenvía al celular `voice_on_agent_reply` / `voice_on_approval`, la entrada desde el puente de hooks.
 
 ## Flujo de la terminal
 
@@ -190,6 +201,8 @@ UI (hilo principal: única dueña de App)
   ├── Transcripts e índices ◀────┬─ nictalope-stuck (detección incremental de bucles, cada 1 s)
   │                              └─ nictalope-metrics (indexador único compartido: sesiones activas cada 15 s, todo cada 3 min)
   ├── Git, PR y puertos ◀───────── nictalope-git (`.git` + lsof/netstat + costo) y nictalope-gh (un `gh pr list` por repo)
+  ├── Paneles acoplados ◀──────── nictalope-sysmetrics (RAM, CPU y disco), nictalope-cdp + nictalope-cdp-probe (navegador)
+  ├── Remoto y voz ◀────────────▶ nictalope-remote + nictalope-remote-conn (PWA y WebSocket), nictalope-voice-stt (dictado)
   ├── Turnos ─────────────────────▶ nictalope-checkpoints-save / -view (git con índice temporal) e hilos de verify.rs
   ├── Daemon (opcional) ◀────────▶ nictalope-remote-pty(-out) por panel; en el daemon: nictalope-daemon-conn/-pty/-out/-tick
   ├── Sin supervisión ───────────▶ nictalope-schedule + nictalope-oneshot (reloj cada 15 s) y nictalope-awake
@@ -198,8 +211,8 @@ UI (hilo principal: única dueña de App)
                                    y nictalope-wayland-hotkey (portal GlobalShortcuts)
 ```
 
-- **Propiedad única:** solo el hilo de `egui` lee y muta `App`. Los hilos en segundo plano reciben objetivos por `Arc<Mutex<…>>` o canales y despiertan el repintado con `egui::Context::request_repaint()`.
-- **Drenajes en `logic()`:** los canales (PTY, puente de hooks, agy, OSC, config), el outbox, los ticks y `update_status` corren en `App::logic`, no en `ui()`. Con la ventana escondida, minimizada o tapada eframe solo corre `logic`, así que cada `request_repaint()` de un hilo igual se atiende: no se acumulan eventos, la API (`nictalope list`) responde y los avisos de «terminó» siguen saliendo. El monitor de procesos deja su última foto en un slot (`sessions::Latest`) en vez de un canal: una foto nueva reemplaza a la que no se leyó.
+- **Propiedad única:** solo el hilo de `egui` lee y muta `App`. Los hilos en segundo plano reciben objetivos por `Arc<Mutex<…>>` o canales y despiertan el repintado con un `waker::Waker` (`Arc<dyn Fn() + Send + Sync>`), sin depender de egui: `App` arma uno con `waker::repaint(&ctx)` y lo reparte a sesiones, git, métricas, bloqueos, plugins, actualizaciones, canal local, navegador, métricas de sistema, IDE y remoto. Las pruebas pasan `waker::noop()`.
+- **Drenajes en `logic()`:** los canales (PTY, puente de hooks, agy, OSC, config), el outbox, los ticks y `update_status` corren en `App::logic`, no en `ui()`. Con la ventana escondida, minimizada o tapada eframe solo corre `logic`, así que cada aviso de un hilo (su `Waker`) igual se atiende: no se acumulan eventos, la API (`nictalope list`) responde y los avisos de «terminó» siguen saliendo. El monitor de procesos deja su última foto en un slot (`sessions::Latest`) en vez de un canal: una foto nueva reemplaza a la que no se leyó.
 - **Indexador compartido:** `metrics::shared_indexer` mantiene un único hilo `nictalope-metrics` compartido entre la vista de métricas (`⌘⇧U`) y el cálculo de costo por rama del sidebar (`git_info.rs`), evitando leer o escribir dos veces el mismo índice. Cada 15 s mira solo las sesiones cuyo transcript creció en los últimos 30 min (con sus subagentes) y las carpetas de proyecto cuyo listado cambió (una sesión nueva); cada 3 min recorre todas las carpetas de Claude. La copia que ve la interfaz se arma fuera del candado.
 - **Repintado bajo demanda:** `egui` solo dibuja cuando llegan eventos del PTY, de los hilos o del usuario. Mientras algún agente está en *Working*, repinta a ~10 fps para animar el estado (o cada 0,5 s si `[ui] animations = false` o el sidebar está oculto).
 - **Salida del PTY agrupada por panel (`pane::Wake`):** el hilo de cada panel manda un solo `Wakeup` hasta que la UI lo drena (los demás se descartan: el cuadro siguiente lee la grilla entera). Un panel en pantalla pide cuadro con el tope de `pane::RepaintClock` (~30 fps; ~60 fps durante 1 s después de teclear, hacer clic o usar la rueda); uno fuera de pantalla (otra pestaña, otra vista o la ventana escondida) despierta la UI cada 300 ms como mucho. Los paneles en pantalla son los que se pintaron en el último cuadro.
@@ -224,7 +237,7 @@ Con `[daemon] enabled = true` (macOS y Linux), `nictalope daemon run` es dueño 
   - `config.toml` (plantilla comentada; `⚙ Ajustes` edita claves puntuales con `toml_edit` sin borrar comentarios) y `mcp.toml`.
   - `prompts/*.md`, `workflows/*.toml` y `plugins/<nombre>/plugin.toml`.
 - **Junto a cada repo:** los intentos viven en `<repo>-intentos/<slug>-<n>` con la rama `intento/<slug>-<n>`, y nada los borra solo. Al fusionar el elegido, la confirmación de descarte también lo trae marcado (su rama se borra con `branch -d`, que git rechaza si quedó algo sin fusionar). «Limpiar intentos viejos» (paleta, o «Revisar» junto al peso de `-intentos` en el panel de métricas) cruza `git worktree list --porcelain` con `git branch --merged` y lista los que llevan `attempts::STALE_DAYS` (14) días o más sin actividad: último commit de la rama, o la carpeta o el índice del worktree si son más nuevos. Vienen marcados solo los fusionados; los que tienen cambios sin commitear, están bloqueados o tienen un panel abierto no se tocan, y los comandos exactos se ven antes de correrlos.
-- **Datos y estado** (`~/Library/Application Support/nictalope/` en macOS, `$XDG_DATA_HOME/nictalope` en Linux, `%APPDATA%\nictalope` en Windows, o `NICTALOPE_DATA_DIR`; escritura atómica `tmp + rename` con permisos `0600` en Unix):
+- **Datos y estado** (`paths::data_dir()`: `~/Library/Application Support/nictalope/` en macOS, `$XDG_DATA_HOME/nictalope` en Linux, `%APPDATA%\nictalope` en Windows, o `NICTALOPE_DATA_DIR`; escritura atómica `tmp + rename` con permisos `0600` en Unix):
   - `state.json` (cada 3 s si cambió y al salir), `updates.json`, `attempts.json` (grupos de intentos), historial del compositor (`prompt-history.json`) y aprobaciones SHA-256 de plugins y `.nictalope.toml` (`plugins-approved.json`, `trusted-layouts.json`; al confiar un archivo se borran las entradas de rutas que ya no existen).
   - **Limpieza desde el panel de métricas** (siempre con una confirmación que muestra las rutas y el tamaño): `pasted-images/`, `flight/` y `voice/`, y los restos de más de 1 h que ya nadie usa: `updates/stage-*`, `daemon/daemon.log` (se vacía, no se borra), `$TMPDIR/nictalope-cdp-*` cuyo Chromium ya no corre y `$TMPDIR/nictalope-cp-*.index`; cada ruta se vuelve a comprobar justo antes de borrarla. `metrics-index.json` no se ofrece: guarda historia de costo que los transcripts ya no tienen. Las notas se guardan con `tmp + rename`.
   - `daemon/` (si el daemon está prendido): socket y clave (`0600`, carpeta `0700`), candado y `daemon.log`.

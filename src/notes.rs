@@ -80,7 +80,7 @@ pub fn project_notes_dir(root: &Path) -> PathBuf {
     hasher.update(canon.to_string_lossy().as_bytes());
     let digest = hasher.finalize();
     let short_hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    config::data_dir().join("notes").join(format!("{name}-{short_hex}"))
+    crate::paths::data_dir().join("notes").join(format!("{name}-{short_hex}"))
 }
 
 pub fn repo_shared_notes_dir(root: &Path) -> PathBuf {

@@ -580,7 +580,7 @@ pub struct Registry {
 }
 
 pub fn registry_path() -> PathBuf {
-    crate::config::data_dir().join("checkpoint-repos.json")
+    crate::paths::data_dir().join("checkpoint-repos.json")
 }
 
 impl Registry {

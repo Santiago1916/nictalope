@@ -178,7 +178,7 @@ const MAX_OPS_JS_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Archivo donde se guardan los `tools/ops.js` aprobados (ruta → sha256).
 fn trust_path() -> PathBuf {
-    crate::config::data_dir().join("trusted-cauce.json")
+    crate::paths::data_dir().join("trusted-cauce.json")
 }
 
 /// SHA-256 de `<root>/tools/ops.js` sin seguir enlaces simbólicos (un enlace heredaría la confianza
@@ -703,7 +703,7 @@ pub fn last_commit(repo: &Path, task: &str) -> Option<String> {
 /// mensaje completo, legible (ver [`readable_error`]).
 pub fn done(root: &Path, task: &str, runner: &str, fields: &DoneFields) -> Result<String, String> {
     check_task(task)?;
-    let file = write_fields(&crate::config::data_dir().join("cauce"), task, &fields_text(fields))?;
+    let file = write_fields(&crate::paths::data_dir().join("cauce"), task, &fields_text(fields))?;
     let entry = root.join("planning").join("done").join(format!("{task}.md"));
     let existed = entry.exists();
     let out = ops_command(root, "done", task, runner)

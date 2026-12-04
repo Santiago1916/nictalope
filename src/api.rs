@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 
 use crate::bridge::BridgeEvent;
 use crate::layout::PaneId;
+use crate::waker::Waker;
 
 /// Event name under which an API request travels across the hook channel to the app.
 pub const EVENT: &str = "nictalope.api";
@@ -189,7 +190,7 @@ pub fn expired(at: crate::flight::Ms, now: crate::flight::Ms) -> bool {
 }
 
 /// Dispatches a channel request to the app and returns the JSON response line.
-pub fn dispatch(msg: &Value, caller: PaneId, tx: &Sender<BridgeEvent>, ctx: &eframe::egui::Context) -> String {
+pub fn dispatch(msg: &Value, caller: PaneId, tx: &Sender<BridgeEvent>, wake: &Waker) -> String {
     let call = match parse_message(msg, caller) {
         Ok(c) => c,
         Err(e) => return err(&e),
@@ -205,7 +206,7 @@ pub fn dispatch(msg: &Value, caller: PaneId, tx: &Sender<BridgeEvent>, ctx: &efr
     if tx.send(ev).is_err() {
         return err("nictalope se está cerrando");
     }
-    ctx.request_repaint();
+    wake();
     reply_rx.recv_timeout(REPLY_WAIT).unwrap_or_else(|_| err("nictalope no respondió a tiempo"))
 }
 

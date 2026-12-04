@@ -13,7 +13,7 @@ impl App {
             self.reader = None;
             self.hints = None;
             self.term_search.close();
-            self.metrics = Some(Panel::new(&self.cfg, self.ctx.clone()));
+            self.metrics = Some(Panel::new(&self.cfg, self.wake.clone()));
         }
     }
 

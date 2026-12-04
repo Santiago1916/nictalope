@@ -44,7 +44,7 @@ impl App {
                 self.git.last_roots_at = Some(Instant::now());
                 let roots = crate::metrics::roots(&self.cfg);
                 if self.git.indexer.as_ref().is_none_or(|i| i.roots != roots) {
-                    self.git.indexer = Some(crate::metrics::shared_indexer(&self.cfg, &self.ctx));
+                    self.git.indexer = Some(crate::metrics::shared_indexer(&self.cfg, &self.wake));
                     self.git.last_reqs.clear();
                 }
             }
@@ -65,7 +65,7 @@ impl App {
         }
         let watcher = self.git.watcher.get_or_insert_with(|| {
             self.git.last_reqs.clear();
-            Watcher::spawn(self.ctx.clone())
+            Watcher::spawn(self.wake.clone())
         });
         if reqs != self.git.last_reqs {
             self.git.last_reqs = reqs.clone();

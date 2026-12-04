@@ -4,11 +4,10 @@
 
 use eframe::egui::{self, Align, Id, Key, Layout, ViewportCommand};
 
-use crate::config::CloseAction;
+use crate::config::{CloseAction, Config};
 use crate::i18n::{t, tf};
 
-use super::App;
-use super::helpers::leaves;
+use super::feature::{Feature, Keys, Services};
 
 /// Decisión tomada para el cierre de la ventana principal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,11 +19,11 @@ pub(super) enum ExitDecision {
 }
 
 #[derive(Default)]
-pub(super) struct CloseSide {
+pub(super) struct Close {
     /// El modal de confirmación al cerrar está visible.
-    pub(super) prompt_open: bool,
+    prompt_open: bool,
     /// Decisión final confirmada (o decidida automáticamente por config/reinicio).
-    pub(super) decision: Option<ExitDecision>,
+    decision: Option<ExitDecision>,
 }
 
 /// Resultado puro de interceptar `close_requested()` en la ventana principal.
@@ -58,61 +57,68 @@ pub(super) fn intercept_close(
     }
 }
 
-impl App {
-    /// Permite cerrar guardando la sesión sin abrir el diálogo (p. ej. al reiniciar por actualización).
-    pub(super) fn close_force_keep(&mut self) {
-        self.close.prompt_open = false;
-        self.close.decision = Some(ExitDecision::Keep);
+impl Feature for Close {
+    fn overlay(&mut self, ui: &mut egui::Ui, cx: &mut Services) {
+        self.handle_request(ui, cx);
+        self.confirm_modal(ui, cx);
     }
 
-    /// ¿El diálogo de cierre está abierto y debe capturar el teclado?
-    pub(super) fn close_owns_keyboard(&self) -> bool {
-        self.close.prompt_open
+    /// Con el diálogo de cierre abierto no corre ningún atajo ni llega nada al terminal.
+    fn keys(&self) -> Keys {
+        if self.prompt_open { Keys::Block } else { Keys::Pass }
+    }
+}
+
+impl Close {
+    /// Permite cerrar guardando la sesión sin abrir el diálogo (p. ej. al reiniciar por actualización).
+    pub(super) fn force_keep(&mut self) {
+        self.prompt_open = false;
+        self.decision = Some(ExitDecision::Keep);
     }
 
     /// Decide en `on_exit` si se conserva la sesión guardada y los paneles del daemon.
-    pub(super) fn close_keep_on_exit(&self) -> bool {
-        match self.close.decision {
+    pub(super) fn keep_on_exit(&self, cfg: &Config) -> bool {
+        match self.decision {
             Some(ExitDecision::Keep) => true,
             Some(ExitDecision::Discard) => false,
             // Cierre externo sin pasar por el cuadro (p. ej. SIGTERM / cierre del SO).
-            None => self.cfg.terminal.close_action() != CloseAction::Discard && self.cfg.terminal.restore_sessions,
+            None => cfg.terminal.close_action() != CloseAction::Discard && cfg.terminal.restore_sessions,
         }
     }
 
     /// Intercepta `close_requested()` en la ventana principal para preguntar si conservar datos.
-    pub(super) fn close_handle_request(&mut self, ui: &egui::Ui) {
+    fn handle_request(&mut self, ui: &egui::Ui, cx: &Services) {
         if !ui.input(|i| i.viewport().close_requested()) {
             return;
         }
         let bypass = super::has_demo_env()
             || std::env::var_os("NICTALOPE_SCREENSHOT").is_some()
             || std::env::var_os("NICTALOPE_DEMO_PLUGIN_SHOT").is_some();
-        match intercept_close(self.cfg.terminal.close_action(), !self.tabs.is_empty(), self.close.decision, bypass) {
+        match intercept_close(cx.cfg.terminal.close_action(), cx.panes.tab_count() > 0, self.decision, bypass) {
             CloseIntercept::Prompt => {
                 ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
-                self.close.prompt_open = true;
+                self.prompt_open = true;
             }
             CloseIntercept::Allow(decision) => {
-                self.close.decision = Some(decision);
-                self.close.prompt_open = false;
+                self.decision = Some(decision);
+                self.prompt_open = false;
             }
         }
     }
 
     /// Modal de confirmación al cerrar la ventana: conservar datos, descartar o cancelar.
-    pub(super) fn close_confirm_modal(&mut self, ui: &mut egui::Ui) {
-        if !self.close.prompt_open {
+    fn confirm_modal(&mut self, ui: &mut egui::Ui, cx: &Services) {
+        if !self.prompt_open {
             return;
         }
-        let tabs = self.tabs.len();
-        let panes: usize = self.tabs.iter().map(|t| leaves(&t.root).len()).sum();
-        let body_key = if self.cfg.daemon.active() { "close.body_daemon" } else { "close.body" };
+        let tabs = cx.panes.tab_count();
+        let panes = cx.panes.ordered().len();
+        let body_key = if cx.cfg.daemon.active() { "close.body_daemon" } else { "close.body" };
         let body = tf(body_key, &[("tabs", &tabs.to_string()), ("panes", &panes.to_string())]);
         let title = t("close.title").to_string();
 
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
-        let kit = self.kit();
+        let kit = cx.kit();
         let resp = kit.modal(ui.ctx(), Id::unique("close-confirm-dialog"), false, 450.0, &title, &body, |ui| {
             ui.add_space(12.0);
             let mut pick: Option<Option<ExitDecision>> = None;
@@ -137,12 +143,12 @@ impl App {
         }
         match choice {
             Some(Some(decision)) => {
-                self.close.decision = Some(decision);
-                self.close.prompt_open = false;
+                self.decision = Some(decision);
+                self.prompt_open = false;
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
             Some(None) => {
-                self.close.prompt_open = false;
+                self.prompt_open = false;
             }
             None => {}
         }
@@ -151,8 +157,26 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{CloseIntercept, ExitDecision, intercept_close};
-    use crate::config::CloseAction;
+    use super::{Close, CloseIntercept, ExitDecision, intercept_close};
+    use crate::app::feature::{Feature, Keys};
+    use crate::config::{CloseAction, Config};
+
+    #[test]
+    fn the_open_dialog_blocks_every_key() {
+        let mut close = Close::default();
+        assert_eq!(close.keys(), Keys::Pass);
+        close.prompt_open = true;
+        assert_eq!(close.keys(), Keys::Block);
+        close.force_keep();
+        assert_eq!(close.keys(), Keys::Pass);
+        assert!(close.keep_on_exit(&Config::default()));
+    }
+
+    #[test]
+    fn a_discard_decision_wins_over_the_config() {
+        let close = Close { prompt_open: false, decision: Some(ExitDecision::Discard) };
+        assert!(!close.keep_on_exit(&Config::default()));
+    }
 
     #[test]
     fn ask_with_tabs_prompts_user() {

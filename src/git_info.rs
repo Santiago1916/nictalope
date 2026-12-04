@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use crate::waker::Waker;
 use serde::Deserialize;
 
 use crate::layout::PaneId;
@@ -514,18 +514,19 @@ impl Drop for Watcher {
 }
 
 impl Watcher {
-    pub fn spawn(ctx: egui::Context) -> Watcher {
+    pub fn spawn(wake: Waker) -> Watcher {
         let inbox: Arc<Mutex<Inbox>> = Arc::default();
         let out: Published = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let prs: Arc<Mutex<PrCache>> = Arc::default();
         {
-            let (inbox, out, stop, prs, ctx) = (inbox.clone(), out.clone(), stop.clone(), prs.clone(), ctx.clone());
-            let _ = std::thread::Builder::new().name("nictalope-git".into()).spawn(move || scan_loop(inbox, out, stop, prs, ctx));
+            let (inbox, out, stop, prs, wake) = (inbox.clone(), out.clone(), stop.clone(), prs.clone(), wake.clone());
+            let _ =
+                std::thread::Builder::new().name("nictalope-git".into()).spawn(move || scan_loop(inbox, out, stop, prs, wake));
         }
         {
             let (stop, prs) = (stop.clone(), prs.clone());
-            let _ = std::thread::Builder::new().name("nictalope-gh".into()).spawn(move || pr_loop(stop, prs, ctx));
+            let _ = std::thread::Builder::new().name("nictalope-gh".into()).spawn(move || pr_loop(stop, prs, wake));
         }
         Watcher { inbox, out, stop }
     }
@@ -574,7 +575,7 @@ fn publish(out: &mut HashMap<PaneId, Arc<PaneGit>>, next: HashMap<PaneId, PaneGi
     changed
 }
 
-fn scan_loop(inbox: Arc<Mutex<Inbox>>, out: Published, stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) {
+fn scan_loop(inbox: Arc<Mutex<Inbox>>, out: Published, stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, wake: Waker) {
     let mut cached_ports = PortCache::default();
     while !stop.load(Ordering::Relaxed) {
         let (reqs, cfg, prices, shared) = match inbox.lock() {
@@ -661,7 +662,7 @@ fn scan_loop(inbox: Arc<Mutex<Inbox>>, out: Published, stop: Arc<AtomicBool>, pr
             Err(_) => return,
         };
         if changed {
-            ctx.request_repaint();
+            wake();
         }
         let wait = Duration::from_secs(cfg.interval_secs.clamp(1, 120));
         let start = Instant::now();
@@ -681,7 +682,7 @@ fn scan_loop(inbox: Arc<Mutex<Inbox>>, out: Published, stop: Arc<AtomicBool>, pr
 /// after another in `wanted`, so a single call serves them all.
 const PR_LIST_REUSE: Duration = Duration::from_secs(20);
 
-fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) {
+fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, wake: Waker) {
     let mut gh: Option<Option<&'static str>> = None;
     // Open PRs per main repo from one `gh pr list` (`None` if `gh` failed), with when it ran.
     let mut lists: HashMap<PathBuf, (Instant, Option<Vec<Pr>>)> = HashMap::new();
@@ -730,7 +731,7 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) 
             c.known.insert(key, (Instant::now(), pr));
             c.busy = None;
             if changed {
-                ctx.request_repaint();
+                wake();
             }
         }
     }
