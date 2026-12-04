@@ -35,7 +35,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 
 | Archivo | Qué hace |
 |---|---|
-| `src/bridge.rs` | Servidor TCP local (`127.0.0.1:0`) autenticado con token por panel, `nictalope hook` y `nictalope statusline`. |
+| `src/bridge.rs` | Servidor TCP local (`127.0.0.1:0`) autenticado con token por panel, `nictalope hook` y `nictalope statusline`. En `bridge/event.rs`, el evento tipado (`Hook`, `HookEvent`); en `bridge/state.rs`, la máquina de estados por panel (`HookState::apply`) y sus efectos (`Effect`). |
 | `src/agent_bridge.rs` | Adaptadores de lanzamiento y traducción de eventos para Claude Code, Codex, `agy` y `opencode`. |
 | `src/agy_osc.rs` | Escáner de secuencias `OSC 7501` de `agy` para detectar bloqueos de permiso y responder su menú en el PTY. |
 | `src/ide.rs` | Servidor WebSocket local (MCP / JSON-RPC 2.0) por panel para integrar nictalope como IDE de Claude Code. |
@@ -150,6 +150,12 @@ Los subcomandos `nictalope hook [--agent <id>] <Evento>` y `nictalope statusline
 - **opencode (`opencode`):** genera un plugin JS (compatible con las APIs V1 y V2) en `<datos>/hooks/opencode` y lo añade mediante `OPENCODE_CONFIG_CONTENT`.
 
 Los tres mandan además `AgentUsage` (tokens, contexto y costo de la sesión: el de opencode, o el estimado con `metrics::price_for` en Codex y `agy`), que alimenta la barra de estado, la tarjeta para compartir y el freno de gasto como el `statusLine` de Claude.
+
+### Del evento al estado (`bridge/event.rs` y `bridge/state.rs`)
+
+Cada evento se lee una sola vez: `Hook::parse` convierte el nombre y el JSON en un `HookEvent` (`SessionStart`, `Stop`, `PostToolUse(ToolUse)`, `PermissionRequest(Permission)`, `StatusLine`, `AgentUsage`, etc.) con los campos comunes (`session_id`, `transcript_path`, `cwd`). Nunca falla: lo que falta queda en `None` y un nombre desconocido es `HookEvent::Other` (los plugins igual reciben el nombre y el JSON crudos).
+
+`HookState::apply(&Hook, precios) -> Vec<Effect>` es toda la máquina de estados de un panel: actualiza `working`, `needs_permission`, subagentes, tareas, archivos editados, cuota y tokens, y devuelve lo que necesita al resto de la app (`CaptureReviewBase`, `FileEdited`, `PermissionRequested`, `QuotaObserved`, `TurnStarted`, `AgentReplied`, `AgentStopped`…). No toca ventana, hilos ni disco, así que sus tests no necesitan `egui` y recorren payloads reales de Claude y, pasando por su adaptador, de Codex, `agy` y opencode. `app/bridge_view.rs` solo corre los efectos, en orden: la bandeja «Te necesitan», los avisos, la voz, el presupuesto, los puntos de control, los intentos y la verificación.
 
 ### Protocolo IDE para Claude Code (`ide.rs`)
 

@@ -10,6 +10,10 @@
 //! - When launching `claude`, nictalope passes `--settings <file>` with these hooks: the user's
 //!   `settings.json` is never modified.
 //!
+//! In the app, [`Hook::parse`] (`bridge/event.rs`) types each event once and
+//! [`HookState::apply`] (`bridge/state.rs`) is the per-pane state machine: it returns the
+//! [`Effect`]s that `app/bridge_view.rs` runs.
+//!
 //! Each pane receives its own token on creation (`NICTALOPE_HOOK_TOKEN`). The calling pane is
 //! always derived from the token, never from the request payload: a process in pane 3 cannot
 //! impersonate pane 5.
@@ -25,6 +29,12 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::layout::PaneId;
+
+mod event;
+mod state;
+
+pub use event::{Hook, HookEvent, Permission};
+pub use state::{Effect, HookState};
 
 /// How long a permission request waits for a sidebar decision before letting Claude prompt.
 pub const PERMISSION_WAIT: Duration = Duration::from_secs(240);

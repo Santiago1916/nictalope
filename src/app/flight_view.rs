@@ -84,18 +84,13 @@ impl App {
     }
 
     /// Herramientas que avisa el puente (para los agentes cuyo transcript no se lee).
-    pub(super) fn flight_event(&mut self, ev: &crate::bridge::BridgeEvent) {
-        if ev.event != "PostToolUse" {
-            return;
-        }
-        let Some(p) = self.panes.get(&ev.pane) else { return };
-        let pay = &ev.payload;
-        let name = pay["tool_name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Edit");
-        let summary = flight::tool_text(&pay["tool_input"], pay["cwd"].as_str());
-        let res = &pay["tool_response"];
-        let failed = res["success"] == false || res["is_error"] == true;
+    pub(super) fn flight_event(&mut self, pane: PaneId, hook: &crate::bridge::Hook, at: flight::Ms) {
+        let crate::bridge::HookEvent::PostToolUse(tool) = &hook.event else { return };
+        let Some(p) = self.panes.get(&pane) else { return };
+        let name = tool.tool.as_deref().filter(|s| !s.is_empty()).unwrap_or("Edit");
+        let summary = flight::tool_text(&tool.input, hook.cwd.as_deref());
         let session = p.session_id.clone();
-        self.flight_rec.tool(ev.pane, session.as_deref(), name, summary, failed, ev.at);
+        self.flight_rec.tool(pane, session.as_deref(), name, summary, tool.failed, at);
     }
 
     /// NICTALOPE_DEMO_FLIGHT_WHEEL="x,y,dy[,ms]": a los ms (6000 por defecto) pone el ratón en (x, y)

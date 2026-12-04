@@ -7,7 +7,7 @@
 //!   configuración global del usuario ni archivos del proyecto.
 //! - **Al recibir un evento** (`translate` / `reply`, del lado de `nictalope hook --agent <x>`):
 //!   traduce el evento nativo al vocabulario de Claude (`UserPromptSubmit`, `Stop`, `PostToolUse`,
-//!   `PermissionRequest`…), que es lo que entiende `handle_bridge`, y traduce la decisión del
+//!   `PermissionRequest`…), que es lo que entiende `bridge::Hook::parse`, y traduce la decisión del
 //!   sidebar (formato de Claude) a la salida que espera ese agente.
 //!
 //! Agregar otro agente es agregar un adaptador a `ADAPTERS`.
