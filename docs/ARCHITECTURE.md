@@ -50,12 +50,16 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/stuck.rs` | Detector incremental de agentes en bucle (llamadas repetidas, errores repetidos o turnos largos sin editar). |
 | `src/flight.rs` | Grabadora de vuelo: combina cambios de estado en vivo (`flight/<sesión>.jsonl`) con lo reconstruido del transcript. |
 | `src/metrics.rs` | Indexador incremental de transcripts (`metrics-index.json`) y cálculo de tokens y costo por tiempo, proyecto, modelo, perfil y rama. |
+| `src/system_metrics.rs` | Hilo `nictalope-sysmetrics` del panel de métricas de sistema: RAM y CPU de la app y de cada panel con `sysinfo`, uso de disco de `data_dir` y de los proyectos abiertos (con `target/`, `node_modules/` y otras carpetas pesadas) y limpieza de las entradas de `data_dir` que están en una lista permitida. |
+| `src/remote.rs`, `src/remote/` | Terminal web remota local (`[remote]`, apagada por defecto): PWA embebida (`remote/ui.html`) y WebSocket en un solo puerto con `tungstenite`, token efímero por arranque (rotable) cambiado por una cookie `HttpOnly`, validación de `Origin`, `read_only` y `allow_spawn` aplicados en el servidor, y QR del enlace (`remote/qr.rs`, sin dependencias). |
 
 ### Flujo de trabajo, automatización y extensibilidad
 
 | Archivo | Qué hace |
 |---|---|
 | `src/composer.rs` | Compositor multilínea de prompts con autocompletado `@archivo`, biblioteca (`prompts/*.md` y comandos) e historial. |
+| `src/notes.rs` | Notas en Markdown: generales (junto a `config.toml`), privadas por proyecto (`<data_dir>/notes/<proyecto-hash>/`) y compartidas del repo (`.nictalope/notes/`), con checklists y bloques de comandos para pegar en el panel. |
+| `src/browser.rs` | Visor de navegador por Chrome DevTools Protocol, sin ventana externa: se engancha al puerto CDP que abre Playwright MCP en un panel (`nictalope-cdp-probe`) o lanza Chrome, Chromium o Edge del sistema en `--headless=new` con un perfil temporal, y transmite la página (`Page.startScreencast`) reenviando clics, rueda y teclado (`nictalope-cdp`). |
 | `src/orchestrate.rs` | `Outbox` (separa el pegado del `Enter` para TUIs), difusión a varios paneles, colas tras `Stop` y relevo de respuestas. |
 | `src/attempts.rs` | Ejecución paralela de un mismo prompt en varios agentes sobre worktrees git aislados y comparación de sus diffs. |
 | `src/review.rs` | Diff del repositorio desde el commit base de la sesión (`SessionStart`) y armado de comentarios por línea como prompt. |
@@ -85,6 +89,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/secrets_guard.rs` | Detección local de API keys, PEM, JWT y asignaciones aleatorias para taparlas en la grilla y advertir al copiar/pegar. |
 | `src/vault.rs` | Modelo de la pestaña «Claves»: cruce de referencias en `config.toml`/`mcp.toml` y limpieza en memoria de entradas ocultas. |
 | `src/palette.rs` | Paleta de búsqueda difusa (`⌘P` / `⌃Espacio`) unificada para acciones, sesiones, archivos, flujos, temas, mascotas e idiomas. |
+| `src/voice.rs` | Modo voz (`[voice]`, opcional): lectura en voz alta nativa (`say`, `spd-say`/`espeak-ng`, `System.Speech`), dictado por micrófono (`SFSpeechRecognizer` en macOS o un `stt_cmd` local como `whisper-cli`) y limpieza de Markdown, código y secretos antes de hablar. |
 | `src/i18n.rs` | Catálogo de textos en español, inglés y portugués con detección del idioma del sistema (`sys-locale`). |
 | `src/pet.rs`, `src/tips.rs` | Mascotas en pixel art que reaccionan al estado de los agentes, generación del ícono y tarjetas de sugerencias. |
 | `src/sidebar_rail.rs` | Lógica del riel de solo íconos (`[sidebar] style = "rail"`): qué estado gana, qué glifo va y qué dice el tooltip de cada panel. |
@@ -96,8 +101,9 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 ### Submódulos de interfaz (`src/app/`)
 
 Cada vista o integración tiene su archivo bajo `src/app/`:
-- **Terminal y ventana:** `workspace_view.rs` (la vista principal, `MainView`, y los paneles acoplados), `feature.rs` (el trait `Feature` y su contexto `Services`), `system_metrics_view.rs` (primer `Feature`: el panel de métricas de sistema), `a11y_view.rs`, `daemon_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `osc_notify_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
-- **Sidebar y puentes:** `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `sidebar_rail_view.rs`, `stuck_view.rs`.
+- **Terminal y ventana:** `workspace_view.rs` (la vista principal, `MainView`, y los paneles acoplados), `feature.rs` (el trait `Feature` y su contexto `Services`), `terminals_view.rs` (mosaico de terminales, enlaces y búsqueda), `chrome_view.rs` (pestañas, barra de estado y avisos), `palette_view.rs` (paleta de comandos, confirmaciones y vista previa de temas), `close_view.rs` (conservar o descartar la sesión al cerrar), `dev_view.rs` (hooks de automatización, entrada y capturas de demostración), `helpers.rs` (fuentes, formato y utilidades), `a11y_view.rs`, `daemon_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `osc_notify_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
+- **Sidebar y puentes:** `sidebar_view.rs`, `bridge_view.rs` (eventos del canal local: corre `bridge::HookState` y ejecuta sus efectos), `pets_view.rs` (mascotas, consejos y aviso de actualizaciones), `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `sidebar_rail_view.rs`, `stuck_view.rs`.
+- **Paneles acoplados e integraciones:** `browser_view.rs`, `notes_view.rs`, `system_metrics_view.rs` (primer `Feature`), `remote_view.rs`, `voice_view.rs`.
 - **Vistas de sesión y orquestación:** `attempts_view.rs`, `budget_view.rs`, `checkpoints_view.rs`, `composer_view.rs`, `flight_view.rs`, `metrics_view.rs`, `orchestrate_view.rs`, `project_view.rs`, `reader_view.rs`, `review_view.rs`, `share_view.rs`, `unattended_view.rs`, `verify_view.rs`, `workflow_view.rs`.
 - **Ajustes y plugins:** `plugin_agent_view.rs`, `plugins_view.rs`, `settings_plugins.rs`, `settings_view.rs`, `vault_view.rs`, `welcome_view.rs`.
 
@@ -189,6 +195,8 @@ UI (hilo principal: única dueña de App)
   ├── Transcripts e índices ◀────┬─ nictalope-stuck (detección incremental de bucles, cada 1 s)
   │                              └─ nictalope-metrics (indexador único compartido, cada 15 s)
   ├── Git, PR y puertos ◀───────── nictalope-git (`.git` + lsof/netstat + costo) y nictalope-gh (`gh pr view`)
+  ├── Paneles acoplados ◀──────── nictalope-sysmetrics (RAM, CPU y disco), nictalope-cdp + nictalope-cdp-probe (navegador)
+  ├── Remoto y voz ◀────────────▶ nictalope-remote + nictalope-remote-conn (PWA y WebSocket), nictalope-voice-stt (dictado)
   ├── Turnos ─────────────────────▶ nictalope-checkpoints-save / -view (git con índice temporal) e hilos de verify.rs
   ├── Daemon (opcional) ◀────────▶ nictalope-remote-pty(-out) por panel; en el daemon: nictalope-daemon-conn/-pty/-out/-tick
   ├── Sin supervisión ───────────▶ nictalope-schedule + nictalope-oneshot (reloj cada 15 s) y nictalope-awake
