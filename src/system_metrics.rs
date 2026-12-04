@@ -136,6 +136,27 @@ pub struct ProjectDisk {
     pub total_bytes: u64,
     pub heavy: Vec<HeavyFolder>,
     pub truncated: bool,
+    /// The sibling `<project>-intentos` folder with its attempt worktrees, if there is one.
+    pub attempts: Option<AttemptsDisk>,
+}
+
+/// Size of a project's `<project>-intentos` folder (outside the project, so not in its total).
+#[derive(Clone, Debug)]
+pub struct AttemptsDisk {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub truncated: bool,
+}
+
+/// The project's attempts folder and its size; a link or a missing folder is none.
+fn attempts_disk(root: &Path) -> Option<AttemptsDisk> {
+    let path = crate::attempts::attempts_dir(root);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    let (bytes, truncated) = dir_size_bounded(&path, MAX_ENTRIES_PER_PROJECT);
+    Some(AttemptsDisk { path, bytes, truncated })
 }
 
 /// Free/total space on the disk volume hosting `data_dir`.
@@ -420,7 +441,7 @@ fn scan_open_projects(inputs: &[PaneInput]) -> Vec<ProjectDisk> {
     for root in roots.into_iter().take(8) {
         let (total_bytes, heavy, truncated) = scan_project(&root, MAX_ENTRIES_PER_PROJECT);
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
-        out.push(ProjectDisk { name, path: root, total_bytes, heavy, truncated });
+        out.push(ProjectDisk { name, attempts: attempts_disk(&root), path: root, total_bytes, heavy, truncated });
     }
     out.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
     out
@@ -720,6 +741,26 @@ mod tests {
         assert_eq!(fmt_elapsed(42), "42 s");
         assert_eq!(fmt_elapsed(125), "2 m");
         assert_eq!(fmt_elapsed(3660), "1 h 01 m");
+    }
+
+    #[test]
+    fn measures_the_attempts_folder_next_to_a_project() {
+        let tmp = std::env::temp_dir().join(format!("nictalope-sysmetrics-attempts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("web");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(attempts_disk(&repo).is_none());
+        std::fs::create_dir_all(tmp.join("web-intentos/x-1/src")).unwrap();
+        std::fs::write(tmp.join("web-intentos/x-1/src/a.rs"), vec![0u8; 3000]).unwrap();
+        std::fs::write(tmp.join("web-intentos/x-1/b.txt"), vec![0u8; 100]).unwrap();
+        let a = attempts_disk(&repo).unwrap();
+        assert_eq!((a.path.as_path(), a.bytes, a.truncated), (tmp.join("web-intentos").as_path(), 3100, false));
+        // A file with that name is not an attempts folder.
+        let other = tmp.join("api");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(tmp.join("api-intentos"), b"x").unwrap();
+        assert!(attempts_disk(&other).is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

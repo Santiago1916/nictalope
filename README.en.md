@@ -137,7 +137,7 @@ Traffic stays on localhost (`127.0.0.1`) and **every pane gets its own token** o
 - **Verify after each turn:** with `[verify] command = "cargo test -q"` in a trusted `.nictalope.toml`, nictalope runs the check in the background whenever an agent finishes a turn; if it fails, one click sends the tail of the output—with secrets masked—back to the agent.
 - **Per-turn checkpoints:** at the start of every turn in any agent, nictalope snapshots the working tree under `refs/nictalope/checkpoints` without touching your index, branch, or stash; restore any checkpoint with a preview from the flight recorder or pane menu. Each session keeps 20, and sessions with no turns in 14 days are deleted, also in repos you stop using (`nictalope checkpoints prune [--all] [--dry-run]` does it by hand).
 - **Per-pane spend brake (`[budget] session_usd`):** using the cost from Claude, Codex, `agy`, or `opencode`, warns at 80%, and at 100% puts the session on hold (permissions, queue, relays, and `nictalope send`) until you raise the budget or choose “Continue”.
-- **Send same prompt to multiple agents (⌘⇧N):** runs the same task across 2–4 agents (Claude, Codex, `agy`, `opencode`), each in its own worktree (`<repo>-intentos/<slug>-<n>`, branch `intento/<slug>-<n>`). Compare their diffs, merge the winner (`git merge --no-ff`) after previewing the exact git commands, and discard the rest; attempt groups survive restarts.
+- **Send same prompt to multiple agents (⌘⇧N):** runs the same task across 2–4 agents (Claude, Codex, `agy`, `opencode`), each in its own worktree (`<repo>-intentos/<slug>-<n>`, branch `intento/<slug>-<n>`). Compare their diffs, merge the winner (`git merge --no-ff`) after previewing the exact git commands, and discard the rest; attempt groups survive restarts. Merging also offers to remove the winner's worktree, and **Clean up old attempts** (palette, or “Review” next to the `<repo>-intentos` size in the metrics panel) lists attempts idle for 14 days or more, pre-selects only merged ones, and shows the commands before removing anything.
 
 ![Project layout with Claude, dev server, and tests](docs/img/layout-proyecto.webp)
 
@@ -328,7 +328,7 @@ Installs to `%LOCALAPPDATA%\Programs\nictalope` and the Start Menu. When cloning
 
 On Linux and Windows, `cmd` maps to `Ctrl+Shift` (so `Ctrl+letter` still reaches the shell), `cmd+shift` and `cmd+alt` add `Alt`, `Ctrl+C` copies when text is selected and sends SIGINT otherwise, and `Ctrl+Shift+C` / `Ctrl+Shift+V` always copy and paste. On macOS, `⌘←`/`⌘→` jump to start/end of line and `⌘⌫` deletes the line.
 
-Every shortcut is customizable under `[keys]` (including unbound actions: `broadcast`, `project_layout`, `share`, `compare_attempts`, `checkpoints`, `quick_terminal`, `schedule`, and `awake`). On Spanish keyboards `⌥` types `@ # | [ ]`, so `option_as_alt` defaults to `false` while `⌥←`/`⌥→` still jump by word.
+Every shortcut is customizable under `[keys]` (including unbound actions: `broadcast`, `project_layout`, `share`, `compare_attempts`, `sweep_attempts`, `checkpoints`, `quick_terminal`, `schedule`, and `awake`). On Spanish keyboards `⌥` types `@ # | [ ]`, so `option_as_alt` defaults to `false` while `⌥←`/`⌥→` still jump by word.
 
 ## Configuration and account profiles
 

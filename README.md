@@ -139,7 +139,7 @@ Viaja por el canal local (`127.0.0.1`) y **cada panel recibe su propio token** a
 - **Verificar al terminar el turno:** con `[verify] command = "cargo test -q"` en el `.nictalope.toml` (confiado), nictalope corre la verificación aparte cada vez que un agente termina un turno; si falla, un clic le manda al agente el final de la salida, con los secretos tapados.
 - **Puntos de control por turno:** en cada turno de cualquier agente se guarda el árbol de trabajo en `refs/nictalope/checkpoints` sin tocar el índice, la rama ni el stash; desde la grabadora de vuelo o el menú del panel se restaura uno, con vista previa. Quedan 20 por sesión y las sesiones sin turnos en 14 días se borran, también en los repos que dejas de usar (`nictalope checkpoints prune [--all] [--dry-run]` lo hace a mano).
 - **Freno de gasto por panel (`[budget] session_usd`):** con el costo de Claude, Codex, `agy` u `opencode`, aviso al 80 % y, al 100 %, la sesión queda retenida (permisos, cola, relevos y `nictalope send`) hasta subir el presupuesto o elegir «Seguir».
-- **Mismo prompt a varios agentes (⌘⇧N):** lanza la misma tarea en 2–4 agentes (Claude, Codex, `agy`, `opencode`), cada uno en su worktree (`<repo>-intentos/<slug>-<n>`, rama `intento/<slug>-<n>`). Compara sus diffs, fusiona el elegido (`git merge --no-ff`) mostrando antes los comandos exactos y descarta el resto; los grupos sobreviven al reinicio.
+- **Mismo prompt a varios agentes (⌘⇧N):** lanza la misma tarea en 2–4 agentes (Claude, Codex, `agy`, `opencode`), cada uno en su worktree (`<repo>-intentos/<slug>-<n>`, rama `intento/<slug>-<n>`). Compara sus diffs, fusiona el elegido (`git merge --no-ff`) mostrando antes los comandos exactos y descarta el resto; los grupos sobreviven al reinicio. Al fusionar ofrece quitar también el worktree del elegido, y **Limpiar intentos viejos** (paleta, o «Revisar» junto al peso de `<repo>-intentos` en el panel de métricas) lista los que llevan 14 días o más sin actividad, marca solo los ya fusionados y muestra los comandos antes de quitar nada.
 
 ![Layout del proyecto con Claude, el dev server y los tests](docs/img/layout-proyecto.webp)
 
@@ -330,7 +330,7 @@ Queda en `%LOCALAPPDATA%\Programs\nictalope` y en el Menú Inicio. Si clonas, us
 
 En Linux y Windows `cmd` se traduce a `Ctrl+Shift` (para que `Ctrl+letra` llegue al shell), `cmd+shift` y `cmd+alt` suman `Alt`, `Ctrl+C` copia si hay selección y si no interrumpe, y `Ctrl+Shift+C` / `Ctrl+Shift+V` copian y pegan. En macOS `⌘←`/`⌘→` van al inicio/fin de línea y `⌘⌫` borra la línea.
 
-Todos se personalizan en `[keys]` (también las acciones sin atajo de fábrica: `broadcast`, `project_layout`, `share`, `compare_attempts`, `checkpoints`, `quick_terminal`, `schedule` y `awake`). En teclado español `⌥` escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: `⌥←`/`⌥→` saltan palabras igual.
+Todos se personalizan en `[keys]` (también las acciones sin atajo de fábrica: `broadcast`, `project_layout`, `share`, `compare_attempts`, `sweep_attempts`, `checkpoints`, `quick_terminal`, `schedule` y `awake`). En teclado español `⌥` escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: `⌥←`/`⌥→` saltan palabras igual.
 
 ## Configuración y perfiles de cuenta
 

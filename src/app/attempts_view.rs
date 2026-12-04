@@ -1,9 +1,10 @@
 //! «Mismo prompt a varios agentes»: el cuadro para lanzar los intentos (cada uno en su worktree y
 //! su panel), la tarjeta del sidebar con cuántos terminaron, la comparación de los diffs contra la
-//! base y las confirmaciones de «Quedarme con este» y «Descartar los demás».
+//! base y las confirmaciones de «Quedarme con este», «Descartar los demás» y «Limpiar intentos
+//! viejos».
 
 use super::*;
-use crate::attempts::{self, Attempt, AttemptSet, GitCmd, SavedSet, Totals};
+use crate::attempts::{self, Attempt, AttemptSet, Found, GitCmd, SavedSet, Totals};
 use crate::composer;
 use crate::job;
 use crate::project::PaneSpec;
@@ -62,7 +63,9 @@ enum Check {
     Discard {
         set: u64,
         keep: usize,
+        offer_kept: bool,
         dirty: Vec<bool>,
+        error: Option<String>,
     },
 }
 
@@ -140,8 +143,34 @@ struct View {
 
 /// Una confirmación con los comandos exactos a la vista.
 enum Pending {
-    Keep { set: u64, i: usize, cmds: Vec<GitCmd>, warnings: Vec<String>, error: Option<String> },
-    Discard { set: u64, items: Vec<DiscardItem>, error: Option<String> },
+    Keep {
+        set: u64,
+        i: usize,
+        cmds: Vec<GitCmd>,
+        warnings: Vec<String>,
+        error: Option<String>,
+    },
+    Discard {
+        set: u64,
+        items: Vec<DiscardItem>,
+        error: Option<String>,
+    },
+    /// Intentos viejos de un repo (de cualquier grupo, o de ninguno).
+    Sweep {
+        repo: PathBuf,
+        days: u64,
+        items: Vec<SweepItem>,
+        error: Option<String>,
+    },
+}
+
+struct SweepItem {
+    found: Found,
+    label: String,
+    /// Por qué no se puede quitar (None: se puede).
+    blocked: Option<String>,
+    /// Marcado para quitar: de entrada, solo los fusionados.
+    on: bool,
 }
 
 struct DiscardItem {
@@ -152,6 +181,8 @@ struct DiscardItem {
     on: bool,
     /// `--force`: solo si lo pides (se pierden sus cambios sin commitear).
     force: bool,
+    /// Es el elegido (ya fusionado).
+    kept: bool,
 }
 
 fn mod_key() -> &'static str {
@@ -236,7 +267,7 @@ impl App {
             Check::Keep { set, i, dirty, commits, branch, repo_dirty } => {
                 self.confirm_keep(set, i, dirty, commits, branch, repo_dirty)
             }
-            Check::Discard { set, keep, dirty } => self.confirm_discard(set, keep, &dirty),
+            Check::Discard { set, keep, offer_kept, dirty, error } => self.confirm_discard(set, keep, offer_kept, &dirty, error),
         }
     }
 
@@ -775,8 +806,10 @@ impl App {
     }
 
     /// Prepara la confirmación de descartar todos menos `keep` (`git status` of each worktree off
-    /// the UI thread).
-    fn ask_discard(&mut self, set_id: u64, keep: usize) {
+    /// the UI thread). Con `offer_kept` (recién fusionado), el elegido también viene marcado: su
+    /// rama ya está en el repo y se borra con `branch -d`. `error` se muestra en la confirmación
+    /// (lo que no se pudo quitar la vez anterior).
+    fn ask_discard(&mut self, set_id: u64, keep: usize, offer_kept: bool, error: Option<String>) {
         let Some(si) = self.set_index(set_id) else { return };
         if self.attempts.check.is_some() {
             return;
@@ -785,11 +818,11 @@ impl App {
             self.attempts.sets[si].attempts.iter().map(|a| (!a.removed && !a.missing).then(|| a.path.clone())).collect();
         self.attempts.check = Some(Job::spawn("nictalope-attempts", &self.ctx, move || {
             let dirty = paths.iter().map(|p| p.as_deref().is_some_and(attempts::is_dirty)).collect();
-            Check::Discard { set: set_id, keep, dirty }
+            Check::Discard { set: set_id, keep, offer_kept, dirty, error }
         }));
     }
 
-    fn confirm_discard(&mut self, set_id: u64, keep: usize, dirty: &[bool]) {
+    fn confirm_discard(&mut self, set_id: u64, keep: usize, offer_kept: bool, dirty: &[bool], error: Option<String>) {
         let Some(si) = self.set_index(set_id) else { return };
         let set = &self.attempts.sets[si];
         let items: Vec<DiscardItem> = set
@@ -808,24 +841,22 @@ impl App {
                     label.push_str(&format!("  ·  {}", t("attempts.st_missing")));
                 }
                 let dirty = !a.missing && dirty.get(i).copied().unwrap_or(false);
-                DiscardItem { i, label, dirty, on: i != keep, force: false }
+                let busy = a.pane.is_some_and(|id| self.is_busy(id));
+                let on = i != keep || (offer_kept && kept && !dirty && !busy);
+                DiscardItem { i, label, dirty, on, force: false, kept }
             })
             .collect();
         if items.iter().all(|x| !x.on) && items.len() <= 1 {
             self.toast(t("attempts.no_others"));
             return;
         }
-        self.attempts.confirm = Some(Pending::Discard { set: set_id, items, error: None });
+        self.attempts.confirm = Some(Pending::Discard { set: set_id, items, error });
     }
 
     fn discard_cmds(&self, set_id: u64, items: &[DiscardItem]) -> Vec<GitCmd> {
         let Some(si) = self.set_index(set_id) else { return Vec::new() };
         let set = &self.attempts.sets[si];
-        items
-            .iter()
-            .filter(|x| x.on && (!x.dirty || x.force))
-            .flat_map(|x| discard_for(set, &set.attempts[x.i], x.force))
-            .collect()
+        items.iter().filter(|x| x.on && (!x.dirty || x.force)).flat_map(|x| discard_for(set, x.i, x.force)).collect()
     }
 
     fn attempts_confirm(&mut self, ui: &mut egui::Ui) {
@@ -847,10 +878,11 @@ impl App {
         };
         let (bg, fg) = (self.theme.bg, self.theme.fg);
         let mut choice = None;
-        let danger = matches!(p, Pending::Discard { .. });
+        let danger = matches!(p, Pending::Discard { .. } | Pending::Sweep { .. });
         let frame = self.modal_frame(danger);
         let discard_cmds = match &p {
             Pending::Discard { set, items, .. } => self.discard_cmds(*set, items),
+            Pending::Sweep { repo, items, .. } => sweep_cmds(repo, items),
             Pending::Keep { .. } => Vec::new(),
         };
         let resp = egui::Modal::new(Id::unique("attempts-confirm")).frame(frame).show(ui.ctx(), |ui| {
@@ -888,6 +920,12 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut x.on, RichText::new(&x.label).size(12.0).color(text_c));
                         });
+                        if x.kept && x.on && !x.dirty {
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                ui.label(RichText::new(t("attempts.kept_offer")).size(11.0).color(muted));
+                            });
+                        }
                         if x.dirty && x.on {
                             ui.horizontal(|ui| {
                                 ui.add_space(24.0);
@@ -911,6 +949,51 @@ impl App {
                     ui.horizontal(|ui| {
                         let any = !discard_cmds.is_empty();
                         if ui.add_enabled(any, self.kit().danger_button(t("attempts.discard_ok"))).clicked() {
+                            choice = Some(true);
+                        }
+                        if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                            choice = Some(false);
+                        }
+                    });
+                }
+                Pending::Sweep { repo, days, items, error } => {
+                    let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    ui.label(ui_kit::bold(tf("attempts.sweep_title", &[("repo", &name)]), 15.0).color(text_c));
+                    ui.label(RichText::new(tf("attempts.sweep_body", &[("days", &days.to_string())])).size(11.5).color(muted));
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for x in items.iter_mut() {
+                            ui.horizontal(|ui| {
+                                let label = RichText::new(&x.label).size(12.0).color(text_c);
+                                let r = ui.add_enabled(x.blocked.is_none(), egui::Checkbox::new(&mut x.on, label));
+                                if let Some(p) = &x.found.path {
+                                    r.on_hover_text(p.display().to_string());
+                                }
+                            });
+                            let note = match &x.blocked {
+                                Some(why) => Some((why.clone(), muted)),
+                                None if x.on && !x.found.merged && x.found.branch.is_some() => {
+                                    Some((t("attempts.sweep_unmerged").to_string(), red))
+                                }
+                                None => None,
+                            };
+                            if let Some((note, color)) = note {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(24.0);
+                                    ui.label(RichText::new(note).size(11.0).color(color));
+                                });
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    mono_box(ui, &discard_cmds, bg, fg);
+                    if let Some(e) = error {
+                        ui.add(egui::Label::new(RichText::new(e.as_str()).size(11.5).color(red)).wrap());
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let any = !discard_cmds.is_empty();
+                        if ui.add_enabled(any, self.kit().danger_button(t("attempts.sweep_ok"))).clicked() {
                             choice = Some(true);
                         }
                         if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
@@ -945,7 +1028,7 @@ impl App {
                         self.toast(tf("attempts.kept", &[("n", &n.to_string()), ("branch", &branch)]));
                         self.reload_compare();
                         // Lo siguiente natural: quitar los demás (con su propia confirmación).
-                        self.ask_discard(set, i);
+                        self.ask_discard(set, i, true, None);
                     }
                     Err(e) => {
                         let error = Some(tf("attempts.error", &[("e", &e)]));
@@ -960,8 +1043,7 @@ impl App {
                 for x in items.iter().filter(|x| x.on && (!x.dirty || x.force)) {
                     let (plan, pane) = {
                         let s = &self.attempts.sets[si];
-                        let a = &s.attempts[x.i];
-                        (discard_for(s, a, x.force), a.pane)
+                        (discard_for(s, x.i, x.force), s.attempts[x.i].pane)
                     };
                     // El agente no puede seguir en una carpeta que se borra.
                     if let Some(id) = pane.filter(|id| self.panes.contains_key(id)) {
@@ -993,11 +1075,128 @@ impl App {
                         .and_then(|si| self.attempts.sets[si].kept)
                         .or(self.attempts.compare.as_ref().map(|c| c.tab))
                         .unwrap_or(usize::MAX);
-                    self.ask_discard(set, keep);
-                    if let Some(Pending::Discard { error, .. }) = self.attempts.confirm.as_mut() {
-                        *error = Some(tf("attempts.error", &[("e", &errors.join("\n"))]));
-                    }
+                    // The confirmation comes back from a check off the UI thread: the error rides along.
+                    let error = tf("attempts.error", &[("e", &errors.join("\n"))]);
+                    self.ask_discard(set, keep, false, Some(error));
                 }
+            }
+            Pending::Sweep { repo, days, items, .. } => self.run_sweep(&repo, days, &items),
+        }
+    }
+
+    /// Prepara la confirmación de quitar los intentos viejos del repo de `dir` (o del panel
+    /// enfocado): los de más de [`attempts::STALE_DAYS`] días sin actividad.
+    pub(super) fn ask_sweep(&mut self, dir: Option<&Path>) {
+        let dir = match dir {
+            Some(d) => Some(d.to_path_buf()),
+            None => self.focused_cwd().as_deref().and_then(review::repo_root),
+        };
+        let Some(dir) = dir else {
+            self.toast(t("attempts.no_repo"));
+            return;
+        };
+        self.ask_sweep_in(&dir, attempts::STALE_DAYS);
+    }
+
+    fn ask_sweep_in(&mut self, dir: &Path, days: u64) {
+        let (repo, found) = match attempts::find_attempts(dir) {
+            Ok(r) => r,
+            Err(e) => {
+                self.toast(tf("attempts.error", &[("e", &e)]));
+                return;
+            }
+        };
+        let now = crate::metrics::now();
+        let old = attempts::stale(found, now, days);
+        let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if old.is_empty() {
+            self.toast(tf("attempts.sweep_none", &[("days", &days.to_string()), ("repo", &name)]));
+            return;
+        }
+        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        // Carpetas con un panel abierto (de un intento o no): ahí no se borra nada.
+        let open: Vec<PathBuf> = self
+            .procs
+            .iter()
+            .filter(|(id, _)| self.panes.contains_key(id))
+            .filter_map(|(_, p)| p.cwd.as_deref().map(canon))
+            .chain(
+                self.attempts
+                    .sets
+                    .iter()
+                    .flat_map(|s| s.attempts.iter())
+                    .filter(|a| a.pane.is_some_and(|id| self.panes.contains_key(&id)))
+                    .map(|a| canon(&a.path)),
+            )
+            .collect();
+        let items = old
+            .into_iter()
+            .map(|f| {
+                let in_use = f.path.as_deref().map(canon).is_some_and(|p| open.iter().any(|o| o.starts_with(&p)));
+                let blocked = if f.dirty {
+                    Some(t("attempts.sweep_dirty").to_string())
+                } else if f.locked {
+                    Some(t("attempts.sweep_locked").to_string())
+                } else if in_use {
+                    Some(t("attempts.sweep_open").to_string())
+                } else {
+                    None
+                };
+                let mut label =
+                    f.branch.clone().unwrap_or_else(|| f.path.as_deref().map(|p| p.display().to_string()).unwrap_or_default());
+                label.push_str(&format!("  ·  {}", tf("attempts.sweep_age", &[("n", &f.age_days(now).to_string())])));
+                if f.path.is_none() {
+                    label.push_str(&format!("  ·  {}", t("attempts.sweep_branch_only")));
+                } else if f.missing {
+                    label.push_str(&format!("  ·  {}", t("attempts.st_missing")));
+                }
+                label.push_str(&format!("  ·  {}", t(if f.merged { "attempts.merged" } else { "attempts.sweep_not_merged" })));
+                let on = blocked.is_none() && f.merged;
+                SweepItem { found: f, label, blocked, on }
+            })
+            .collect();
+        self.hints = None;
+        self.attempts.confirm = Some(Pending::Sweep { repo, days, items, error: None });
+    }
+
+    /// Quita los intentos viejos elegidos. Cada comando corre aunque otro falle (git se niega a lo
+    /// que no es seguro), y lo que quedó vuelve a la confirmación con el error.
+    fn run_sweep(&mut self, repo: &Path, days: u64, items: &[SweepItem]) {
+        let chosen: Vec<&Found> = items.iter().filter(|x| x.on && x.blocked.is_none()).map(|x| &x.found).collect();
+        let errors: Vec<String> = attempts::sweep_plan(repo, &chosen)
+            .iter()
+            .filter_map(|c| c.run().err().map(|e| format!("{}: {e}", c.display())))
+            .collect();
+        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let mut gone = 0;
+        for f in &chosen {
+            let path_gone = f.path.as_deref().is_none_or(|p| !p.exists());
+            let branch_gone = f.branch.as_deref().is_none_or(|b| !attempts::branch_exists(repo, b));
+            if !(path_gone && branch_gone) {
+                continue;
+            }
+            gone += 1;
+            // Si era de un grupo que nictalope sigue mirando, deja de estar vivo ahí también.
+            for a in self.attempts.sets.iter_mut().flat_map(|s| s.attempts.iter_mut()) {
+                let same_path = f.path.as_deref().is_some_and(|p| a.path == p || canon(&a.path) == canon(p));
+                if same_path || f.branch.as_deref() == Some(a.branch.as_str()) {
+                    a.removed = true;
+                }
+            }
+        }
+        attempts::tidy(repo);
+        self.attempts.sets.retain(|s| s.live().next().is_some());
+        if self.attempts.compare.as_ref().is_some_and(|c| self.set_index(c.set).is_none()) {
+            self.attempts.compare = None;
+        }
+        self.reload_compare();
+        if gone > 0 {
+            self.toast(tf("attempts.swept", &[("n", &gone.to_string())]));
+        }
+        if !errors.is_empty() {
+            self.ask_sweep_in(repo, days);
+            if let Some(Pending::Sweep { error, .. }) = self.attempts.confirm.as_mut() {
+                *error = Some(tf("attempts.error", &[("e", &errors.join("\n"))]));
             }
         }
     }
@@ -1287,7 +1486,7 @@ impl App {
         }
         if discard {
             let keep = self.attempts.sets[si].kept.unwrap_or(tab);
-            self.ask_discard(set_id, keep);
+            self.ask_discard(set_id, keep, false, None);
         }
         if let Some(id) = goto {
             self.attempts.compare = None;
@@ -1307,6 +1506,7 @@ impl App {
     /// en todos los paneles de intentos; `\r` y `\e` como en NICTALOPE_KEYS), `done` (todos
     /// terminados), `compare`, `tab:N`, `keep` (abre la confirmación del intento mostrado), `ok`
     /// (confirma lo que esté abierto), `discard`, `force` (marca `--force` en los que lo piden),
+    /// `sweep[:días]` (abre «Limpiar intentos viejos» del repo enfocado, con esa antigüedad),
     /// `waitdone` (espera a que todos terminen), `shot:/ruta.bmp` (captura sin cerrar) y `quit`.
     pub(super) fn dev_attempts(&mut self, elapsed: Duration) {
         let Ok(spec) = std::env::var("NICTALOPE_DEMO_ATTEMPTS") else { return };
@@ -1358,7 +1558,13 @@ impl App {
             "discard" => {
                 if let Some((set, tab)) = current {
                     let keep = self.set_index(set).and_then(|si| self.attempts.sets[si].kept).unwrap_or(tab);
-                    self.ask_discard(set, keep);
+                    self.ask_discard(set, keep, false, None);
+                }
+            }
+            _ if s.starts_with("sweep") => {
+                let days = s.strip_prefix("sweep:").and_then(|d| d.parse().ok()).unwrap_or(attempts::STALE_DAYS);
+                if let Some(dir) = self.focused_cwd() {
+                    self.ask_sweep_in(&dir, days);
                 }
             }
             "force" => {
@@ -1424,13 +1630,28 @@ impl App {
     }
 }
 
+/// Los comandos del barrido para lo marcado (y que se puede quitar).
+fn sweep_cmds(repo: &Path, items: &[SweepItem]) -> Vec<GitCmd> {
+    let chosen: Vec<&Found> = items.iter().filter(|x| x.on && x.blocked.is_none()).map(|x| &x.found).collect();
+    attempts::sweep_plan(repo, &chosen)
+}
+
 /// Cómo se quita un intento: con su worktree, o solo su registro y su rama si ya no está en disco.
-fn discard_for(set: &AttemptSet, a: &Attempt, force: bool) -> Vec<GitCmd> {
-    if a.missing || !a.path.exists() {
+/// La rama del elegido (ya fusionado) se borra con `-d`: si le quedó algo sin fusionar, git se niega.
+fn discard_for(set: &AttemptSet, i: usize, force: bool) -> Vec<GitCmd> {
+    let a = &set.attempts[i];
+    let mut plan = if a.missing || !a.path.exists() {
         attempts::discard_missing_plan(&set.repo, &a.branch, attempts::branch_exists(&set.repo, &a.branch))
     } else {
         attempts::discard_plan(&set.repo, &a.path, &a.branch, force)
+    };
+    if set.kept == Some(i)
+        && let Some(last) = plan.last_mut()
+        && last.args.first().is_some_and(|c| c == "branch")
+    {
+        *last = attempts::delete_merged_branch(&set.repo, &a.branch);
     }
+    plan
 }
 
 fn load_view(set: &AttemptSet, a: &Attempt) -> View {

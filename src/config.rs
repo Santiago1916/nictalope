@@ -1004,6 +1004,7 @@ width = 400.0
 # metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
 # attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
+# sweep_attempts = ""            # sin atajo de fábrica: quitar intentos viejos (con los comandos a la vista)
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
 # browser = "cmd+shift+i"        # visor integrado por CDP (Playwright headless y localhost)
