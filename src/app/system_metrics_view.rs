@@ -126,6 +126,7 @@ impl App {
         let mut open_cost_view = false;
         let mut focus_pane_id = None;
         let mut open_path = None;
+        let mut sweep_repo = None;
         let mut clean_target = None;
 
         // Header bar.
@@ -361,6 +362,40 @@ impl App {
                                         }
                                     });
                                 }
+
+                                // Attempt worktrees live next to the project, so they are not in its total.
+                                if let Some(att) = &proj.attempts {
+                                    ui.add_space(4.0);
+                                    let tip = tf(
+                                        "sysmetrics.attempts_tip",
+                                        &[
+                                            ("path", &att.path.display().to_string()),
+                                            ("days", &crate::attempts::STALE_DAYS.to_string()),
+                                        ],
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let dir =
+                                            att.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                        ui.label(RichText::new(format!("⑂ {}/", truncate(&dir, 24))).size(10.5).color(c.muted))
+                                            .on_hover_text(&tip);
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui
+                                                .add(kit.link_button(t("sysmetrics.review")))
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .on_hover_text(&tip)
+                                                .clicked()
+                                            {
+                                                sweep_repo = Some(proj.path.clone());
+                                            }
+                                            let prefix = if att.truncated { "≥ " } else { "" };
+                                            ui.label(
+                                                RichText::new(format!("{prefix}{}", system_metrics::fmt_bytes(att.bytes)))
+                                                    .font(FontId::monospace(10.5))
+                                                    .color(c.muted),
+                                            );
+                                        });
+                                    });
+                                }
                             });
                         ui.add_space(5.0);
                     }
@@ -437,6 +472,9 @@ impl App {
         }
         if let Some(id) = focus_pane_id {
             self.focus_pane(id);
+        }
+        if let Some(repo) = sweep_repo {
+            self.ask_sweep(Some(&repo));
         }
         if let Some(path) = open_path {
             platform::open(&path.to_string_lossy());

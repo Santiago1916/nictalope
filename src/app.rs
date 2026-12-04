@@ -1373,6 +1373,7 @@ impl App {
             Action::Broadcast => self.open_broadcast(String::new()),
             Action::Attempts => self.open_attempts(),
             Action::CompareAttempts => self.open_compare(None),
+            Action::SweepAttempts => self.ask_sweep(None),
             Action::RevealSecrets => self.toggle_reveal_secrets(),
             Action::ProjectLayout => {
                 let cwd = self.focused_cwd();

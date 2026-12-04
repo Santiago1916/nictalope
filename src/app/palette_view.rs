@@ -45,7 +45,11 @@ impl App {
         for (a, key) in [(Action::Broadcast, "act.broadcast"), (Action::ProjectLayout, "act.project_layout")] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
-        for (a, key) in [(Action::Attempts, "act.attempts"), (Action::CompareAttempts, "act.compare_attempts")] {
+        for (a, key) in [
+            (Action::Attempts, "act.attempts"),
+            (Action::CompareAttempts, "act.compare_attempts"),
+            (Action::SweepAttempts, "act.sweep_attempts"),
+        ] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
         let (a, key) = (Action::RevealSecrets, "act.reveal_secrets");
