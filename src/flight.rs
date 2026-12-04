@@ -674,6 +674,49 @@ pub struct Recorder {
     panes: HashMap<PaneId, Live>,
 }
 
+enum LogWrite {
+    Line(PathBuf, String),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+/// The thread that appends to the flight logs (one for the app; it lives as long as the app).
+fn writer() -> &'static std::sync::mpsc::Sender<LogWrite> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<LogWrite>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<LogWrite>();
+        let _ = std::thread::Builder::new().name("nictalope-flight".into()).spawn(move || {
+            for w in rx {
+                match w {
+                    LogWrite::Line(path, line) => append_line(&path, &line),
+                    LogWrite::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
+/// Appends one line to a session's log, trimming it to the last MiB once it passes 2 MiB.
+fn append_line(path: &Path, line: &str) {
+    const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+    const KEEP_LOG_BYTES: usize = 1024 * 1024;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES
+        && let Ok(bytes) = std::fs::read(path)
+    {
+        let start = bytes.len().saturating_sub(KEEP_LOG_BYTES);
+        let cut = bytes[start..].iter().position(|&b| b == b'\n').map_or(start, |i| start + i + 1);
+        let _ = std::fs::write(path, &bytes[cut..]);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 /// Nombre de archivo seguro para una sesión.
 fn file_name(session: &str) -> Option<String> {
     let s: String = session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(80).collect();
@@ -689,22 +732,20 @@ impl Recorder {
         Some(self.dir.as_ref()?.join(file_name(session)?))
     }
 
+    /// Queues the line for the writer thread: a status change never waits for the disk.
     fn append(&self, session: Option<&str>, line: Value) {
-        const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
-        const KEEP_LOG_BYTES: usize = 1024 * 1024;
         let Some(path) = session.and_then(|s| self.path(s)) else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if writer().send(LogWrite::Line(path.clone(), line.to_string())).is_err() {
+            // No writer thread (it could not start): write here, as before.
+            append_line(&path, &line.to_string());
         }
-        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES
-            && let Ok(bytes) = std::fs::read(&path)
-        {
-            let start = bytes.len().saturating_sub(KEEP_LOG_BYTES);
-            let cut = bytes[start..].iter().position(|&b| b == b'\n').map_or(start, |i| start + i + 1);
-            let _ = std::fs::write(&path, &bytes[cut..]);
-        }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(f, "{line}");
+    }
+
+    /// Waits (up to 2 s) until every queued line is on disk.
+    pub fn flush(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if writer().send(LogWrite::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
         }
     }
 
@@ -1304,6 +1345,7 @@ mod tests {
         // Una segunda ejecución de la app sobre la misma sesión.
         let mut r2 = Recorder::new(Some(dir.clone()));
         r2.sample(1, Some("abc-1"), true, false, 5000);
+        r2.flush();
         let text = std::fs::read_to_string(r.path("abc-1").unwrap()).unwrap();
         let past = load_past(&text, current_run(r2.get(1)));
         assert_eq!(past.runs, vec![vec![(1000, Mark::Working), (2000, Mark::Done)]]);
@@ -1400,6 +1442,7 @@ mod tests {
         r.sample(1, Some("s1"), true, false, 1000);
         r.tool(1, Some("s1"), "Bash", cmd.clone(), false, 2000);
         r.tool(1, Some("s1"), "Bash", border.clone(), false, 2500);
+        r.flush();
         let saved = std::fs::read_to_string(r.path("s1").unwrap()).unwrap();
         assert!(!saved.contains(&key) && !saved.contains("Zx8Qm2Lp"), "{saved}");
         let tl_masked = build(&Transcript::default(), &Past::default(), r.get(1), 3000, true);
