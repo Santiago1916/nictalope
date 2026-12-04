@@ -31,6 +31,8 @@ Esta guía resume el proceso real de publicación de **nictalope**, definido en 
    gh run list --branch main -L 3
    gh release view vX.Y.Z --json assets -q '.assets[].name'
    ```
+
+   Si existe el secret `HOMEBREW_TAP_TOKEN`, el mismo workflow copia [`packaging/homebrew/nictalope.rb`](../packaging/homebrew/nictalope.rb) a `Santiago1916/homebrew-tap` (`Casks/nictalope.rb`) con la versión y el `sha256` del zip de macOS, para que `brew install --cask santiago1916/tap/nictalope` y `brew upgrade` tomen el release. Sin el secret, el paso se salta y el tap queda en la versión anterior; los pre-releases (`vX.Y.Z-rc.1`) nunca lo tocan.
 5. **Llevar la versión de vuelta a `develop`:** crear la rama `chore/sync-main-X.Y.Z` desde `origin/main`, abrir PR a `develop` con título `chore(release): sync vX.Y.Z from main into develop` y fusionarlo con **squash**:
    ```bash
    git fetch origin
