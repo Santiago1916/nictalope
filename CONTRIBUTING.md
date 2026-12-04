@@ -103,7 +103,7 @@ Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) jun
 - **Multiplataforma:** lo que dependa del sistema va en `src/platform.rs` (o detrás de `cfg`). El CI compila y prueba en macOS Apple Silicon, macOS Intel, Linux y Windows; los cuatro tienen que pasar.
 - **Privacidad:** nada de red ni telemetría. Si una función necesita red, tiene que ser opt-in y estar documentada en SECURITY.md.
 - **Memoria:** mide antes y después con `footprint -p $(pgrep -x nictalope)` si tocas el render o los buffers.
-- **Config:** si agregas una opción, ponla en la plantilla de `src/config.rs` (con su comentario) y en el README.
+- **Config:** si agregas una opción, ponla en la plantilla de `src/config.rs` (con su comentario) y en `docs/CONFIG.md`.
 - **Pruebas con la app real** (variables de entorno):
   - `NICTALOPE_SCREENSHOT=/tmp/x.bmp` guarda una captura BMP de 32 bits de la ventana y la cierra; `NICTALOPE_SHOT_DELAY_MS` dice cuándo.
   - `NICTALOPE_LAUNCH="claude --model haiku"` y `NICTALOPE_CWD=~/proyecto` abren la primera pestaña con un comando y en esa carpeta.
