@@ -24,6 +24,7 @@ mod context;
 mod cursor;
 mod daemon;
 mod distribution;
+mod dock;
 mod finder;
 mod flight;
 mod git_info;

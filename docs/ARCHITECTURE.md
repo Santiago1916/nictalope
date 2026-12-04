@@ -14,6 +14,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/daemon.rs` | Daemon opcional dueño de los PTY (`nictalope daemon`, `[daemon] enabled`): protocolo (`proto.rs`), búfer y repetición (`ring.rs`), servidor (`server.rs`), cliente `RemotePty` (`remote.rs`) y par/claves (`peer.rs`). Solo macOS y Linux. |
 | `src/layout.rs` | Árbol binario de splits (`Node::Leaf` / `Node::Split`), geometría y divisores arrastrables. |
 | `src/distribution.rs` | Esquemas predefinidos de ventana (lado/ancho del sidebar y disposición de paneles por pestaña). |
+| `src/dock.rs` | Paneles acoplados alrededor de los terminales (Navegador, Notas, Métricas de sistema): en qué panel de egui va cada uno, cuáles comparten como pestañas, en qué orden se dibujan y cuánto pueden crecer sin aplastar los terminales. Lo dibuja `app/workspace_view.rs`. |
 | `src/keys.rs` | Atajos configurables, soporte para teclado español (`option_as_alt`) y traducción de teclas a secuencias VT/kitty. |
 | `src/finder.rs` | Búsqueda regex sobre la grilla y el historial, detección de URLs/`archivo:línea`/hashes y etiquetas rápidas (`⌘E`). |
 | `src/cursor.rs` | Cursor estable: histéresis para que esconderlo o cambiarle la forma solo se vea si dura, y parpadeo opcional (`[terminal] cursor_blink`, cada 530 ms, fijo mientras escribes). |
@@ -93,7 +94,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 ### Submódulos de interfaz (`src/app/`)
 
 Cada vista o integración tiene su archivo bajo `src/app/`:
-- **Terminal y ventana:** `a11y_view.rs`, `daemon_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `osc_notify_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
+- **Terminal y ventana:** `workspace_view.rs` (la vista principal, `MainView`, y los paneles acoplados), `a11y_view.rs`, `daemon_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `osc_notify_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
 - **Sidebar y puentes:** `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `sidebar_rail_view.rs`, `stuck_view.rs`.
 - **Vistas de sesión y orquestación:** `attempts_view.rs`, `budget_view.rs`, `checkpoints_view.rs`, `composer_view.rs`, `flight_view.rs`, `metrics_view.rs`, `orchestrate_view.rs`, `project_view.rs`, `reader_view.rs`, `review_view.rs`, `share_view.rs`, `unattended_view.rs`, `verify_view.rs`, `workflow_view.rs`.
 - **Ajustes y plugins:** `plugin_agent_view.rs`, `plugins_view.rs`, `settings_plugins.rs`, `settings_view.rs`, `vault_view.rs`, `welcome_view.rs`.

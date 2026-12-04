@@ -2,6 +2,7 @@
 //! para pegar en el panel activo, guardados como archivos `.md` locales (por proyecto o generales).
 
 use super::*;
+use crate::dock::Panel;
 use crate::notes::{self, NoteMeta, NoteScope};
 
 #[derive(Default)]
@@ -32,8 +33,8 @@ impl App {
         }
         if self.notes.open {
             // Si comparte el panel derecho con otro inspector y no estaba activo, pasa a Notas.
-            if self.other_right_inspector_open(InspectorTab::Notes) && self.inspector_tab != InspectorTab::Notes {
-                self.inspector_tab = InspectorTab::Notes;
+            if self.dock_shared(Panel::Notes) && self.inspector_tab != Panel::Notes {
+                self.inspector_tab = Panel::Notes;
                 return;
             }
             self.flush_note();
@@ -50,7 +51,7 @@ impl App {
             return;
         }
         self.notes.open = true;
-        self.inspector_tab = InspectorTab::Notes;
+        self.inspector_tab = Panel::Notes;
         self.refresh_notes_list(true);
         if let Some(p) = target {
             self.select_note(&p);
@@ -105,7 +106,7 @@ impl App {
             return;
         }
         self.notes.open = true;
-        self.inspector_tab = InspectorTab::Notes;
+        self.inspector_tab = Panel::Notes;
         self.refresh_notes_list(true);
         self.notes.creating = Some((if project { NoteScope::Project } else { NoteScope::Global }, String::new(), true));
     }

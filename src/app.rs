@@ -87,6 +87,7 @@ mod verify_view;
 mod voice_view;
 mod welcome_view;
 mod workflow_view;
+mod workspace_view;
 
 use dev_view::has_demo_env;
 use helpers::{
@@ -298,8 +299,8 @@ pub struct App {
     browser: browser_view::BrowserSide,
     /// Panel lateral de notas y checklists de procesos.
     notes: notes_view::NotesSide,
-    /// Pestaña activa cuando varios paneles comparten el inspector derecho (Navegador, Notas, Métricas).
-    inspector_tab: InspectorTab,
+    /// The tab in front when docked panels share a slot (see `crate::dock`).
+    inspector_tab: crate::dock::Panel,
     /// Panel lateral de métricas de sistema, RAM, disco y tiempos.
     sysmetrics: system_metrics_view::SystemMetricsSide,
     /// Terminal web remota local (LAN / Tailscale) para controlar sesiones desde el celular.
@@ -308,14 +309,6 @@ pub struct App {
     voice: voice_view::VoiceSide,
     /// Confirmación al cerrar la ventana (conservar o descartar datos de la sesión).
     close: close_view::CloseSide,
-}
-
-/// Pestaña activa del inspector derecho cuando hay varios paneles abiertos a la vez.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(super) enum InspectorTab {
-    #[default]
-    Browser,
-    Notes,
 }
 
 struct Approval {
@@ -491,7 +484,7 @@ impl App {
             daemon: Default::default(),
             browser: Default::default(),
             notes: Default::default(),
-            inspector_tab: InspectorTab::Browser,
+            inspector_tab: crate::dock::Panel::Browser,
             sysmetrics: Default::default(),
             remote: Default::default(),
             voice: Default::default(),
@@ -1252,13 +1245,7 @@ impl App {
             }
             any_working |= p.status == Status::Working;
         }
-        let terminals_shown = !self.ide_diff_visible()
-            && self.review.is_none()
-            && !self.comparing()
-            && self.reader.is_none()
-            && self.metrics.is_none()
-            && self.flight.is_none()
-            && !self.schedule_open();
+        let terminals_shown = self.main_view() == workspace_view::MainView::Terminals;
         let pets_visible =
             !self.pets.is_empty() && if self.cfg.pet.place == "terminal" { terminals_shown } else { self.sidebar_visible };
         if pets_visible && self.cfg.ui.animations && window_focused {
@@ -1748,25 +1735,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.status_bar(ui));
         self.side_panels(ui);
         let term_bg = self.theme.fill;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| {
-            if self.ide_diff_visible() {
-                self.ide_diff_ui(ui)
-            } else if self.review.is_some() {
-                self.review_ui(ui)
-            } else if self.comparing() {
-                self.compare_ui(ui)
-            } else if self.reader.is_some() {
-                self.reader_ui(ui)
-            } else if self.metrics.is_some() {
-                self.metrics_ui(ui)
-            } else if self.flight.is_some() {
-                self.flight_ui(ui)
-            } else if self.schedule_open() {
-                self.schedule_ui(ui)
-            } else {
-                self.terminals(ui)
-            }
-        });
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| self.main_view_ui(ui));
 
         self.first_frame();
         self.show_palette(ui);
