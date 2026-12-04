@@ -338,15 +338,19 @@ impl App {
         self.kit().side_card(self.ui.working.gamma_multiply(0.7)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                ui_kit::bold(format!("⚠ {}", tf("approvals.title", &[("n", &self.approvals.len().to_string())])), 12.0)
-                    .color(self.ui.working),
+                ui_kit::bold(
+                    format!("⚠ {}", tf("approvals.title", &[("n", &self.approvals.len().to_string())])),
+                    ui_kit::TEXT_BODY,
+                )
+                .color(self.ui.working),
             );
             for (i, a) in self.approvals.iter().enumerate() {
                 ui.add_space(6.0);
                 let who = self.panes.get(&a.pane).map(|_| self.display_name(a.pane)).unwrap_or_default();
                 if ui
                     .add(
-                        egui::Label::new(RichText::new(truncate(&who, 34)).size(10.5).color(self.ui.muted)).sense(Sense::click()),
+                        egui::Label::new(RichText::new(truncate(&who, 34)).size(ui_kit::TEXT_TINY).color(self.ui.muted))
+                            .sense(Sense::click()),
                     )
                     .clicked()
                 {
@@ -355,7 +359,7 @@ impl App {
                 ui.label(
                     RichText::new(format!("{} · {}", a.tool, truncate(&a.summary, 70)))
                         .monospace()
-                        .size(11.0)
+                        .size(ui_kit::TEXT_SMALL)
                         .color(self.ui.text),
                 );
                 // Panel sin presupuesto: el permiso queda retenido (ver budget_view.rs).
@@ -371,21 +375,26 @@ impl App {
                     } else {
                         if ui
                             .add(
-                                egui::Button::new(RichText::new(t("approvals.allow")).size(11.0))
+                                egui::Button::new(RichText::new(t("approvals.allow")).size(ui_kit::TEXT_SMALL))
                                     .fill(lift(self.ui.surface, 0.06)),
                             )
                             .clicked()
                         {
                             answer = Some((i, "allow"));
                         }
-                        if ui.add(egui::Button::new(RichText::new(t("approvals.session")).size(11.0)).frame(false)).clicked() {
+                        if ui
+                            .add(egui::Button::new(RichText::new(t("approvals.session")).size(ui_kit::TEXT_SMALL)).frame(false))
+                            .clicked()
+                        {
                             answer = Some((i, "session"));
                         }
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(t("approvals.deny")).size(11.0).color(self.kit().danger))
-                                .frame(false),
+                            egui::Button::new(
+                                RichText::new(t("approvals.deny")).size(ui_kit::TEXT_SMALL).color(self.kit().danger),
+                            )
+                            .frame(false),
                         )
                         .clicked()
                     {
@@ -412,7 +421,7 @@ impl App {
         if list.is_empty() {
             return;
         }
-        ui.label(RichText::new(t("bg.title")).size(11.0).color(self.ui.muted));
+        ui.label(RichText::new(t("bg.title")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
         let mut open = None;
         for s in &list {
             ui.horizontal(|ui| {
@@ -422,13 +431,15 @@ impl App {
                     "done" => self.ui.done,
                     _ => self.ui.muted,
                 };
-                ui.label(RichText::new("●").size(10.0).color(color));
+                ui.label(RichText::new("●").size(ui_kit::TEXT_TINY).color(color));
                 ui.label(
-                    RichText::new(truncate(if s.name.is_empty() { &s.id } else { &s.name }, 22)).size(11.5).color(self.ui.text),
+                    RichText::new(truncate(if s.name.is_empty() { &s.id } else { &s.name }, 22))
+                        .size(ui_kit::TEXT_SMALL)
+                        .color(self.ui.text),
                 )
                 .on_hover_text(format!("{} · {}", s.state, s.cwd));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new(t("bg.attach")).size(10.5)).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(t("bg.attach")).size(ui_kit::TEXT_TINY)).frame(false)).clicked() {
                         open = Some(s.clone());
                     }
                 });

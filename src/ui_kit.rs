@@ -32,6 +32,8 @@ pub const SPACE_L: f32 = 14.0;
 pub const SPACE_XL: f32 = 24.0;
 
 // ── Tamaños de letra ──────────────────────────────────────────────────────────────────────────
+/// Ejes de gráficos y rótulos diminutos dentro de un dibujo.
+pub const TEXT_MICRO: f32 = 9.5;
 /// Categorías, notas al pie y subtítulos de tarjeta.
 pub const TEXT_TINY: f32 = 10.5;
 /// Texto secundario: ayudas, barra de estado, etiquetas de campo.
@@ -46,6 +48,8 @@ pub const TEXT_TITLE: f32 = 14.0;
 pub const TEXT_HEADING: f32 = 15.0;
 /// El número grande de una tarjeta de métricas.
 pub const TEXT_STAT: f32 = 20.0;
+/// Lo que se escribe en la paleta de comandos (más grande que el resto: es lo que se mira).
+pub const TEXT_INPUT: f32 = 16.0;
 
 // ── Medidas ───────────────────────────────────────────────────────────────────────────────────
 /// Alto del encabezado (y del pie) de una vista de pantalla completa.
@@ -728,5 +732,40 @@ mod clicks {
                 }
             }
         }
+    }
+
+    /// Las vistas usan la escala de tamaños de arriba: un número suelto en `.size(…)` o en
+    /// `FontId::…(…)` solo vale para un ícono (un glifo de uno o dos caracteres) o un spinner.
+    #[test]
+    fn las_vistas_usan_los_tamanos_del_kit() {
+        fn literal_size(line: &str) -> bool {
+            [".size(", "FontId::proportional(", "FontId::monospace("]
+                .iter()
+                .any(|p| line.match_indices(p).any(|(i, _)| line[i + p.len()..].starts_with(|c: char| c.is_ascii_digit())))
+        }
+        // Un ícono: un literal de uno o dos caracteres («×», «⚙», «✻») en la línea o en las dos de arriba.
+        fn icon(ctx: &str) -> bool {
+            let quotes: Vec<usize> = ctx.match_indices('"').map(|(i, _)| i).collect();
+            quotes.chunks(2).any(|q| q.len() == 2 && (1..=2).contains(&ctx[q[0] + 1..q[1]].chars().count()))
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<_> = std::fs::read_dir(root.join("app")).unwrap().map(|e| e.unwrap().path()).collect();
+        files.push(root.join("palette.rs"));
+        let mut loose = Vec::new();
+        for f in files {
+            // La tarjeta para compartir es una imagen con su propio diseño.
+            if f.file_name().is_some_and(|n| n == "share_view.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                let ctx = lines[n.saturating_sub(2)..=n].join("\n");
+                if literal_size(line) && !icon(&ctx) && !line.contains("Spinner") && !line.contains("sp.size(") {
+                    loose.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(loose.is_empty(), "tamaños de letra sueltos (usa ui_kit::TEXT_*):\n{}", loose.join("\n"));
     }
 }

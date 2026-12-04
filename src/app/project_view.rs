@@ -121,18 +121,20 @@ impl App {
         self.kit().side_card(self.ui.accent.gamma_multiply(0.4)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(ui_kit::bold(format!("▦  {title}"), 11.5).color(self.ui.text));
+                ui.label(ui_kit::bold(format!("▦  {title}"), ui_kit::TEXT_SMALL).color(self.ui.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.kit().dismiss_button(ui, t("a11y.close")) {
                         close = true;
                     }
                 });
             });
-            ui.label(RichText::new(body).size(10.5).color(self.ui.muted));
+            ui.label(RichText::new(body).size(ui_kit::TEXT_TINY).color(self.ui.muted));
             ui.add_space(4.0);
-            let btn = egui::Button::new(RichText::new(t("layout.open")).size(11.5).color(crate::ui_kit::ink_on(self.ui.accent)))
-                .fill(self.ui.accent)
-                .min_size(vec2(ui.available_width(), 22.0));
+            let btn = egui::Button::new(
+                RichText::new(t("layout.open")).size(ui_kit::TEXT_BODY).color(crate::ui_kit::ink_on(self.ui.accent)),
+            )
+            .fill(self.ui.accent)
+            .min_size(vec2(ui.available_width(), 22.0));
             if ui.add(btn).clicked() {
                 open = true;
             }
@@ -154,12 +156,12 @@ impl App {
         let frame = self.modal_frame(trust == Trust::Changed);
         let resp = egui::Modal::new(Id::unique("layout-trust")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
-            ui.label(ui_kit::bold(tf("layout.trust_title", &[("name", &name)]), 15.0).color(self.ui.text));
-            ui.label(RichText::new(short_path(&l.file)).size(11.0).monospace().color(self.ui.muted));
+            ui.label(ui_kit::bold(tf("layout.trust_title", &[("name", &name)]), ui_kit::TEXT_HEADING).color(self.ui.text));
+            ui.label(RichText::new(short_path(&l.file)).size(ui_kit::TEXT_SMALL).monospace().color(self.ui.muted));
             ui.add_space(4.0);
-            ui.label(RichText::new(t("layout.trust_body")).size(11.5).color(self.ui.muted));
+            ui.label(RichText::new(t("layout.trust_body")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
             if trust == Trust::Changed {
-                ui.label(RichText::new(t("layout.changed")).size(11.5).color(self.kit().danger));
+                ui.label(RichText::new(t("layout.changed")).size(ui_kit::TEXT_SMALL).color(self.kit().danger));
             }
             ui.add_space(8.0);
             egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(
@@ -169,7 +171,9 @@ impl App {
                     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                         for (i, plan) in l.tabs.iter().enumerate() {
                             ui.label(
-                                RichText::new(tf("layout.tab", &[("n", &(i + 1).to_string())])).size(11.0).color(self.ui.muted),
+                                RichText::new(tf("layout.tab", &[("n", &(i + 1).to_string())]))
+                                    .size(ui_kit::TEXT_SMALL)
+                                    .color(self.ui.muted),
                             );
                             for p in plan.panes() {
                                 let rel = p
@@ -180,15 +184,22 @@ impl App {
                                     .unwrap_or_default();
                                 let place = if rel.is_empty() { "./".to_string() } else { format!("./{rel}") };
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(place).monospace().size(11.0).color(self.ui.muted));
+                                    ui.label(RichText::new(place).monospace().size(ui_kit::TEXT_SMALL).color(self.ui.muted));
                                     let cmd = p
                                         .command
                                         .as_deref()
                                         .map(crate::verify::visible)
                                         .unwrap_or_else(|| format!("({})", t("broadcast.shell")));
-                                    ui.label(RichText::new(format!("$ {cmd}")).monospace().size(12.0).color(self.theme.fg));
+                                    ui.label(
+                                        RichText::new(format!("$ {cmd}"))
+                                            .monospace()
+                                            .size(ui_kit::TEXT_BODY)
+                                            .color(self.theme.fg),
+                                    );
                                     if let Some(prof) = &p.profile {
-                                        ui.label(RichText::new(format!("· {prof}")).size(10.5).color(self.ui.accent));
+                                        ui.label(
+                                            RichText::new(format!("· {prof}")).size(ui_kit::TEXT_TINY).color(self.ui.accent),
+                                        );
                                     }
                                 });
                             }
@@ -196,9 +207,9 @@ impl App {
                         }
                         // Confiar en el archivo también deja correr su `[verify]`: que se vea.
                         if let Some(cmd) = &l.verify {
-                            ui.label(RichText::new(t("verify.layout_line")).size(11.0).color(self.ui.muted));
+                            ui.label(RichText::new(t("verify.layout_line")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
                             let cmd = crate::verify::visible(cmd);
-                            ui.label(RichText::new(format!("$ {cmd}")).monospace().size(12.0).color(self.theme.fg));
+                            ui.label(RichText::new(format!("$ {cmd}")).monospace().size(ui_kit::TEXT_BODY).color(self.theme.fg));
                         }
                     });
                 },
@@ -206,12 +217,15 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add(egui::Button::new(RichText::new(t("layout.trust_ok")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
+                    .add(
+                        egui::Button::new(RichText::new(t("layout.trust_ok")).size(ui_kit::TEXT_BODY))
+                            .fill(lift(self.ui.surface, 0.05)),
+                    )
                     .clicked()
                 {
                     choice = Some(true);
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                     choice = Some(false);
                 }
             });

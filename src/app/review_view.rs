@@ -87,7 +87,7 @@ impl App {
             &tf("review.title", &[("agent", &name)]),
             t("review.close"),
             |ui| {
-                ui.label(RichText::new(since).size(11.5).monospace().color(muted)).on_hover_text(since_hint);
+                ui.label(RichText::new(since).size(ui_kit::TEXT_SMALL).monospace().color(muted)).on_hover_text(since_hint);
             },
             |ui| {
                 if kit.icon_button(ui, "↻", t("review.reload")).clicked() {
@@ -113,9 +113,12 @@ impl App {
             },
             |ui| {
                 let n = r.comments.len();
-                let send_btn =
-                    egui::Button::new(RichText::new(t("review.send")).size(12.5).color(if n > 0 { bg } else { muted }))
-                        .fill(if n > 0 { accent } else { surface });
+                let send_btn = egui::Button::new(RichText::new(t("review.send")).size(ui_kit::TEXT_LEAD).color(if n > 0 {
+                    bg
+                } else {
+                    muted
+                }))
+                .fill(if n > 0 { accent } else { surface });
                 if ui.add_enabled(n > 0, send_btn).clicked() {
                     send = true;
                 }
@@ -123,7 +126,7 @@ impl App {
                     copy = true;
                 }
                 if n > 0 {
-                    ui.label(RichText::new(tf("review.count", &[("n", &n.to_string())])).size(11.5).color(text));
+                    ui.label(RichText::new(tf("review.count", &[("n", &n.to_string())])).size(ui_kit::TEXT_SMALL).color(text));
                 }
             },
         );
@@ -171,7 +174,7 @@ impl App {
             area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if let FileStatus::Renamed(from) = &f.status {
-                    ui.label(RichText::new(tf("review.renamed", &[("from", from)])).size(11.0).color(muted));
+                    ui.label(RichText::new(tf("review.renamed", &[("from", from)])).size(ui_kit::TEXT_SMALL).color(muted));
                 }
                 if f.binary {
                     ui.add_space(20.0);
@@ -230,12 +233,12 @@ impl App {
                                     if ok.clicked() || submit {
                                         done = Some(true);
                                     }
-                                    if ui.button(RichText::new(t("review.cancel")).size(12.0)).clicked() {
+                                    if ui.button(RichText::new(t("review.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                                         done = Some(false);
                                     }
                                     if can_mention
                                         && ui
-                                            .button(RichText::new(t("ide.mention")).size(12.0))
+                                            .button(RichText::new(t("ide.mention")).size(ui_kit::TEXT_BODY))
                                             .on_hover_text(t("ide.mention_hint"))
                                             .clicked()
                                     {
@@ -265,7 +268,7 @@ impl App {
                 }
                 if f.truncated {
                     ui.add_space(ui_kit::SPACE_M);
-                    ui.label(RichText::new(t("review.truncated")).size(11.0).color(muted));
+                    ui.label(RichText::new(t("review.truncated")).size(ui_kit::TEXT_SMALL).color(muted));
                 }
                 ui.add_space(ui_kit::SPACE_XL);
             });
@@ -346,14 +349,14 @@ impl App {
             rect.left_top() + vec2(10.0, 5.0),
             Align2::LEFT_TOP,
             truncate(&format!("{mark}{file}"), max),
-            FontId::proportional(12.5),
+            FontId::proportional(ui_kit::TEXT_LEAD),
             if dim { muted } else { text },
         );
         painter.text(
             rect.left_top() + vec2(10.0, 21.0),
             Align2::LEFT_TOP,
             truncate(&dir, max + 6),
-            FontId::proportional(10.0),
+            FontId::proportional(ui_kit::TEXT_TINY),
             muted,
         );
         let counts = if f.binary { "bin".to_string() } else { format!("+{} −{}", f.added, f.removed) };
@@ -361,7 +364,7 @@ impl App {
             rect.right_top() + vec2(-8.0, 5.0),
             Align2::RIGHT_TOP,
             counts,
-            FontId::monospace(10.5),
+            FontId::monospace(ui_kit::TEXT_TINY),
             if f.added >= f.removed { green } else { red },
         );
         if notes > 0 {
@@ -369,7 +372,7 @@ impl App {
                 g.right_bottom() + vec2(0.0, 2.0),
                 Align2::RIGHT_TOP,
                 format!("✎ {notes}"),
-                FontId::proportional(10.0),
+                FontId::proportional(ui_kit::TEXT_TINY),
                 accent,
             );
         }
@@ -428,7 +431,7 @@ impl App {
                     ui.set_max_width((width - 60.0).min(620.0));
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("✎").color(self.ui.accent));
-                        ui.label(RichText::new(&c.text).size(12.5).color(self.ui.text));
+                        ui.label(RichText::new(&c.text).size(ui_kit::TEXT_LEAD).color(self.ui.text));
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                             if self.kit().dismiss_button(ui, t("a11y.close")) {
                                 drop = Some(ci);

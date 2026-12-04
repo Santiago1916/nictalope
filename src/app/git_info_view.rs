@@ -100,7 +100,7 @@ impl App {
     /// dividido de nictalope.
     pub(super) fn git_chips(&self, ui: &egui::Ui, rect: Rect, y: f32, id: PaneId, g: &PaneGit) -> Option<(PaneId, u16, bool)> {
         let mut open_in_panel: Option<(PaneId, u16, bool)> = None;
-        let font = FontId::proportional(10.0);
+        let font = FontId::proportional(ui_kit::TEXT_TINY);
         let left = rect.left() + 24.0;
         let right = rect.right() - 8.0;
         let top = rect.top() + y;

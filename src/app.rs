@@ -236,6 +236,7 @@ pub struct App {
     dev: DevHooks,
 
     pets: Vec<Pet>,
+    pet_watch: pets_view::PetWatch,
     last_user_input: Instant,
     /// Tema que se está previsualizando con el mouse (en memoria; no toca `config.toml`).
     theme_preview: Option<String>,
@@ -447,6 +448,7 @@ impl App {
             pending_restore: None,
             dev: DevHooks { shot: std::env::var_os("NICTALOPE_SCREENSHOT").map(PathBuf::from), ..Default::default() },
             pets: Vec::new(),
+            pet_watch: Default::default(),
             last_user_input: Instant::now(),
             theme_preview: None,
             tip_idx: (std::process::id() as usize) % TIPS.len(),
@@ -1265,16 +1267,21 @@ impl App {
             && !self.schedule_open();
         let pets_visible =
             !self.pets.is_empty() && if self.cfg.pet.place == "terminal" { terminals_shown } else { self.sidebar_visible };
-        if pets_visible && self.cfg.ui.animations && window_focused {
-            let now = self.ctx.input(|i| i.time);
+        // Un globo o el confeti se animan hasta el final aunque la ventana esté atrás (si no, un
+        // aviso quedaría a medio aparecer); el resto, solo con la ventana al frente.
+        let now = self.ctx.input(|i| i.time);
+        let fx = pets_visible && self.pets.iter().any(|p| p.is_active_fx(now));
+        if pets_visible && self.cfg.ui.animations && (window_focused || fx) {
             let mood = self.pet_mood(window_focused);
-            let fx = self.pets.iter().any(|p| p.is_active_fx(now));
             let idle_for = self.last_user_input.elapsed();
             let sleep_after = Duration::from_secs(self.cfg.pet.sleep_after_secs);
-            if matches!(mood, Mood::Working | Mood::Done) || fx || idle_for < Duration::from_secs(3) {
+            if fx
+                || (window_focused && matches!(mood, Mood::Working | Mood::Done | Mood::Asking | Mood::Worried))
+                || idle_for < Duration::from_secs(3)
+            {
                 let fps = self.cfg.pet.fps.clamp(1.0, 60.0);
                 self.ctx.request_repaint_after(Duration::from_millis((1000.0 / fps) as u64));
-            } else if mood != Mood::Sleeping && idle_for < sleep_after {
+            } else if window_focused && mood != Mood::Sleeping && idle_for < sleep_after {
                 self.ctx.request_repaint_after(sleep_after - idle_for);
             }
         }
@@ -1725,6 +1732,7 @@ impl eframe::App for App {
         self.update_status(window_focused);
         self.shell_marks_tick(window_focused);
         self.stuck_tick(window_focused);
+        self.pet_tick(window_focused);
         self.verify_tick(window_focused);
         self.flight_tick();
         self.unattended_tick();

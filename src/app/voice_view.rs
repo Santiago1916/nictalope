@@ -261,7 +261,7 @@ impl App {
                         OrbState::Thinking => "…",
                         OrbState::Idle => t("voice.start_mic"),
                     };
-                    ui.label(RichText::new(status_lbl).size(13.0).color(self.ui.muted));
+                    ui.label(RichText::new(status_lbl).size(ui_kit::TEXT_BODY).color(self.ui.muted));
                 });
 
                 // Subtítulo en vivo (lo que dictas o lo último que respondió el agente).
@@ -273,7 +273,7 @@ impl App {
                     None
                 };
                 if let Some(cap) = caption {
-                    ui.label(RichText::new(cap).size(12.5).color(self.ui.text));
+                    ui.label(RichText::new(cap).size(ui_kit::TEXT_LEAD).color(self.ui.text));
                 }
 
                 // Tarjeta de decisión pendiente directamente dentro del modo voz.
@@ -285,7 +285,11 @@ impl App {
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(format!("⚠ {} · {}", a.tool, a.summary)).size(12.0).color(self.ui.text));
+                            ui.label(
+                                RichText::new(format!("⚠ {} · {}", a.tool, a.summary))
+                                    .size(ui_kit::TEXT_BODY)
+                                    .color(self.ui.text),
+                            );
                             ui.horizontal(|ui| {
                                 if ui.button(t("approvals.allow")).clicked() {
                                     approval_dec = Some("allow");
@@ -317,14 +321,14 @@ impl App {
                 });
 
                 if let Some(err) = &self.voice.error {
-                    ui.label(RichText::new(err).size(12.0).color(self.kit().danger));
+                    ui.label(RichText::new(err).size(ui_kit::TEXT_BODY).color(self.kit().danger));
                 }
 
                 ui.separator();
                 ui.checkbox(&mut self.voice.speak_replies, t("voice.speak_replies"));
                 ui.checkbox(&mut self.voice.speak_approvals, t("voice.speak_approvals"));
                 ui.checkbox(&mut self.voice.auto_send, t("voice.auto_send"));
-                ui.label(RichText::new(t("voice.mobile_hint")).size(11.5).color(self.ui.muted));
+                ui.label(RichText::new(t("voice.mobile_hint")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
             });
 
         if !open {

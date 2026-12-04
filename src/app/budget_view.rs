@@ -171,11 +171,9 @@ impl App {
     /// La marca «presupuesto agotado» de un pedido retenido.
     pub(super) fn budget_tray_tag(&self, ui: &mut egui::Ui, pane: PaneId) {
         let Some((cost, limit)) = self.budget_numbers(pane) else { return };
-        ui.label(RichText::new(t("budget.held_tag")).size(10.5).strong().color(self.kit().danger)).on_hover_text(format!(
-            "{}\n{}",
-            tf("budget.held_hint", &[("cost", &usd(cost)), ("limit", &usd(limit))]),
-            t("budget.turn_note")
-        ));
+        ui.label(RichText::new(t("budget.held_tag")).size(ui_kit::TEXT_TINY).strong().color(self.kit().danger)).on_hover_text(
+            format!("{}\n{}", tf("budget.held_hint", &[("cost", &usd(cost)), ("limit", &usd(limit))]), t("budget.turn_note")),
+        );
     }
 
     /// En vez de «Permitir» y «En la sesión»: subir el presupuesto o seguir.
@@ -183,11 +181,14 @@ impl App {
         let mut act = None;
         for n in &STEPS[..2] {
             let label = tf("budget.raise", &[("n", &amount(*n))]);
-            if ui.add(egui::Button::new(RichText::new(label).size(11.0)).fill(lift(self.ui.surface, 0.06))).clicked() {
+            if ui
+                .add(egui::Button::new(RichText::new(label).size(ui_kit::TEXT_SMALL)).fill(lift(self.ui.surface, 0.06)))
+                .clicked()
+            {
                 act = Some(BudgetAct::Raise(pane, *n));
             }
         }
-        let cont = ui.add(egui::Button::new(RichText::new(t("budget.continue")).size(11.0)).frame(false));
+        let cont = ui.add(egui::Button::new(RichText::new(t("budget.continue")).size(ui_kit::TEXT_SMALL)).frame(false));
         if cont.on_hover_text(t("budget.continue_hint")).clicked() {
             act = Some(BudgetAct::Release(pane));
         }
@@ -230,7 +231,7 @@ impl App {
             egui::pos2(rect.left() + 24.0, y),
             Align2::LEFT_TOP,
             format!("{glyph} {text}"),
-            FontId::proportional(10.5),
+            FontId::proportional(ui_kit::TEXT_TINY),
             color,
         );
         let hint = match level {
@@ -261,7 +262,7 @@ impl App {
         // Texto de los botones: el que se lea sobre el rojo del tema (blanco en los claros).
         let ink = crate::ui_kit::ink_on(self.kit().danger);
         for (i, (label, a, tip)) in buttons.into_iter().enumerate() {
-            let galley = painter.layout_no_wrap(label, FontId::proportional(10.5), ink);
+            let galley = painter.layout_no_wrap(label, FontId::proportional(ui_kit::TEXT_TINY), ink);
             let size = galley.size() + vec2(12.0, 2.0);
             let btn = Rect::from_min_size(egui::pos2(right - size.x, y - 1.0), size);
             right = btn.left() - 4.0;
@@ -290,7 +291,7 @@ impl App {
             Level::Warn => self.kit().warn,
             _ => self.ui.muted,
         };
-        RichText::new(text).size(11.0).color(color)
+        RichText::new(text).size(ui_kit::TEXT_SMALL).color(color)
     }
 
     // ------------------------------------------------------------ menú contextual
@@ -304,7 +305,7 @@ impl App {
                 None => return None,
                 Some(a) if !matches!(a, "claude" | "codex" | "opencode" | "agy") => {
                     ui.separator();
-                    ui.label(RichText::new(t("budget.not_claude")).size(11.0).color(self.ui.muted));
+                    ui.label(RichText::new(t("budget.not_claude")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
                     return None;
                 }
                 _ => {}
@@ -313,16 +314,16 @@ impl App {
         let cfg = &self.cfg.budget;
         let mut act = None;
         ui.separator();
-        ui.label(RichText::new(t("budget.menu")).size(11.0).color(self.ui.muted));
+        ui.label(RichText::new(t("budget.menu")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
         let limit = b.limit(cfg);
         let cost = usd(b.cost().unwrap_or(0.0));
         if limit > 0.0 {
-            ui.label(RichText::new(tf("budget.menu_now", &[("limit", &usd(limit)), ("cost", &cost)])).size(11.5));
+            ui.label(RichText::new(tf("budget.menu_now", &[("limit", &usd(limit)), ("cost", &cost)])).size(ui_kit::TEXT_SMALL));
         } else {
-            ui.label(RichText::new(t("budget.menu_off")).size(11.5).color(self.ui.muted));
+            ui.label(RichText::new(t("budget.menu_off")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("budget.menu_pane")).size(11.5));
+            ui.label(RichText::new(t("budget.menu_pane")).size(ui_kit::TEXT_SMALL));
             let mut v = b.custom.unwrap_or(limit);
             let drag = egui::DragValue::new(&mut v).speed(0.1).range(0.0..=100_000.0).prefix("$").fixed_decimals(2);
             if ui.add(drag).changed() {

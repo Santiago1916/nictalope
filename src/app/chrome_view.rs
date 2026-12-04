@@ -35,9 +35,16 @@ impl App {
                                 self.paint_rec_dot(ui.painter(), rec.center(), 3.5);
                                 r.on_hover_text(t("rec.active"));
                             }
-                            ui.label(RichText::new(&name).size(12.0).color(if active { self.ui.text } else { self.ui.muted }));
+                            ui.label(RichText::new(&name).size(ui_kit::TEXT_BODY).color(if active {
+                                self.ui.text
+                            } else {
+                                self.ui.muted
+                            }));
                             let close_resp = ui
-                                .add(egui::Button::new(RichText::new("×").size(12.0).color(self.ui.muted)).frame(false))
+                                .add(
+                                    egui::Button::new(RichText::new("×").size(ui_kit::TEXT_BODY).color(self.ui.muted))
+                                        .frame(false),
+                                )
                                 .accessible_name(tf("a11y.close_tab", &[("name", &name)]));
                             close_rect = Some(close_resp.rect);
                             if close_resp.clicked() {
@@ -66,7 +73,7 @@ impl App {
                 let focused_pane = tab.focused;
                 resp.context_menu(|ui| {
                     if can_split_tab {
-                        ui.label(RichText::new(t("menu.beside")).size(11.0).color(self.ui.muted));
+                        ui.label(RichText::new(t("menu.beside")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
                         for (label, z) in [
                             ("menu.right", Zone::Right),
                             ("menu.left", Zone::Left),
@@ -91,7 +98,7 @@ impl App {
                 });
             }
             let plus = ui
-                .add(egui::Button::new(RichText::new("+").size(14.0).color(self.ui.muted)).frame(false))
+                .add(egui::Button::new(RichText::new("+").size(ui_kit::TEXT_TITLE).color(self.ui.muted)).frame(false))
                 .accessible_name(t("a11y.new_tab"));
             occupied.push(plus.rect);
             if plus.clicked() {
@@ -196,7 +203,7 @@ impl App {
                 if !p.mcp_servers.is_empty() {
                     ui.label(
                         RichText::new(tf("status.mcp", &[("n", &p.mcp_servers.len().to_string())]))
-                            .size(11.0)
+                            .size(ui_kit::TEXT_SMALL)
                             .color(self.ui.muted),
                     )
                     .on_hover_text(p.mcp_servers.join(", "));
@@ -262,11 +269,13 @@ impl App {
                         } else {
                             "◎"
                         };
-                        let btn = egui::Button::new(RichText::new(format!("{icon} {}", t("voice.title"))).size(12.0).color(col))
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(CornerRadius::same(5))
-                            .min_size(vec2(0.0, 22.0));
+                        let btn = egui::Button::new(
+                            RichText::new(format!("{icon} {}", t("voice.title"))).size(ui_kit::TEXT_BODY).color(col),
+                        )
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(vec2(0.0, 22.0));
                         if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t("voice.status_tip")).clicked() {
                             toggle_voice = true;
                         }
@@ -286,7 +295,7 @@ impl App {
                         } else {
                             format!("◇ {}", t("remote.title"))
                         };
-                        let btn = egui::Button::new(RichText::new(lbl).size(12.0).color(col))
+                        let btn = egui::Button::new(RichText::new(lbl).size(ui_kit::TEXT_BODY).color(col))
                             .fill(fill)
                             .stroke(stroke)
                             .corner_radius(CornerRadius::same(5))
@@ -304,11 +313,13 @@ impl App {
                         } else {
                             Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22))
                         };
-                        let btn = egui::Button::new(RichText::new(format!("📊 {}", t("sysmetrics.tab"))).size(12.0).color(col))
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(CornerRadius::same(5))
-                            .min_size(vec2(0.0, 22.0));
+                        let btn = egui::Button::new(
+                            RichText::new(format!("📊 {}", t("sysmetrics.tab"))).size(ui_kit::TEXT_BODY).color(col),
+                        )
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(vec2(0.0, 22.0));
                         if ui
                             .add(btn)
                             .on_hover_cursor(CursorIcon::PointingHand)
@@ -327,11 +338,13 @@ impl App {
                         } else {
                             Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22))
                         };
-                        let btn = egui::Button::new(RichText::new(format!("✎ {}", t("notes.title"))).size(12.0).color(col))
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(CornerRadius::same(5))
-                            .min_size(vec2(0.0, 22.0));
+                        let btn = egui::Button::new(
+                            RichText::new(format!("✎ {}", t("notes.title"))).size(ui_kit::TEXT_BODY).color(col),
+                        )
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(vec2(0.0, 22.0));
                         if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t("notes.status_tip")).clicked() {
                             toggle_notes = true;
                         }
@@ -346,11 +359,13 @@ impl App {
                         } else {
                             Stroke::new(1.0, self.ui.muted.gamma_multiply(0.22))
                         };
-                        let btn = egui::Button::new(RichText::new(format!("🌐 {}", t("browser.tab"))).size(12.0).color(col))
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(CornerRadius::same(5))
-                            .min_size(vec2(0.0, 22.0));
+                        let btn = egui::Button::new(
+                            RichText::new(format!("🌐 {}", t("browser.tab"))).size(ui_kit::TEXT_BODY).color(col),
+                        )
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(vec2(0.0, 22.0));
                         if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t("browser.status_tip")).clicked()
                         {
                             toggle_browser = true;
@@ -365,7 +380,7 @@ impl App {
                                 let color = if pct >= 80.0 { warn } else { muted };
                                 ui.label(
                                     RichText::new(format!("{} ·", tf(key, &[("p", &format!("{pct:.0}"))])))
-                                        .size(11.0)
+                                        .size(ui_kit::TEXT_SMALL)
                                         .color(color),
                                 )
                                 .on_hover_text(tf("quota.resets", &[("t", &until(reset))]));
@@ -387,7 +402,11 @@ impl App {
                         ui.label(small(format!("Σ {} tokens ·", fmt_tokens(n))));
                     }
                     if let Some(t) = context_tokens {
-                        ui.label(RichText::new(tf("status.context", &[("n", &fmt_tokens(t))])).size(11.0).color(self.ui.accent));
+                        ui.label(
+                            RichText::new(tf("status.context", &[("n", &fmt_tokens(t))]))
+                                .size(ui_kit::TEXT_SMALL)
+                                .color(self.ui.accent),
+                        );
                     }
                     if let Some(m) = model {
                         ui.label(small(format!("{m} ·")));
@@ -429,7 +448,7 @@ impl App {
         let alpha = if !self.cfg.ui.animations { 1.0 } else { (t / 0.15).min(1.0).min((total - t) / 0.4) };
         let rise = if self.cfg.ui.animations { (1.0 - (t / 0.25).min(1.0)) * 10.0 } else { 0.0 };
         let screen = ui.ctx().content_rect();
-        let font = FontId::proportional(12.5);
+        let font = FontId::proportional(ui_kit::TEXT_LEAD);
         let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("toast")));
         let galley = painter.layout_no_wrap(msg.clone(), font, self.ui.text.gamma_multiply(alpha));
         let size = galley.size() + vec2(28.0, 14.0);

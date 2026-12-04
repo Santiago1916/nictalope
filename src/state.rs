@@ -136,6 +136,8 @@ pub fn resume_command(agent: Option<&str>, session_id: Option<&str>, command: Op
         (Some("claude"), None) => Some("claude --continue".into()),
         (Some("codex"), _) => Some("codex resume --last".into()),
         (Some("agy"), _) => Some("agy -c".into()),
+        // La demo de la bienvenida no se vuelve a abrir sola.
+        (Some("demo"), _) => None,
         (Some(_), _) => command.map(str::to_string),
         (None, _) => None,
     }
@@ -209,6 +211,7 @@ mod tests {
     fn resume_uses_exact_claude_session() {
         assert_eq!(resume_command(Some("claude"), Some("abc"), None).as_deref(), Some("claude --resume abc"));
         assert_eq!(resume_command(None, None, Some("npm run dev")), None);
+        assert_eq!(resume_command(Some("demo"), None, Some("nictalope demo-agent")), None);
     }
 
     #[test]

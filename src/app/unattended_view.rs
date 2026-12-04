@@ -442,15 +442,19 @@ impl App {
                 });
                 match (&v.plan, v.next) {
                     (Err(err), _) => {
-                        ui.label(RichText::new(format!("✗ {err}")).size(11.0).color(red));
+                        ui.label(RichText::new(format!("✗ {err}")).size(ui_kit::TEXT_SMALL).color(red));
                     }
                     (Ok(_), _) if !e.enabled => {
-                        ui.label(RichText::new(t("sched.disabled")).size(11.0).color(muted));
+                        ui.label(RichText::new(t("sched.disabled")).size(ui_kit::TEXT_SMALL).color(muted));
                     }
                     (Ok(_), Some(n)) => {
                         let when = schedule::fmt_when(n, now);
                         let rel = schedule::fmt_span(n - now);
-                        ui.label(RichText::new(tf("sched.next", &[("when", &when), ("in", &rel)])).size(11.0).color(text));
+                        ui.label(
+                            RichText::new(tf("sched.next", &[("when", &when), ("in", &rel)]))
+                                .size(ui_kit::TEXT_SMALL)
+                                .color(text),
+                        );
                     }
                     (Ok(_), None) => {}
                 }
@@ -460,10 +464,14 @@ impl App {
                         (_, true) => muted,
                         (_, false) => red,
                     };
-                    ui.label(RichText::new(tf("sched.last", &[("r", &schedule::record_line(r))])).size(11.0).color(color));
+                    ui.label(
+                        RichText::new(tf("sched.last", &[("r", &schedule::record_line(r))]))
+                            .size(ui_kit::TEXT_SMALL)
+                            .color(color),
+                    );
                     // En las saltadas el porqué ya va en la línea de arriba.
                     if let Some(first) = r.out.lines().rev().find(|l| !l.trim().is_empty()).filter(|_| r.kind != "skipped") {
-                        ui.label(RichText::new(first).size(10.5).monospace().color(muted));
+                        ui.label(RichText::new(first).size(ui_kit::TEXT_TINY).monospace().color(muted));
                     }
                 }
             });
@@ -485,7 +493,7 @@ impl App {
             ui.add_space(10.0);
             for (i, key) in schedule::DAY_KEYS.iter().enumerate() {
                 let label = if i == today { format!("{} ·", t(key)) } else { t(key).to_string() };
-                if ui.selectable_label(day == i, RichText::new(label).size(11.0)).clicked() {
+                if ui.selectable_label(day == i, RichText::new(label).size(ui_kit::TEXT_SMALL)).clicked() {
                     self.unattended.day = Some(i);
                 }
             }
@@ -508,7 +516,7 @@ impl App {
         let x0 = rect.left() + gutter;
         let x1 = rect.right() - 8.0;
         let xs = |secs: i64| x0 + (x1 - x0) * (secs.clamp(0, 86_400) as f32 / 86_400.0);
-        let font = FontId::proportional(10.5);
+        let font = FontId::proportional(ui_kit::TEXT_TINY);
         let (row_hours, row_work, row_trig, row_win) =
             (rect.top() + 2.0, rect.top() + 22.0, rect.top() + 48.0, rect.top() + 90.0);
         let (row_h, trig_h) = (22.0, 36.0);
@@ -604,13 +612,13 @@ impl App {
             _ => String::new(),
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("■").size(11.0).color(working.gamma_multiply(0.7)));
-            ui.label(RichText::new(t("sched.win_by_trigger")).size(10.5).color(muted));
+            ui.label(RichText::new("■").size(ui_kit::TEXT_SMALL).color(working.gamma_multiply(0.7)));
+            ui.label(RichText::new(t("sched.win_by_trigger")).size(ui_kit::TEXT_TINY).color(muted));
             ui.add_space(8.0);
-            ui.label(RichText::new("□").size(11.0).color(muted));
-            ui.label(RichText::new(t("sched.win_by_work")).size(10.5).color(muted));
+            ui.label(RichText::new("□").size(ui_kit::TEXT_SMALL).color(muted));
+            ui.label(RichText::new(t("sched.win_by_work")).size(ui_kit::TEXT_TINY).color(muted));
             ui.add_space(8.0);
-            ui.label(RichText::new(summary).size(10.5).color(text));
+            ui.label(RichText::new(summary).size(ui_kit::TEXT_TINY).color(text));
         });
     }
 
@@ -717,11 +725,11 @@ impl App {
         }
         egui::Grid::new("schedule-log").num_columns(3).spacing([14.0, 4.0]).show(ui, |ui| {
             for r in self.unattended.log.iter().rev() {
-                ui.label(RichText::new(&r.name).size(11.0).color(text));
-                ui.label(RichText::new(schedule::record_line(r)).size(11.0).color(muted));
+                ui.label(RichText::new(&r.name).size(ui_kit::TEXT_SMALL).color(text));
+                ui.label(RichText::new(schedule::record_line(r)).size(ui_kit::TEXT_SMALL).color(muted));
                 let first = r.out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
                 let first: String = first.chars().take(90).collect();
-                ui.label(RichText::new(first).size(10.5).monospace().color(muted));
+                ui.label(RichText::new(first).size(ui_kit::TEXT_TINY).monospace().color(muted));
                 ui.end_row();
             }
         });

@@ -241,16 +241,16 @@ impl App {
             .inner_margin(Margin::same(18));
         let resp = egui::Modal::new(Id::unique("paste-confirm")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
-            ui.label(ui_kit::bold(title, 15.0).color(self.ui.text));
-            ui.label(RichText::new(t(body)).size(11.5).color(self.ui.muted));
+            ui.label(ui_kit::bold(title, ui_kit::TEXT_HEADING).color(self.ui.text));
+            ui.label(RichText::new(t(body)).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
             if risky {
-                ui.label(RichText::new(t("paste.risky")).size(11.5).color(danger));
+                ui.label(RichText::new(t("paste.risky")).size(ui_kit::TEXT_SMALL).color(danger));
             }
             if let Some(w) = warning {
-                ui.label(RichText::new(w).size(11.5).color(danger));
+                ui.label(RichText::new(w).size(ui_kit::TEXT_SMALL).color(danger));
             }
             if let Some(tg) = targets {
-                ui.label(RichText::new(tg).size(11.5).color(self.ui.muted));
+                ui.label(RichText::new(tg).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
             }
             ui.add_space(8.0);
             egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(
@@ -258,12 +258,12 @@ impl App {
                 |ui| {
                     let lines: Vec<&str> = preview.lines().collect();
                     for l in lines.iter().take(8) {
-                        ui.label(RichText::new(*l).monospace().size(11.5).color(self.theme.fg));
+                        ui.label(RichText::new(*l).monospace().size(ui_kit::TEXT_SMALL).color(self.theme.fg));
                     }
                     if lines.len() > 8 {
                         ui.label(
                             RichText::new(tf("paste.more", &[("n", &(lines.len() - 8).to_string())]))
-                                .size(11.0)
+                                .size(ui_kit::TEXT_SMALL)
                                 .color(self.ui.muted),
                         );
                     }
@@ -271,15 +271,22 @@ impl App {
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(t(anyway)).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked() {
+                if ui
+                    .add(egui::Button::new(RichText::new(t(anyway)).size(ui_kit::TEXT_BODY)).fill(lift(self.ui.surface, 0.05)))
+                    .clicked()
+                {
                     choice = Some(Some(false));
                 }
                 if secret
-                    && ui.add(egui::Button::new(RichText::new(t(masked)).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked()
+                    && ui
+                        .add(
+                            egui::Button::new(RichText::new(t(masked)).size(ui_kit::TEXT_BODY)).fill(lift(self.ui.surface, 0.05)),
+                        )
+                        .clicked()
                 {
                     choice = Some(Some(true));
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                     choice = Some(None);
                 }
             });

@@ -327,7 +327,7 @@ impl App {
 
                 // Selector de red (solo editable cuando está apagado; al cambiar se reinicia).
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(t("remote.bind_label")).size(12.5).color(self.ui.muted));
+                    ui.label(RichText::new(t("remote.bind_label")).size(ui_kit::TEXT_LEAD).color(self.ui.muted));
                     ui.add_enabled_ui(!active, |ui| {
                         if let Some(ip) = &self.remote.net.tailscale {
                             ui.selectable_value(
@@ -346,10 +346,10 @@ impl App {
                 // Nota de seguridad según la red elegida.
                 match self.remote.bind_mode {
                     BindMode::Tailscale => {
-                        ui.label(RichText::new(t("remote.tailscale_ok")).size(11.5).color(self.ui.accent));
+                        ui.label(RichText::new(t("remote.tailscale_ok")).size(ui_kit::TEXT_SMALL).color(self.ui.accent));
                     }
                     BindMode::Lan => {
-                        ui.label(RichText::new(t("remote.lan_warn")).size(11.5).color(self.kit().warn));
+                        ui.label(RichText::new(t("remote.lan_warn")).size(ui_kit::TEXT_SMALL).color(self.kit().warn));
                     }
                     BindMode::Local => {}
                 }
@@ -369,7 +369,7 @@ impl App {
                 }
 
                 if let Some(err) = &self.remote.error {
-                    ui.label(RichText::new(err).size(12.0).color(self.kit().danger));
+                    ui.label(RichText::new(err).size(ui_kit::TEXT_BODY).color(self.kit().danger));
                 }
 
                 ui.separator();
@@ -380,13 +380,15 @@ impl App {
                     let clients = srv.client_count();
 
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("● {}", t("remote.on"))).size(12.5).color(self.ui.accent));
+                        ui.label(RichText::new(format!("● {}", t("remote.on"))).size(ui_kit::TEXT_LEAD).color(self.ui.accent));
                         ui.label(
-                            RichText::new(tf("remote.clients", &[("n", &clients.to_string())])).size(12.0).color(self.ui.muted),
+                            RichText::new(tf("remote.clients", &[("n", &clients.to_string())]))
+                                .size(ui_kit::TEXT_BODY)
+                                .color(self.ui.muted),
                         );
                     });
 
-                    ui.label(RichText::new(t("remote.scan_qr")).size(12.0).color(self.ui.muted));
+                    ui.label(RichText::new(t("remote.scan_qr")).size(ui_kit::TEXT_BODY).color(self.ui.muted));
 
                     // Dibuja el código QR centrado con margen blanco (quiet zone de 4 módulos).
                     if let Some(matrix) = qr::encode(url.as_bytes()) {
@@ -413,7 +415,7 @@ impl App {
                         });
                     });
                 } else {
-                    ui.label(RichText::new(t("remote.off_desc")).size(12.5).color(self.ui.muted));
+                    ui.label(RichText::new(t("remote.off_desc")).size(ui_kit::TEXT_LEAD).color(self.ui.muted));
                     ui.add_space(4.0);
                     if ui
                         .add(

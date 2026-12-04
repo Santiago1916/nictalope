@@ -76,8 +76,8 @@ impl App {
         let frame = self.modal_frame(false);
         let resp = egui::Modal::new(Id::unique("plugin-ask")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(480.0);
-            ui.label(RichText::new(&a.title).size(15.0).strong().color(self.ui.text));
-            ui.label(RichText::new(&a.ask).size(11.5).color(self.ui.muted));
+            ui.label(RichText::new(&a.title).size(ui_kit::TEXT_HEADING).strong().color(self.ui.text));
+            ui.label(RichText::new(&a.ask).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
             ui.add_space(6.0);
             let edit = egui::TextEdit::multiline(&mut text).desired_rows(3).desired_width(f32::INFINITY);
             let r = ui.add(edit);
@@ -92,14 +92,15 @@ impl App {
                 text = text.trim_end_matches('\n').to_string();
                 choice = Some(true);
             }
-            ui.label(RichText::new(tf("plugin.ask_to", &[("agent", &target)])).size(10.5).color(self.ui.muted));
+            ui.label(RichText::new(tf("plugin.ask_to", &[("agent", &target)])).size(ui_kit::TEXT_TINY).color(self.ui.muted));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let send = egui::Button::new(RichText::new(t("plugin.ask_send")).size(12.0)).fill(lift(self.ui.surface, 0.05));
+                let send = egui::Button::new(RichText::new(t("plugin.ask_send")).size(ui_kit::TEXT_BODY))
+                    .fill(lift(self.ui.surface, 0.05));
                 if ui.add_enabled(!text.trim().is_empty(), send).clicked() {
                     choice = Some(true);
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                     choice = Some(false);
                 }
             });
@@ -145,9 +146,11 @@ impl App {
                         let summary = tf("plugin.output_ready", &[("file", &name)]);
                         a11y_view::name_node(ui.ctx(), ui.unique_id(), Some(Role::Alert), || summary.clone(), None);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&summary).size(12.5).strong().color(text));
+                            ui.label(RichText::new(&summary).size(ui_kit::TEXT_LEAD).strong().color(text));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let r = ui.add(egui::Button::new(RichText::new("✕").size(11.0).color(muted)).frame(false));
+                                let r = ui.add(
+                                    egui::Button::new(RichText::new("✕").size(ui_kit::TEXT_SMALL).color(muted)).frame(false),
+                                );
                                 a11y_view::name_node(
                                     ui.ctx(),
                                     r.id,
@@ -161,10 +164,11 @@ impl App {
                             });
                         });
                         let from = tf("plugin.output_from", &[("plugin", &f.plugin), ("dir", &folder)]);
-                        ui.add(egui::Label::new(RichText::new(from).size(10.5).color(muted)).truncate());
+                        ui.add(egui::Label::new(RichText::new(from).size(ui_kit::TEXT_TINY).color(muted)).truncate());
                         ui.add_space(6.0);
                         let btn =
-                            egui::Button::new(RichText::new(&label).size(12.0).color(crate::ui_kit::ink_on(accent))).fill(accent);
+                            egui::Button::new(RichText::new(&label).size(ui_kit::TEXT_BODY).color(crate::ui_kit::ink_on(accent)))
+                                .fill(accent);
                         if ui.add(btn).on_hover_text(f.path.to_string_lossy()).clicked() {
                             open = true;
                         }

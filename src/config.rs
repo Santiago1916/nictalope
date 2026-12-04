@@ -253,6 +253,10 @@ pub struct PetConfig {
     pub fps: f32,
     /// Segundos sin actividad para que se duerma.
     pub sleep_after_secs: u64,
+    /// Cuenta en un globo lo que pasa: un agente pide permiso, terminó o se trabó.
+    pub talk: bool,
+    /// Con nictalope atrás, el ícono del Dock salta cuando un agente pide permiso.
+    pub alerts: bool,
     pub custom: Vec<CustomPet>,
 }
 
@@ -265,6 +269,8 @@ impl Default for PetConfig {
             scale: 3.0,
             fps: 12.0,
             sleep_after_secs: 120,
+            talk: true,
+            alerts: true,
             custom: Vec::new(),
         }
     }
@@ -768,11 +774,13 @@ accessibility = "auto"          # lectores de pantalla: auto (cuando uno lo pide
 
 [pet]
 enabled = true
-kinds = ["buho"]                # buho, gato, zorro, fantasma, robot, perro, pinguino, rana, pulpo, capibara, ajolote, mapache, dragon (puedes poner varias)
+kinds = ["buho"]                # buho, gato, zorro, fantasma, robot, perro, pinguino, rana, pulpo, capibara, ajolote, mapache, dragon, conejo, panda, tortuga, abeja (puedes poner varias)
 place = "sidebar"               # sidebar | terminal
 scale = 3.0
 fps = 12
 sleep_after_secs = 120
+talk = true                     # cuenta en un globo cuando un agente pide permiso, termina o se traba
+alerts = true                   # con nictalope atrás, el ícono del Dock salta cuando un agente pide permiso
 
 # Dibuja tu propia mascota: cada letra es un pixel, '.' es transparente.
 # [[pet.custom]]

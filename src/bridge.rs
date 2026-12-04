@@ -307,6 +307,17 @@ fn send(event: &str, payload: Value, wait: bool) -> Option<String> {
     Some(answer.trim().to_string()).filter(|a| !a.is_empty())
 }
 
+/// Sends a Claude-style hook event from inside a pane without waiting for an answer (the demo agent).
+pub fn notify_event(event: &str, payload: Value) {
+    let _ = send(event, payload, false);
+}
+
+/// Sends a `PermissionRequest` and waits for the sidebar decision. `None` if nictalope is not
+/// reachable or nobody answered (the approvals tray is off).
+pub fn ask_permission(payload: Value) -> Option<String> {
+    send("PermissionRequest", payload, true)
+}
+
 /// `nictalope hook [--agent <x>] <Event>`: invoked by agent hooks (defaults to Claude).
 /// The adapter translates the event into Claude's vocabulary and the sidebar decision into the
 /// output format expected by that agent. Always exits 0 so the agent is never blocked if nictalope
