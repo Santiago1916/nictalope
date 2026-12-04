@@ -130,7 +130,7 @@ impl App {
             });
             ui.label(RichText::new(body).size(10.5).color(self.ui.muted));
             ui.add_space(4.0);
-            let btn = egui::Button::new(RichText::new(t("layout.open")).size(11.5).color(self.ui.bg))
+            let btn = egui::Button::new(RichText::new(t("layout.open")).size(11.5).color(crate::ui_kit::ink_on(self.ui.accent)))
                 .fill(self.ui.accent)
                 .min_size(vec2(ui.available_width(), 22.0));
             if ui.add(btn).clicked() {

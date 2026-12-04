@@ -279,7 +279,7 @@ impl App {
         painter.rect_stroke(rect.shrink(0.5), r, Stroke::new(1.2, self.ui.accent), egui::StrokeKind::Inside);
         let c = rect.left_top() + vec2(12.0, 29.0);
         painter.circle_filled(c, 5.5, self.ui.accent);
-        painter.text(c, Align2::CENTER_CENTER, "✓", FontId::proportional(8.5), self.ui.bg);
+        painter.text(c, Align2::CENTER_CENTER, "✓", FontId::proportional(8.5), crate::ui_kit::ink_on(self.ui.accent));
     }
 
     /// Barra de los paneles elegidos, arriba de la lista del sidebar.
@@ -308,9 +308,10 @@ impl App {
                 });
             });
             ui.add_space(4.0);
-            let btn = egui::Button::new(RichText::new(t("broadcast.send_btn")).size(11.5).color(self.ui.bg))
-                .fill(self.ui.accent)
-                .min_size(vec2(ui.available_width(), 22.0));
+            let btn =
+                egui::Button::new(RichText::new(t("broadcast.send_btn")).size(11.5).color(crate::ui_kit::ink_on(self.ui.accent)))
+                    .fill(self.ui.accent)
+                    .min_size(vec2(ui.available_width(), 22.0));
             if ui.add(btn).clicked() {
                 send = true;
             }
@@ -446,8 +447,10 @@ impl App {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let btn = egui::Button::new(RichText::new(tf("broadcast.ok", &[("n", &n)])).size(12.0).color(self.ui.bg))
-                        .fill(accent);
+                    let btn = egui::Button::new(
+                        RichText::new(tf("broadcast.ok", &[("n", &n)])).size(12.0).color(crate::ui_kit::ink_on(accent)),
+                    )
+                    .fill(accent);
                     if ui.add(btn).clicked() {
                         send = true;
                     }

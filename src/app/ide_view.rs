@@ -224,7 +224,7 @@ impl App {
         let total = self.ide.queue.iter().filter(|p| p.pane == pane).count();
         let name = self.display_name(pane);
         let c = &self.ui;
-        let (text, muted, accent, surface, bg) = (c.text, c.muted, c.accent, c.surface, c.bg);
+        let (text, muted, accent, surface) = (c.text, c.muted, c.accent, c.surface);
         let (green, red) = (self.theme.ansi[2], self.theme.ansi[1]);
         let mut decision = None;
 
@@ -257,7 +257,8 @@ impl App {
                 kit.hint(ui, t("ide.hint"));
             },
             |ui| {
-                let ok = egui::Button::new(RichText::new(t("ide.accept")).size(13.0).color(bg)).fill(green);
+                let ok =
+                    egui::Button::new(RichText::new(t("ide.accept")).size(13.0).color(crate::ui_kit::ink_on(green))).fill(green);
                 if ui.add(ok).clicked() {
                     decision = Some(true);
                 }

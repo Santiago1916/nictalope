@@ -118,6 +118,7 @@ impl App {
         self.attempts_card(ui);
         self.picked_bar(ui);
 
+        let stuck_color = self.kit().stuck;
         let q = self.search.to_lowercase();
         entries.retain(|e| {
             let pass = match self.filter {
@@ -316,7 +317,7 @@ impl App {
                                 egui::Align2::LEFT_TOP,
                                 label,
                                 FontId::proportional(10.5),
-                                ui_kit::STUCK_AMBER,
+                                stuck_color,
                             );
                         }
                         painter.text(

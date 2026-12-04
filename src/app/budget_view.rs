@@ -9,10 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Alto extra de la tarjeta con la fila del presupuesto.
 pub(super) const BUDGET_ROW: f32 = 18.0;
-/// El mismo naranja de advertencia que las cuotas y el contexto.
-const WARN: Color32 = Color32::from_rgb(255, 170, 90);
-/// El rojo de «Denegar» en la bandeja.
-const HELD: Color32 = Color32::from_rgb(255, 120, 120);
 /// Lo que se suma con un clic (USD).
 const STEPS: [f64; 3] = [1.0, 5.0, 10.0];
 
@@ -175,7 +171,7 @@ impl App {
     /// La marca «presupuesto agotado» de un pedido retenido.
     pub(super) fn budget_tray_tag(&self, ui: &mut egui::Ui, pane: PaneId) {
         let Some((cost, limit)) = self.budget_numbers(pane) else { return };
-        ui.label(RichText::new(t("budget.held_tag")).size(10.5).strong().color(HELD)).on_hover_text(format!(
+        ui.label(RichText::new(t("budget.held_tag")).size(10.5).strong().color(self.kit().danger)).on_hover_text(format!(
             "{}\n{}",
             tf("budget.held_hint", &[("cost", &usd(cost)), ("limit", &usd(limit))]),
             t("budget.turn_note")
@@ -215,13 +211,18 @@ impl App {
         let painter = ui.painter().clone();
         let radius = CornerRadius::same(self.cfg.ui.corner_radius);
         let (glyph, key, color) = match level {
-            Level::Warn => ("◔", "budget.row", WARN),
-            Level::Held => ("⛔", "budget.row", HELD),
+            Level::Warn => ("◔", "budget.row", self.kit().warn),
+            Level::Held => ("⛔", "budget.row", self.kit().danger),
             Level::Released => ("○", "budget.row_released", self.ui.muted),
             Level::Off | Level::Under => return None,
         };
         if level == Level::Held {
-            painter.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, HELD.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+            painter.rect_stroke(
+                rect.shrink(0.5),
+                radius,
+                Stroke::new(1.0, self.kit().danger.gamma_multiply(0.7)),
+                egui::StrokeKind::Inside,
+            );
         }
         let y = rect.bottom() - below - BUDGET_ROW + 1.0;
         let text = tf(key, &[("cost", &usd(cost)), ("limit", &usd(limit))]);
@@ -257,15 +258,17 @@ impl App {
             (t("budget.continue").to_string(), BudgetAct::Release(id), t("budget.continue_hint").to_string()),
             (tf("budget.raise", &[("n", &amount(STEPS[0]))]), BudgetAct::Raise(id, STEPS[0]), String::new()),
         ];
+        // Texto de los botones: el que se lea sobre el rojo del tema (blanco en los claros).
+        let ink = crate::ui_kit::ink_on(self.kit().danger);
         for (i, (label, a, tip)) in buttons.into_iter().enumerate() {
-            let galley = painter.layout_no_wrap(label, FontId::proportional(10.5), self.ui.bg);
+            let galley = painter.layout_no_wrap(label, FontId::proportional(10.5), ink);
             let size = galley.size() + vec2(12.0, 2.0);
             let btn = Rect::from_min_size(egui::pos2(right - size.x, y - 1.0), size);
             right = btn.left() - 4.0;
             let resp = ui.interact(btn, Id::unique(("budget-btn", id, i)), Sense::click());
-            let fill = if resp.hovered() { HELD } else { HELD.gamma_multiply(0.8) };
+            let fill = if resp.hovered() { self.kit().danger } else { self.kit().danger.gamma_multiply(0.8) };
             painter.rect_filled(btn, CornerRadius::same(4), fill);
-            painter.galley(btn.center() - galley.size() / 2.0, galley, self.ui.bg);
+            painter.galley(btn.center() - galley.size() / 2.0, galley, ink);
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
             let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
             if resp.clicked() {
@@ -283,8 +286,8 @@ impl App {
             None => format!("${cost:.2} ·"),
         };
         let color = match level {
-            Level::Held => HELD,
-            Level::Warn => WARN,
+            Level::Held => self.kit().danger,
+            Level::Warn => self.kit().warn,
             _ => self.ui.muted,
         };
         RichText::new(text).size(11.0).color(color)

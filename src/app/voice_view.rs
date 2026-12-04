@@ -301,10 +301,11 @@ impl App {
                 }
 
                 ui.horizontal(|ui| {
+                    let kit = self.kit();
                     let (label, fill, fg) = if listening {
-                        (format!("● {}", t("voice.stop_mic")), self.kit().danger, Color32::WHITE)
+                        (format!("● {}", t("voice.stop_mic")), kit.danger, crate::ui_kit::ink_on(kit.danger))
                     } else {
-                        (format!("◎ {}", t("voice.start_mic")), self.ui.accent, Color32::from_rgb(5, 46, 22))
+                        (format!("◎ {}", t("voice.start_mic")), kit.accent, kit.on_accent)
                     };
                     if ui.add(egui::Button::new(RichText::new(label).color(fg)).fill(fill).min_size(vec2(150.0, 32.0))).clicked()
                     {

@@ -202,14 +202,17 @@ impl App {
         let p = ui.painter_at(rect);
         let plot = Rect::from_min_max(rect.min + vec2(52.0, 8.0), rect.max - vec2(4.0, 22.0));
         let fmt = |v: f64| if by_cost { money(v) } else { tokens(v as u64) };
-        // Guías horizontales con su valor.
-        for i in 0..=3 {
-            let y = plot.bottom() - plot.height() * i as f32 / 3.0;
+        // Guías horizontales en valores redondos ($0.05, $0.10…), y el tope del eje en la última.
+        let step = nice_step(max / 3.0);
+        let lines = (max / step).ceil().max(1.0) as usize;
+        let top = step * lines as f64;
+        for i in 0..=lines {
+            let y = plot.bottom() - plot.height() * i as f32 / lines as f32;
             p.hline(plot.x_range(), y, Stroke::new(1.0, c.muted.gamma_multiply(0.15)));
             p.text(
                 egui::pos2(plot.left() - 6.0, y),
                 Align2::RIGHT_CENTER,
-                fmt(max * i as f64 / 3.0),
+                fmt(step * i as f64),
                 FontId::proportional(10.0),
                 c.muted,
             );
@@ -223,7 +226,7 @@ impl App {
         for (i, (day, t, cost)) in r.days.iter().enumerate() {
             let v = value(t, *cost);
             let x = plot.left() + slot * (i as f32 + 0.5);
-            let h = if max > 0.0 { (v / max) as f32 * plot.height() } else { 0.0 };
+            let h = if top > 0.0 { (v / top) as f32 * plot.height() } else { 0.0 };
             let bar = Rect::from_min_max(
                 egui::pos2(x - bar_w / 2.0, plot.bottom() - h.max(if v > 0.0 { 1.5 } else { 0.0 })),
                 egui::pos2(x + bar_w / 2.0, plot.bottom()),
@@ -235,7 +238,8 @@ impl App {
                 tip = Some((*day, *t, *cost));
             }
             p.rect_filled(bar, CornerRadius::same(2), if hovered { lift(c.accent, 0.15) } else { c.accent });
-            if i % label_every == 0 || i + 1 == n {
+            // El último día siempre lleva fecha; la anterior regular se salta si quedaría pegada.
+            if i + 1 == n || (i % label_every == 0 && n - 1 - i >= label_every) {
                 let (_, m, d) = metrics::civil_from_days(*day);
                 p.text(
                     egui::pos2(x, plot.bottom() + 4.0),
@@ -345,4 +349,31 @@ fn tokens(n: u64) -> String {
 fn duration(secs: i64) -> String {
     let m = (secs.max(0) + 59) / 60;
     if m >= 60 { format!("{} h {:02} min", m / 60, m % 60) } else { format!("{m} min") }
+}
+
+/// Un paso redondo (1, 2 o 5 × 10ⁿ) cercano a `raw`, para que las guías del gráfico caigan en
+/// valores legibles en vez de tercios del máximo ($0.03, $0.06…).
+fn nice_step(raw: f64) -> f64 {
+    if !raw.is_finite() || raw <= 0.0 {
+        return 1.0;
+    }
+    let mag = 10f64.powf(raw.log10().floor());
+    let norm = raw / mag;
+    [1.0, 2.0, 5.0, 10.0].into_iter().find(|&f| norm <= f + 1e-9).unwrap_or(10.0) * mag
+}
+
+#[cfg(test)]
+mod nice_step_tests {
+    use super::nice_step;
+
+    #[test]
+    fn las_guias_caen_en_valores_redondos() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(nice_step(0.08 / 3.0), 0.05));
+        assert!(close(nice_step(80_400.0 / 3.0), 50_000.0));
+        assert!(close(nice_step(1.0), 1.0));
+        assert!(close(nice_step(1.5), 2.0));
+        assert!(close(nice_step(0.0), 1.0));
+        assert!(close(nice_step(f64::NAN), 1.0));
+    }
 }

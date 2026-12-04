@@ -130,7 +130,7 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = if d.workflow.confirm { t("wf.write") } else { t("wf.run") };
-                let btn = egui::Button::new(RichText::new(ok).size(12.0).color(self.ui.bg)).fill(accent);
+                let btn = egui::Button::new(RichText::new(ok).size(12.0).color(crate::ui_kit::ink_on(accent))).fill(accent);
                 // Enter se consume: si no, también llegaría al panel, que recupera el foco en este cuadro.
                 let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
                 if ui.add(btn).clicked() || enter {

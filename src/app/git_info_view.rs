@@ -150,7 +150,7 @@ impl App {
         if let Some(pr) = &g.pr {
             let (mark, color) = match pr.checks {
                 Checks::Pass => (" ✓", self.ui.done),
-                Checks::Fail => (" ✗", ui_kit::FAIL_RED),
+                Checks::Fail => (" ✗", self.kit().danger),
                 Checks::Pending => (" ●", self.ui.working),
                 Checks::None => ("", self.ui.accent),
             };

@@ -90,8 +90,8 @@ mod workflow_view;
 
 use dev_view::has_demo_env;
 use helpers::{
-    build_keymap, clean_title, fmt_age, hyperlink_at, install_fonts, is_shell, leaves, lift, luminance, notify_done, short_path,
-    spawn_bg_watcher, truncate, until,
+    build_keymap, clean_title, fit_tail, fmt_age, folder_name, hyperlink_at, install_fonts, is_shell, leaves, lift, luminance,
+    notify_done, short_path, spawn_bg_watcher, text_width, truncate, until,
 };
 pub use helpers::{fmt_tokens, write_bmp};
 
@@ -142,12 +142,15 @@ struct Ui {
 impl Ui {
     fn from_config(cfg: &Config) -> Self {
         let c = &cfg.colors;
+        let (bg, surface) = (hex(&c.ui_background), hex(&c.ui_surface));
         Self {
-            bg: hex(&c.ui_background),
-            chrome: crate::translucency::chrome_fill(hex(&c.ui_background), &cfg.window),
-            surface: hex(&c.ui_surface),
+            bg,
+            chrome: crate::translucency::chrome_fill(bg, &cfg.window),
+            surface,
             text: hex(&c.ui_text),
-            muted: hex(&c.ui_muted),
+            // El texto secundario de varios temas (el color de comentarios: nord, dracula, tokyo-night…)
+            // quedaba en 2:1 sobre las tarjetas; se aclara u oscurece lo justo para leerse.
+            muted: crate::ui_kit::readable_on(hex(&c.ui_muted), &[bg, surface], crate::ui_kit::MIN_TEXT_CONTRAST),
             accent: hex(&c.accent),
             working: hex(&c.working),
             waiting: hex(&c.waiting),
@@ -1450,7 +1453,7 @@ impl App {
         if !title.is_empty() {
             return title;
         }
-        proc.and_then(|x| x.cwd.as_ref()).map(|c| short_path(c)).unwrap_or_else(|| "shell".into())
+        proc.and_then(|x| x.cwd.as_ref()).map(|c| folder_name(c)).unwrap_or_else(|| "shell".into())
     }
 
     /// Intensidad del pulso para el estado Working (1.0 = sin animación).

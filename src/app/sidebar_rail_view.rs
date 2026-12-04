@@ -287,7 +287,7 @@ impl App {
         let k = self.kit();
         match s {
             RailState::Permission => k.danger,
-            RailState::Stuck => ui_kit::STUCK_AMBER,
+            RailState::Stuck => k.stuck,
             RailState::Waiting => self.ui.waiting,
             RailState::Done => self.ui.done,
             RailState::ContextHigh => k.warn,
@@ -487,7 +487,7 @@ impl App {
             painter.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.2, self.ui.accent), egui::StrokeKind::Inside);
             let m = c + vec2(-AVATAR * 0.75, AVATAR * 0.75);
             painter.circle_filled(m, 5.0, self.ui.accent);
-            painter.text(m, Align2::CENTER_CENTER, "✓", FontId::proportional(8.0), self.ui.bg);
+            painter.text(m, Align2::CENTER_CENTER, "✓", FontId::proportional(8.0), crate::ui_kit::ink_on(self.ui.accent));
         }
 
         let resp = resp.on_hover_ui(|ui| {

@@ -417,7 +417,7 @@ impl App {
                     ui.add_space(4.0);
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(t("remote.start")).color(Color32::from_rgb(5, 46, 22)))
+                            egui::Button::new(RichText::new(t("remote.start")).color(self.kit().on_accent))
                                 .fill(self.ui.accent)
                                 .min_size(vec2(140.0, 32.0)),
                         )

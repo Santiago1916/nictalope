@@ -321,7 +321,8 @@ impl App {
             ui,
             |ui| {
                 egui::ScrollArea::vertical().id_salt("schedule-body").auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_max_width(980.0);
+                    // Tope de lectura cómoda, pero nunca más ancho que la ventana (si no, el texto se corta).
+                    ui.set_max_width(ui.available_width().min(980.0));
                     self.awake_section(ui, &mut set_mode);
                     ui.add_space(18.0);
                     self.schedule_section(ui, &entries, &mut run_now, &mut open_config);

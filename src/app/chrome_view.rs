@@ -207,11 +207,25 @@ impl App {
                     let gh = prof.and_then(|x| x.github_user.as_deref()).map(|u| format!(" · gh {u}")).unwrap_or_default();
                     kit.chip(ui, &format!("{name}{gh}"), color);
                 }
+                // Lo de la derecha se dibuja después y encima: la ruta usa solo lo que dejó libre en el
+                // cuadro anterior y, si no entra, pierde el principio (lo útil es el final).
+                let right_id = Id::unique("status-right-w");
+                let right_w = ui.ctx().data(|d| d.get_temp::<f32>(right_id)).unwrap_or(0.0);
+                let fg = proc.and_then(|x| x.foreground.clone()).map(|fg| format!("· {fg}"));
                 if let Some(cwd) = proc.and_then(|x| x.cwd.as_ref()) {
-                    ui.label(small(short_path(cwd)));
+                    let font = FontId::proportional(ui_kit::TEXT_SMALL);
+                    let gap = ui.spacing().item_spacing.x;
+                    let fg_w = fg.as_ref().map(|f| text_width(ui, f, &font) + gap).unwrap_or(0.0);
+                    let room = (ui.available_width() - right_w - fg_w - 16.0).max(48.0);
+                    let full = short_path(cwd);
+                    let shown = fit_tail(ui, &full, &font, room);
+                    let resp = ui.label(small(shown.clone()));
+                    if shown != full {
+                        resp.on_hover_text(full);
+                    }
                 }
-                if let Some(fg) = proc.and_then(|x| x.foreground.clone()) {
-                    ui.label(small(format!("· {fg}")));
+                if let Some(fg) = fg {
+                    ui.label(small(fg));
                 }
                 self.plugin_segments(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -381,6 +395,8 @@ impl App {
                     if let Some(e) = &self.error {
                         kit.error(ui, e);
                     }
+                    let used = ui.min_rect().width();
+                    ui.ctx().data_mut(|d| d.insert_temp(right_id, used));
                 });
             });
         }

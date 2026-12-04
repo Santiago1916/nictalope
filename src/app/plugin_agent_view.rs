@@ -128,7 +128,7 @@ impl App {
         let label = if f.label.trim().is_empty() { t("plugin.output_open").to_string() } else { f.label.clone() };
         let screen = ui.ctx().content_rect();
         let width = 340.0_f32.min(screen.width() - 24.0);
-        let (text, muted, accent, bg) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.bg);
+        let (text, muted, accent) = (self.ui.text, self.ui.muted, self.ui.accent);
         let mut open = false;
         let mut close = false;
         egui::Area::new(Id::unique("plugin-found"))
@@ -163,7 +163,8 @@ impl App {
                         let from = tf("plugin.output_from", &[("plugin", &f.plugin), ("dir", &folder)]);
                         ui.add(egui::Label::new(RichText::new(from).size(10.5).color(muted)).truncate());
                         ui.add_space(6.0);
-                        let btn = egui::Button::new(RichText::new(&label).size(12.0).color(bg)).fill(accent);
+                        let btn =
+                            egui::Button::new(RichText::new(&label).size(12.0).color(crate::ui_kit::ink_on(accent))).fill(accent);
                         if ui.add(btn).on_hover_text(f.path.to_string_lossy()).clicked() {
                             open = true;
                         }

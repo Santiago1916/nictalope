@@ -210,7 +210,7 @@ impl App {
                             .inner_margin(Margin::same(8))
                             .outer_margin(Margin { left: gutter.min(120.0) as i8, right: 12, top: 4, bottom: 6 })
                             .show(ui, |ui| {
-                                ui.set_max_width(560.0);
+                                ui.set_max_width(ui.available_width().min(560.0));
                                 let d = r.draft.as_mut().expect("draft");
                                 let edit = ui.add(
                                     egui::TextEdit::multiline(&mut d.2)

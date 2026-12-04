@@ -6,8 +6,6 @@ use super::*;
 use crate::stuck::{Kind, Monitor, Stuck};
 use std::collections::HashSet;
 
-use crate::ui_kit::STUCK_AMBER;
-
 #[derive(Default)]
 pub(super) struct StuckWatch {
     monitor: Option<Monitor>,
@@ -110,7 +108,7 @@ impl App {
         if self.stuck_of(id).is_none() {
             return;
         }
-        if ui.button(RichText::new(t("stuck.see")).color(STUCK_AMBER)).clicked() {
+        if ui.button(RichText::new(t("stuck.see")).color(self.kit().stuck)).clicked() {
             *out = Some(StuckAct::Detail(id));
             ui.close();
         }
@@ -158,12 +156,11 @@ impl App {
         let mut act = None;
         let mut close = false;
         let mut go = false;
-        let frame = self.modal_frame(false).stroke(Stroke::new(1.0, STUCK_AMBER.gamma_multiply(0.7)));
+        let amber = self.kit().stuck;
+        let frame = self.modal_frame(false).stroke(Stroke::new(1.0, amber.gamma_multiply(0.7)));
         let resp = egui::Modal::new(Id::unique("stuck-detail")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
-            ui.label(
-                ui_kit::bold(format!("⚠ {}", tf("stuck.title", &[("name", &name)])), ui_kit::TEXT_HEADING).color(STUCK_AMBER),
-            );
+            ui.label(ui_kit::bold(format!("⚠ {}", tf("stuck.title", &[("name", &name)])), ui_kit::TEXT_HEADING).color(amber));
             ui.label(RichText::new(stuck_label(&s)).size(11.5).color(self.ui.muted));
             ui.add_space(8.0);
             let detail = stuck_detail(&s, self.cfg.secrets.mask);

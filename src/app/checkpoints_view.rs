@@ -353,8 +353,8 @@ impl App {
         // Solo con la confirmación abierta (canonicaliza las carpetas de los paneles).
         let blocker = self.checkpoints_blocker().map(|id| self.display_name(id));
         let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
-        let danger = Color32::from_rgb(255, 120, 120);
-        let amber = crate::ui_kit::STUCK_AMBER;
+        let kit = self.kit();
+        let (danger, amber, green) = (kit.danger, kit.stuck, kit.ok);
         let enabled = self.cfg.checkpoints.enabled;
         let radius = CornerRadius::same(self.cfg.ui.corner_radius.max(6));
         let mut act = None;
@@ -373,7 +373,7 @@ impl App {
             let max = (ui.ctx().content_rect().height() - 240.0).max(180.0);
             egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]).show(ui, |ui| {
                 if let Some(p) = &v.confirm {
-                    Self::checkpoint_confirm(ui, p, blocker.as_deref(), (text, muted, danger, amber));
+                    Self::checkpoint_confirm(ui, p, blocker.as_deref(), (text, muted, danger, amber, green));
                     return;
                 }
                 match &v.points {
@@ -429,7 +429,9 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if let Some(p) = &v.confirm {
-                    let ok = egui::Button::new(RichText::new(t("checkpoints.ok")).size(12.0).color(self.ui.bg)).fill(danger);
+                    let ok =
+                        egui::Button::new(RichText::new(t("checkpoints.ok")).size(12.0).color(crate::ui_kit::ink_on(danger)))
+                            .fill(danger);
                     if ui.add_enabled(!v.busy && !p.changes.is_empty() && blocker.is_none(), ok).clicked() {
                         act = Some(CpAct::Restore);
                     }
@@ -488,8 +490,13 @@ impl App {
     }
 
     /// La confirmación: qué archivos cambian, se crean o se borran, y los comandos tal cual.
-    fn checkpoint_confirm(ui: &mut egui::Ui, p: &Preview, blocker: Option<&str>, colors: (Color32, Color32, Color32, Color32)) {
-        let (text, muted, danger, amber) = colors;
+    fn checkpoint_confirm(
+        ui: &mut egui::Ui,
+        p: &Preview,
+        blocker: Option<&str>,
+        colors: (Color32, Color32, Color32, Color32, Color32),
+    ) {
+        let (text, muted, danger, amber, green) = colors;
         let title = tf("checkpoints.confirm_title", &[("n", &p.target.n.to_string()), ("time", &when(p.target.time))]);
         ui.label(RichText::new(title).size(13.5).strong().color(text));
         if !p.target.prompt.is_empty() {
@@ -506,7 +513,7 @@ impl App {
         }
         let groups = [
             (ChangeKind::Modify, "checkpoints.modify", "~", amber),
-            (ChangeKind::Create, "checkpoints.create", "+", Color32::from_rgb(110, 200, 130)),
+            (ChangeKind::Create, "checkpoints.create", "+", green),
             (ChangeKind::Delete, "checkpoints.delete", "−", danger),
         ];
         for (kind, key, sign, color) in groups {
