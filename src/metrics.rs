@@ -685,7 +685,7 @@ pub fn root_label(cfg: &Config, root: &str) -> String {
 }
 
 pub fn index_path() -> PathBuf {
-    crate::config::data_dir().join("metrics-index.json")
+    crate::paths::data_dir().join("metrics-index.json")
 }
 
 // ------------------------------------------------------------------ hilo indexador

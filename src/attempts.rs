@@ -378,7 +378,7 @@ impl AttemptSet {
 
 /// Dónde se guardan los grupos de intentos.
 pub fn store_path() -> PathBuf {
-    crate::config::data_dir().join("attempts.json")
+    crate::paths::data_dir().join("attempts.json")
 }
 
 /// Guarda los grupos (escritura atómica y privada: lleva rutas y prompts).

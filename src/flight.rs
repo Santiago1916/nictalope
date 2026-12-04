@@ -1089,7 +1089,7 @@ pub fn current_run(live: Option<&Live>) -> Option<Ms> {
 
 /// La carpeta donde se guardan los registros.
 pub fn dir() -> PathBuf {
-    crate::config::data_dir().join("flight")
+    crate::paths::data_dir().join("flight")
 }
 
 #[cfg(test)]

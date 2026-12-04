@@ -273,7 +273,7 @@ pub enum Trust {
 
 /// Archivos confiados: ruta del `.nictalope.toml` → hash del contenido que viste.
 pub fn trust_path() -> PathBuf {
-    crate::config::data_dir().join("trusted-layouts.json")
+    crate::paths::data_dir().join("trusted-layouts.json")
 }
 
 fn read_store(store: &Path) -> BTreeMap<String, String> {

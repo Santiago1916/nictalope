@@ -351,7 +351,7 @@ pub fn dir() -> PathBuf {
 }
 
 fn approvals_path() -> PathBuf {
-    crate::config::data_dir().join("plugins-approved.json")
+    crate::paths::data_dir().join("plugins-approved.json")
 }
 
 /// Plugins aprobados: nombre → sha256 de su carpeta al aprobarlo.
@@ -1286,7 +1286,7 @@ fn cli_add(src: &str, yes: bool) -> i32 {
     }
     let mut cloned = None;
     let source = if is_git_url(src) {
-        let tmp = crate::config::data_dir().join("plugins-tmp").join(uuid::Uuid::new_v4().simple().to_string());
+        let tmp = crate::paths::data_dir().join("plugins-tmp").join(uuid::Uuid::new_v4().simple().to_string());
         let _ = std::fs::create_dir_all(tmp.parent().unwrap_or(&tmp));
         println!("Clonando {src}…");
         let ok = std::process::Command::new("git")

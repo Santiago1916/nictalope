@@ -597,14 +597,6 @@ pub fn config_path() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".config/nictalope/config.toml")
 }
 
-/// Carpeta de estado (`NICTALOPE_DATA_DIR` o ~/Library/Application Support/nictalope).
-pub fn data_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("NICTALOPE_DATA_DIR") {
-        return PathBuf::from(p);
-    }
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("nictalope")
-}
-
 /// Carga la config. Si no existe, escribe la plantilla comentada.
 /// `theme_preview` aplica un tema en memoria (vista previa) por encima del `theme` del archivo.
 pub fn load(theme_preview: Option<&str>) -> Result<Config, String> {

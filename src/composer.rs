@@ -232,7 +232,7 @@ pub struct History {
 }
 
 fn history_path() -> PathBuf {
-    config::data_dir().join("prompt-history.json")
+    crate::paths::data_dir().join("prompt-history.json")
 }
 
 impl History {

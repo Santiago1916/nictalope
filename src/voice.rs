@@ -708,7 +708,7 @@ pub fn transcribe_file(path: &std::path::Path, locale: &str) -> Result<String, S
 /// macOS TCC prompts cleanly when launched via LaunchServices (`open -n -W -g`).
 #[cfg(target_os = "macos")]
 fn ensure_macos_voice_helper() -> Result<std::path::PathBuf, String> {
-    let base = crate::config::data_dir().join("voice");
+    let base = crate::paths::data_dir().join("voice");
     let app = base.join("NictalopeVoice.app");
     let contents = app.join("Contents");
     let macos = contents.join("MacOS");

@@ -76,6 +76,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | Archivo | Qué hace |
 |---|---|
 | `src/config.rs` | Esquema y plantilla de `config.toml`, comprobación de permisos en Unix y recarga en caliente con `notify`. |
+| `src/paths.rs` | Dónde guarda Níctalope sus propios archivos: `paths::data_dir()` (o `NICTALOPE_DATA_DIR`). La ruta de `config.toml` sigue en `config.rs`. |
 | `src/settings.rs` | Diseños completos (`Look`), previsualización reversible y escritura selectiva en `config.toml` con `toml_edit`. |
 | `src/themes.rs` | Paletas de color incluidas. |
 | `src/state.rs` | Persistencia atómica (`0600`) de `state.json` y comandos para retomar conversaciones al reabrir. |
@@ -218,7 +219,7 @@ Con `[daemon] enabled = true` (macOS y Linux), `nictalope daemon run` es dueño 
 - **Configuración** (`~/.config/nictalope/` en macOS y Linux, `%APPDATA%\nictalope\` en Windows, o `NICTALOPE_CONFIG`):
   - `config.toml` (plantilla comentada; `⚙ Ajustes` edita claves puntuales con `toml_edit` sin borrar comentarios) y `mcp.toml`.
   - `prompts/*.md`, `workflows/*.toml` y `plugins/<nombre>/plugin.toml`.
-- **Datos y estado** (`~/Library/Application Support/nictalope/` en macOS, `$XDG_DATA_HOME/nictalope` en Linux, `%APPDATA%\nictalope` en Windows, o `NICTALOPE_DATA_DIR`; escritura atómica `tmp + rename` con permisos `0600` en Unix):
+- **Datos y estado** (`paths::data_dir()`: `~/Library/Application Support/nictalope/` en macOS, `$XDG_DATA_HOME/nictalope` en Linux, `%APPDATA%\nictalope` en Windows, o `NICTALOPE_DATA_DIR`; escritura atómica `tmp + rename` con permisos `0600` en Unix):
   - `state.json` (cada 3 s si cambió y al salir), `updates.json`, `attempts.json` (grupos de intentos), historial del compositor (`prompt-history.json`) y aprobaciones SHA-256 de plugins y `.nictalope.toml` (`plugins-approved.json`, `trusted-layouts.json`).
   - `daemon/` (si el daemon está prendido): socket y clave (`0600`, carpeta `0700`), candado y `daemon.log`.
   - `secrets.json` (solo nombres y notas; los secretos viven en el llavero del sistema vía `keyring`).

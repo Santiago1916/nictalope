@@ -140,7 +140,7 @@ pub fn inject(command: &str, servers: &[McpServer], profile: Option<&str>) -> In
                 inj.servers.push(s.name.clone());
             }
             let json = serde_json::json!({ "mcpServers": map });
-            let dir = crate::config::data_dir().join("mcp");
+            let dir = crate::paths::data_dir().join("mcp");
             let file = dir.join(format!("claude-{}.json", profile.unwrap_or("default")));
             crate::state::write_private(&file, &serde_json::to_string_pretty(&json).unwrap_or_default());
             inj.command = format!("{command} --mcp-config {}", shell_quote(&file.to_string_lossy()));

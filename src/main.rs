@@ -43,6 +43,7 @@ mod osc_notify;
 mod palette;
 mod pane;
 mod pasted_images;
+mod paths;
 mod pet;
 mod platform;
 mod plugin_files;

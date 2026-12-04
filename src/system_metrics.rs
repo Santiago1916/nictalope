@@ -133,7 +133,7 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn start(wake: Waker, initial_inputs: Vec<PaneInput>) -> Self {
-        let data_dir = crate::config::data_dir();
+        let data_dir = crate::paths::data_dir();
         let inputs = Arc::new(Mutex::new(initial_inputs));
         let snapshot =
             Arc::new(Mutex::new(SystemSnapshot { data_dir: data_dir.clone(), scanning_disk: true, ..Default::default() }));

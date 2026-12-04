@@ -60,7 +60,7 @@ struct Cache {
 }
 
 fn cache_path() -> PathBuf {
-    crate::config::data_dir().join("updates.json")
+    crate::paths::data_dir().join("updates.json")
 }
 
 fn load_cache() -> Cache {
@@ -321,7 +321,7 @@ struct StageDir(PathBuf);
 
 impl StageDir {
     fn new() -> Result<Self, String> {
-        let base = crate::config::data_dir().join("updates");
+        let base = crate::paths::data_dir().join("updates");
         fs::create_dir_all(&base).map_err(|e| format!("no se pudo crear la carpeta de descargas: {e}"))?;
         let stage = base.join(format!("stage-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&stage).map_err(|e| format!("no se pudo crear la carpeta temporal: {e}"))?;

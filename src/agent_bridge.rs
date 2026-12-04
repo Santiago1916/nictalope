@@ -156,7 +156,7 @@ impl AgentBridge for Claude {
         program == "claude"
     }
     fn launch(&self, command: &str, exe: &str, _cwd: Option<&Path>) -> Option<Launch> {
-        let path = crate::config::data_dir().join("hooks/claude-settings.json");
+        let path = crate::paths::data_dir().join("hooks/claude-settings.json");
         let json = crate::bridge::claude_settings(exe);
         crate::state::write_private(&path, &serde_json::to_string_pretty(&json).ok()?);
         let command = format!("{command} --settings {}", crate::mcp::shell_quote(&path.to_string_lossy()));
@@ -445,7 +445,7 @@ pub fn agy_hooks_dir() -> PathBuf {
     let root = if cfg!(target_os = "macos") {
         std::env::temp_dir()
     } else {
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(crate::config::data_dir)
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(crate::paths::data_dir)
     };
     root.join("nictalope-hooks")
 }
@@ -652,7 +652,7 @@ impl AgentBridge for Agy {
 pub struct OpenCode;
 
 pub fn opencode_plugin_dir() -> PathBuf {
-    crate::config::data_dir().join("hooks/opencode")
+    crate::paths::data_dir().join("hooks/opencode")
 }
 
 /// El plugin: API V2 (`setup`) y, para versiones viejas, la V1 (`server`). Solo depende de Node/Bun.
