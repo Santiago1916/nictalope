@@ -2,14 +2,15 @@
 //! (RAM, CPU, disk usage of Níctalope and open projects, and session timings).
 //! Toggled from the status bar right next to Browser and Notes.
 
-use std::time::Instant;
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime};
 
 use eframe::egui::{self, Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, vec2};
 
 use crate::i18n::{t, tf};
 use crate::pane::Status;
 use crate::platform;
-use crate::system_metrics::{self, Monitor, PaneInput, SystemSnapshot};
+use crate::system_metrics::{self, Leftover, LeftoverKind, Monitor, PaneInput, SystemSnapshot};
 use crate::ui_kit;
 
 use super::App;
@@ -23,6 +24,20 @@ pub(super) struct SystemMetricsSide {
     last_tick: Instant,
     pub(super) working_secs: f64,
     pub(super) idle_secs: f64,
+    /// What the user asked to clean, waiting for the confirmation.
+    confirm_clean: Option<CleanTarget>,
+}
+
+/// Something the panel can clean, shown in the confirmation before anything is deleted.
+#[derive(Clone, Debug)]
+enum CleanTarget {
+    /// A top-level entry of the data folder (see `system_metrics::CLEANABLE_DATA_ITEMS`).
+    Data {
+        name: String,
+        path: PathBuf,
+        bytes: u64,
+    },
+    Leftover(Leftover),
 }
 
 impl Default for SystemMetricsSide {
@@ -36,6 +51,7 @@ impl Default for SystemMetricsSide {
             last_tick: now,
             working_secs: 0.0,
             idle_secs: 0.0,
+            confirm_clean: None,
         }
     }
 }
@@ -393,20 +409,12 @@ impl App {
                             ui.label(RichText::new(truncate(&label, 22)).size(11.0).color(c.text))
                                 .on_hover_text(entry.path.display().to_string());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if entry.cleanable {
-                                    let btn =
-                                        egui::Button::new(RichText::new(t("sysmetrics.clean")).size(10.0).color(kit.danger))
-                                            .fill(kit.danger.gamma_multiply(0.10))
-                                            .stroke(Stroke::new(1.0, kit.danger.gamma_multiply(0.35)))
-                                            .corner_radius(CornerRadius::same(3));
-                                    if ui
-                                        .add(btn)
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text(t("sysmetrics.clean_tip"))
-                                        .clicked()
-                                    {
-                                        clean_target = Some((entry.name.clone(), entry.path.clone()));
-                                    }
+                                if entry.cleanable && clean_button(ui, &kit, t("sysmetrics.clean_tip")) {
+                                    clean_target = Some(CleanTarget::Data {
+                                        name: entry.name.clone(),
+                                        path: entry.path.clone(),
+                                        bytes: entry.bytes,
+                                    });
                                 }
                                 ui.label(
                                     RichText::new(system_metrics::fmt_bytes(entry.bytes))
@@ -417,6 +425,33 @@ impl App {
                         });
                         paint_bar(ui, inner_w, entry.bytes as f32 / max_d as f32, c.accent.gamma_multiply(0.8), c.surface);
                         ui.add_space(5.0);
+                    }
+                }
+
+                // Leftovers nothing uses any more (old update downloads, browser profiles…).
+                if !snap.leftovers.is_empty() {
+                    ui.add_space(ui_kit::SPACE_S);
+                    kit.hint(ui, t("sysmetrics.leftovers")).on_hover_text(t("sysmetrics.leftovers_tip"));
+                    for l in &snap.leftovers {
+                        ui.horizontal(|ui| {
+                            let label = match l.paths.len() {
+                                1 => l.kind.label().to_string(),
+                                n => format!("{} ({n})", l.kind.label()),
+                            };
+                            ui.label(RichText::new(truncate(&label, 30)).size(11.0).color(c.text))
+                                .on_hover_text(l.paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if clean_button(ui, &kit, t("sysmetrics.leftovers_tip")) {
+                                    clean_target = Some(CleanTarget::Leftover(l.clone()));
+                                }
+                                ui.label(
+                                    RichText::new(system_metrics::fmt_bytes(l.bytes))
+                                        .font(FontId::monospace(10.5))
+                                        .color(c.muted),
+                                );
+                            });
+                        });
+                        ui.add_space(3.0);
                     }
                 }
             });
@@ -441,18 +476,77 @@ impl App {
         if let Some(path) = open_path {
             platform::open(&path.to_string_lossy());
         }
-        if let Some((name, path)) = clean_target {
-            match system_metrics::clean_data_entry(&snap.data_dir, &path) {
-                Ok(freed) => {
-                    self.toast(tf("sysmetrics.cleaned", &[("name", &name), ("size", &system_metrics::fmt_bytes(freed))]));
-                    if let Some(m) = &self.sysmetrics.monitor {
-                        m.request_disk_refresh();
-                    }
+        if clean_target.is_some() {
+            self.sysmetrics.confirm_clean = clean_target;
+        }
+        self.sysmetrics_clean_modal(ui, &snap.data_dir);
+    }
+
+    /// The confirmation before cleaning: what goes, where it is and how much it frees. Nothing is
+    /// deleted until it is confirmed.
+    fn sysmetrics_clean_modal(&mut self, ui: &mut egui::Ui, data_dir: &std::path::Path) {
+        let Some(target) = self.sysmetrics.confirm_clean.take() else { return };
+        let (name, body, paths) = match &target {
+            CleanTarget::Data { name, path, bytes } => {
+                let body = tf("sysmetrics.clean_body", &[("size", &system_metrics::fmt_bytes(*bytes))]);
+                (name.clone(), body, vec![path.clone()])
+            }
+            CleanTarget::Leftover(l) => {
+                let size = system_metrics::fmt_bytes(l.bytes);
+                let body = match l.kind {
+                    LeftoverKind::DaemonLog => tf("sysmetrics.clean_body_log", &[("size", &size)]),
+                    _ => tf("sysmetrics.clean_body_leftovers", &[("n", &l.paths.len().to_string()), ("size", &size)]),
+                };
+                (l.kind.label().to_string(), body, l.paths.clone())
+            }
+        };
+        let kit = self.kit();
+        let title = tf("sysmetrics.clean_title", &[("name", &name)]);
+        let resp = kit.modal(ui.ctx(), egui::Id::unique("sysmetrics-clean-confirm"), true, 440.0, &title, &body, |ui| {
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                for p in &paths {
+                    ui.label(RichText::new(p.display().to_string()).font(FontId::monospace(10.5)).color(kit.muted));
                 }
-                Err(e) => self.toast(tf("sysmetrics.clean_failed", &[("e", &e)])),
+            });
+            ui.add_space(10.0);
+            kit.modal_actions(ui, t("sysmetrics.clean"), true)
+        });
+        let mut choice = resp.inner;
+        if resp.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        match choice {
+            None => self.sysmetrics.confirm_clean = Some(target),
+            Some(false) => {}
+            Some(true) => {
+                let done = match &target {
+                    CleanTarget::Data { path, .. } => system_metrics::clean_data_entry(data_dir, path),
+                    CleanTarget::Leftover(l) => {
+                        system_metrics::clean_leftover(l, data_dir, &std::env::temp_dir(), SystemTime::now())
+                    }
+                };
+                match done {
+                    Ok(freed) => {
+                        self.toast(tf("sysmetrics.cleaned", &[("name", &name), ("size", &system_metrics::fmt_bytes(freed))]));
+                        if let Some(m) = &self.sysmetrics.monitor {
+                            m.request_disk_refresh();
+                        }
+                    }
+                    Err(e) => self.toast(tf("sysmetrics.clean_failed", &[("e", &e)])),
+                }
             }
         }
     }
+}
+
+/// The small red «Clean» button of a row.
+fn clean_button(ui: &mut egui::Ui, kit: &ui_kit::Kit, tip: &str) -> bool {
+    let btn = egui::Button::new(RichText::new(t("sysmetrics.clean")).size(10.0).color(kit.danger))
+        .fill(kit.danger.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0, kit.danger.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(3));
+    ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
 }
 
 fn paint_bar(ui: &mut egui::Ui, width: f32, frac: f32, fill: Color32, track: Color32) {

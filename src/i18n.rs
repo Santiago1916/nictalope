@@ -212,6 +212,12 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("sysmetrics.clean_tip", "Borra solo caché o temporales regenerables de Níctalope", "Deletes only safe, regenerable Níctalope cache/temp files", "Remove apenas cache ou temporários regeneráveis do Níctalope"),
     ("sysmetrics.cleaned", "Limpiado {name} ({size} liberados)", "Cleaned {name} ({size} freed)", "Limpo {name} ({size} liberados)"),
     ("sysmetrics.clean_failed", "No se pudo limpiar: {e}", "Could not clean: {e}", "Não foi possível limpar: {e}"),
+    ("sysmetrics.clean_title", "¿Limpiar {name}?", "Clean {name}?", "Limpar {name}?"),
+    ("sysmetrics.clean_body", "Se borra para siempre ({size}); nictalope lo vuelve a crear cuando lo necesite. No se puede deshacer.", "It is deleted for good ({size}); nictalope creates it again when it needs it. This cannot be undone.", "É apagado para sempre ({size}); o nictalope o cria de novo quando precisar. Não dá para desfazer."),
+    ("sysmetrics.clean_body_log", "Se vacía el registro del daemon ({size}); el daemon sigue escribiendo en él. No se puede deshacer.", "The daemon log is emptied ({size}); the daemon keeps writing to it. This cannot be undone.", "O registro do daemon é esvaziado ({size}); o daemon continua escrevendo nele. Não dá para desfazer."),
+    ("sysmetrics.clean_body_leftovers", "Se borran {n} restos que ya nadie usa ({size}). Antes se comprueba otra vez cada uno. No se puede deshacer.", "{n} leftovers nothing uses any more are deleted ({size}). Each one is checked again first. This cannot be undone.", "São apagados {n} restos que ninguém usa mais ({size}). Cada um é verificado de novo antes. Não dá para desfazer."),
+    ("sysmetrics.leftovers", "Restos temporales", "Leftover temp files", "Restos temporários"),
+    ("sysmetrics.leftovers_tip", "Descargas de actualizaciones a medias, el registro del daemon, perfiles del navegador integrado sin Chromium vivo e índices temporales de puntos de control. Solo aparecen los de más de 1 h.", "Unfinished update downloads, the daemon log, embedded browser profiles whose Chromium is gone, and temporary checkpoint indexes. Only those older than 1 h show up.", "Downloads de atualizações pela metade, o registro do daemon, perfis do navegador integrado sem Chromium vivo e índices temporários de pontos de controle. Só aparecem os com mais de 1 h."),
     ("sysmetrics.none", "Sin datos todavía.", "No data yet.", "Sem dados ainda."),
     (
         "toast.daemon_local",
