@@ -136,15 +136,35 @@ Cómo leerla:
 - La columna «después» se midió antes de un último ajuste: entonces mover el puntero sobre la
   ventana contaba como entrada del usuario y subía el tope a ~60 cuadros/s (de ahí los 42 con salida
   de fondo). Ahora solo cuentan teclas, clics y desplazamiento, así que con salida sola el tope es
-  ~30 cuadros/s. Tampoco se midió con la ventana al frente la versión con los drenajes en `logic()`,
-  los trabajos fuera del hilo de la UI y los lotes de `gh`/`lsof`: en los intentos posteriores otras
-  ventanas tapaban la de nictalope, y macOS no pinta una ventana tapada.
+  ~30 cuadros/s. La build combinada, con los drenajes en `logic()`, los trabajos fuera del hilo de
+  la UI y los lotes de `gh`/`lsof`, se midió después al frente (abajo).
 - El RSS de macOS varía mucho entre corridas del mismo binario: `develop` con 10 paneles en reposo
   dio entre 77 y 127 MiB en diez corridas. La diferencia de RSS de la primera fila no es concluyente;
   ninguno de los cambios guarda memoria por cuadro.
 - En reposo no hay diferencia medible: sin salida no se pedían cuadros antes ni ahora.
 - Con la ventana escondida (`NSRunningApplication.hide`), `nictalope list --json` desde un panel no
   respondía en `develop` (se rinde a los 10,07 s) y responde en 0,15 s con los drenajes en `logic()`.
+
+**La build combinada (PR #124), al frente.** Mismo escenario y misma Mac, con la app abierta por
+`open -n -a` sobre su `.app` para que macOS la traiga al frente, y tres paneles con salida a la vista:
+
+| Build | Cuadros/s | Instrucciones por cuadro | `%cpu` medio de cada corrida |
+| --- | ---: | ---: | --- |
+| Combinada, antes de la segunda ronda de mascotas (`c1b6db6`) | 32 | 7,51 M | 4,65 %, 12,35 %, 13,22 % |
+| Combinada, con las mascotas de 24×24 | 32 | 7,78 M (+3,6 %) | 10,16 %, 13,03 %, 14,24 % |
+
+- El tope de ~30 cuadros/s con salida se mantiene (`develop` pintaba a 119).
+- El `%cpu` del mismo binario, al mismo ritmo de cuadros, fue de 4,7 % a 13,2 % según la corrida.
+  Lo más probable es que macOS mueva el hilo de la UI entre núcleos de rendimiento y de eficiencia,
+  donde el mismo trabajo tarda el doble o el triple. Las instrucciones retiradas por cuadro no
+  dependen del núcleo: para comparar builds, usa esa columna (ver «Contar instrucciones por cuadro»).
+  Por lo mismo, los `%cpu` de la tabla de arriba son orientativos.
+- Las mascotas de 24×24, con pasos, mirada y respiración, suman ~0,27 M instrucciones por cuadro.
+- Con 1 a la vista y 2 de fondo, la combinada pintó a 31 cuadros/s con 8,87 % de CPU, y con 10
+  paneles en reposo gastó 1,19 % (una corrida de cada una).
+- Con la Mac en uso, la mitad de las corridas no valió: otra ventana tapó a nictalope, el registro
+  de cuadros quedó casi vacío y la CPU cayó a ~2 %. Revisa las líneas `frames/s` antes de usar un
+  número.
 
 **Qué lo causaba y qué cambió:**
 - Cada evento de alacritty de cada panel pedía un cuadro, también en pestañas de fondo: con salida
@@ -264,6 +284,33 @@ está activa, macOS puede ignorar el pedido de traerla al frente desde un script
 un `.app` (con `--env` para las variables) sí la trae. No compiles ni corras otra medición mientras
 tanto. `NICTALOPE_FRAME_LOG=1` escribe en stderr una línea `frame-log frames/s=N` por segundo
 mientras la app pinta seguido.
+
+### Contar instrucciones por cuadro
+
+`ps` mide tiempo de CPU, que cambia según el núcleo en el que corre el hilo. Las instrucciones
+retiradas no: léelas con `proc_pid_rusage` al empezar y al terminar el minuto, y divide por los
+cuadros que contó `NICTALOPE_FRAME_LOG` en ese tiempo:
+
+```bash
+cat > "$WORK/instr.py" <<'PY'
+import ctypes, sys
+class Info(ctypes.Structure):  # rusage_info_v4
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(f"f{i}", ctypes.c_uint64) for i in range(35)]
+info = Info()
+ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(int(sys.argv[1]), 4, ctypes.byref(info))
+print(info.f29)  # ri_instructions
+PY
+I0=$(python3 "$WORK/instr.py" "$PID"); F0=$(grep -c frames/s "$WORK/app.log")
+sleep 60
+I1=$(python3 "$WORK/instr.py" "$PID")
+F=$(tail -n +$((F0 + 1)) "$WORK/app.log" | grep -o 'frames/s=[0-9]*' | cut -d= -f2 | paste -sd+ - | bc)
+echo "instrucciones por cuadro: $(( (I1 - I0) / F ))"
+```
+
+Para que la ventana quede al frente, arma el `.app` sin instalarlo
+(`NICTALOPE_PREBUILT_BIN=target/release/nictalope ./scripts/install.sh --no-install`) y ábrelo con
+`open -n -a target/bundle/nictalope.app --stderr "$WORK/app.log" --env NICTALOPE_FRAME_LOG=1 --env …`
+(una `--env` por variable).
 
 ### Medir pintado de TUI con bordes Unicode (30 Hz, 20 s)
 
