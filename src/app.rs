@@ -174,6 +174,9 @@ pub struct App {
     cfg_rx: Receiver<()>,
     _watcher: Option<notify::RecommendedWatcher>,
     targets: Targets,
+    /// When `sync_targets` last ran, and for which panes.
+    targets_at: Option<Instant>,
+    targets_ids: Vec<PaneId>,
     mon_rx: Receiver<Snapshot>,
     procs: HashMap<PaneId, PaneProc>,
     rss_kb: u64,
@@ -373,6 +376,8 @@ struct DevHooks {
 }
 
 const TERM_ID: &str = "nictalope-term";
+/// Most often `sync_targets` refreshes the monitor's list (4 Hz).
+const TARGETS_EVERY: Duration = Duration::from_millis(250);
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -409,6 +414,8 @@ impl App {
             cfg_rx,
             _watcher: watcher,
             targets,
+            targets_at: None,
+            targets_ids: Vec::new(),
             mon_rx,
             procs: HashMap::new(),
             rss_kb: 0,
@@ -995,7 +1002,15 @@ impl App {
         }
     }
 
-    fn sync_targets(&self) {
+    /// Tells the process monitor which panes to watch (with `tcgetpgrp` per pane). The monitor scans
+    /// every 1.5–3 s, so this runs at most 4 times per second, or right away when panes come or go.
+    fn sync_targets(&mut self) {
+        let same_panes = self.targets_ids.len() == self.panes.len() && self.panes.keys().all(|id| self.targets_ids.contains(id));
+        if same_panes && self.targets_at.is_some_and(|t| t.elapsed() < TARGETS_EVERY) {
+            return;
+        }
+        self.targets_at = Some(Instant::now());
+        self.targets_ids = self.panes.keys().copied().collect();
         let list: Vec<Target> = self
             .panes
             .values()
