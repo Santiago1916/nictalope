@@ -510,7 +510,7 @@ impl App {
             app.update_rx = Some(updates::spawn_check(ctx.clone()));
         }
         if app.error.is_none() {
-            app.error = config::insecure_permissions();
+            app.error = config::insecure_permissions().or_else(config::unknown_sections);
         }
         app.rebuild_pets();
         app.quick_apply_config();
@@ -1045,7 +1045,6 @@ impl App {
                 return;
             }
         };
-        self.error = None;
         self.translucency_reload(&cfg);
         let font_changed = cfg.font.path != self.cfg.font.path
             || cfg.font.ligatures != self.cfg.font.ligatures
@@ -1060,6 +1059,8 @@ impl App {
         if self.lang_override.is_none() {
             i18n::set(i18n::resolve(&cfg.ui.language));
         }
+        // Recargó bien: el aviso anterior se va y queda, si hay, el de secciones mal escritas.
+        self.error = config::unknown_sections();
         self.cfg = cfg;
         self.theme = Theme::from_config(&self.cfg);
         self.ui = Ui::from_config(&self.cfg);
@@ -1694,6 +1695,10 @@ impl eframe::App for App {
         }
         self.window_fx(frame);
         self.drain_events();
+        // Un hilo de fondo que entró en pánico ya no manda datos: se avisa en vez de mostrar los viejos.
+        for (thread, msg) in crate::crash::take_pending() {
+            self.toast(tf("crash.notice", &[("thread", &thread), ("msg", &msg)]));
+        }
         self.a11y_frame(ui.ctx());
         self.dev_inject(ui);
         let focused_now = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));

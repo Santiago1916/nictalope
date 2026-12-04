@@ -137,7 +137,7 @@ impl App {
                     ui.add(egui::Spinner::new().size(11.0).color(c.muted));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if kit.close_button(ui, t("common.close")) {
+                    if kit.close_button(ui, t("a11y.close")) {
                         close = true;
                     }
                     let move_tip = if self.sysmetrics.dock_left { t("sysmetrics.move_right") } else { t("sysmetrics.move_left") };

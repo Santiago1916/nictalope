@@ -1403,6 +1403,8 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("voice.speak_approvals", "Avisar por voz cuando un agente pida permiso", "Announce permission requests aloud", "Avisar por voz quando um agente pedir permissão"),
     ("voice.auto_send", "Enviar automáticamente al terminar de dictar", "Auto-send prompt when dictation finishes", "Enviar automaticamente ao terminar de ditar"),
     ("voice.mobile_hint", "En el celular, abre Voz desde la barra superior (requiere HTTPS, p. ej. tailscale serve --bg 7681).", "On mobile, open Voice from the top bar (requires HTTPS, e.g. tailscale serve --bg 7681).", "No celular, abra Voz na barra superior (requer HTTPS, ex. tailscale serve --bg 7681)."),
+    ("config.unknown_sections", "config.toml: no existe {names} y se ignora (¿un error de tipeo?)", "config.toml: {names} doesn't exist and is ignored (a typo?)", "config.toml: {names} não existe e é ignorada (erro de digitação?)"),
+    ("crash.notice", "Falló un proceso interno ({thread}): {msg}. El detalle quedó en crash.log", "An internal task failed ({thread}): {msg}. Details are in crash.log", "Um processo interno falhou ({thread}): {msg}. O detalhe está em crash.log"),
 ];
 
 #[cfg(test)]
@@ -1426,6 +1428,63 @@ mod tests {
             assert_eq!(vars(es), vars(en), "{k}: variables distintas en inglés");
             assert_eq!(vars(es), vars(pt), "{k}: variables distintas en portugués");
         }
+    }
+
+    /// Claves literales de `t("…")` / `tf("…")` en una línea (sin contar `set(`, `fit(`…).
+    fn literal_keys(line: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        for pat in ["t(\"", "tf(\""] {
+            let mut from = 0;
+            while let Some(i) = line[from..].find(pat) {
+                let start = from + i;
+                from = start + pat.len();
+                if line[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let Some(end) = line[from..].find('"') else { continue };
+                let key = &line[from..from + end];
+                let looks_like_key = key.contains('.')
+                    && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.');
+                if looks_like_key {
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
+
+    /// Una clave que falta no rompe nada: `t` la devuelve tal cual y la interfaz muestra «common.close».
+    /// Este test recorre `src/` y exige que toda clave literal exista en `MESSAGES`.
+    #[test]
+    fn every_key_used_in_the_code_exists() {
+        // Comillas escapadas para que este mismo archivo no cuente como uso de «a.b».
+        assert_eq!(literal_keys("x(t(\"a.b\"), tf(\"c.d\", &[]), set(\"e.f\"), t(\"no_dot\"))"), vec!["a.b", "c.d"]);
+        let mut missing = Vec::new();
+        let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    for key in literal_keys(line) {
+                        if !table().contains_key(key) {
+                            missing.push(format!("{}:{}: {key}", path.display(), n + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "claves sin traducción en MESSAGES:\n{}", missing.join("\n"));
     }
 
     #[test]

@@ -21,6 +21,7 @@ use epaint as _;
 mod composer;
 mod config;
 mod context;
+mod crash;
 mod cursor;
 mod daemon;
 mod distribution;
@@ -79,6 +80,8 @@ mod welcome;
 mod workflows;
 
 fn main() -> eframe::Result {
+    // A panic in any thread (UI, background workers, daemon, hooks) is written to <data>/crash.log.
+    crash::install();
     // `nictalope --export-icon icon.png 512` generates the icon (.png, .ico, or .bmp); used by installers.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--export-icon") {

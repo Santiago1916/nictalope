@@ -648,6 +648,71 @@ pub fn insecure_permissions() -> Option<String> {
         .then(|| format!("config.toml lo pueden editar otros usuarios: corre chmod 600 {}", config_path().display()))
 }
 
+/// Secciones de primer nivel que entiende `Config`, tal como las ve serde (sin repetir la lista a mano).
+pub fn known_sections() -> &'static [&'static str] {
+    use serde::de::{self, Deserializer, Visitor};
+
+    /// El derive de `Deserialize` le pasa a `deserialize_struct` la lista de campos: este
+    /// deserializador solo la atrapa y corta ahí.
+    struct Probe;
+    #[derive(Debug)]
+    struct Fields(&'static [&'static str]);
+    impl std::fmt::Display for Fields {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("campos de Config")
+        }
+    }
+    impl std::error::Error for Fields {}
+    impl de::Error for Fields {
+        fn custom<T: std::fmt::Display>(_: T) -> Self {
+            Fields(&[])
+        }
+    }
+    impl<'de> Deserializer<'de> for Probe {
+        type Error = Fields;
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Fields> {
+            Err(Fields(&[]))
+        }
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Fields> {
+            Err(Fields(fields))
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
+            unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+        }
+    }
+    match Config::deserialize(Probe) {
+        Err(Fields(f)) => f,
+        Ok(_) => &[],
+    }
+}
+
+/// Secciones de primer nivel de `text` que `Config` no conoce (un `[sistem_metrics]` mal escrito se
+/// ignoraba en silencio). No mira las claves de adentro de cada sección.
+pub fn unknown_sections_in(text: &str) -> Vec<String> {
+    let Ok(raw) = toml::from_str::<toml::Table>(text) else { return Vec::new() };
+    let known = known_sections();
+    let mut unknown: Vec<String> = raw.keys().filter(|k| !known.contains(&k.as_str())).cloned().collect();
+    unknown.sort();
+    unknown
+}
+
+/// Aviso para la barra de errores si `config.toml` trae secciones que no existen.
+pub fn unknown_sections() -> Option<String> {
+    let text = std::fs::read_to_string(config_path()).ok()?;
+    let unknown = unknown_sections_in(&text);
+    if unknown.is_empty() {
+        return None;
+    }
+    let names = unknown.iter().map(|k| format!("[{k}]")).collect::<Vec<_>>().join(", ");
+    Some(crate::i18n::tf("config.unknown_sections", &[("names", &names)]))
+}
+
 /// Observa la carpeta de la config y avisa cuando el archivo cambia.
 pub fn watch(ctx: egui::Context) -> (Option<notify::RecommendedWatcher>, Receiver<()>) {
     let (tx, rx) = mpsc::channel();
@@ -956,6 +1021,30 @@ size = 540.0
 enabled = true
 width = 400.0
 
+# Métricas de sistema (botón junto a Notas y Navegador): RAM y CPU por panel, peso en disco de los
+# proyectos abiertos y limpieza de la caché de nictalope.
+[system_metrics]
+enabled = true
+width = 400.0
+
+# Terminal web remota para el celular, solo en tu red (LAN o Tailscale, sin nube), con QR y token de
+# un solo uso. Apagada por defecto; también se enciende desde ⌘P o la barra de estado.
+[remote]
+enabled = false
+bind = "127.0.0.1"              # 127.0.0.1 (solo este equipo) | 0.0.0.0 (LAN y Tailscale) | una IP
+port = 7681
+read_only = false               # true: solo mirar (sin escribir, aprobar ni abrir paneles)
+allow_spawn = true              # abrir paneles o lanzar agentes desde el celular
+
+# Modo voz: dictado por micrófono y lectura en voz alta de las respuestas de los agentes.
+[voice]
+speak_replies = false
+speak_approvals = false
+auto_send = true                # Enter automático al terminar de dictar
+language = ""                   # BCP-47 (es-ES, en-US…); vacío = el idioma de la interfaz
+voice = ""                      # voz del sistema (p. ej. "Paulina" en macOS); vacío = la de siempre
+stt_cmd = ""                    # comando propio de voz a texto (imprime la transcripción)
+
 # Colores: descomenta solo lo que quieras cambiar sobre el tema.
 # [colors]
 # background = "#0a0a0a"
@@ -1134,6 +1223,52 @@ mod tests {
         assert_eq!(d.terminal.close_action(), super::CloseAction::Ask);
         assert_eq!(cfg.integrations.cauce.enabled, d.integrations.cauce.enabled);
         assert!(!d.integrations.cauce.enabled);
+        assert_eq!(cfg.system_metrics.enabled, d.system_metrics.enabled);
+        assert_eq!(cfg.system_metrics.width, d.system_metrics.width);
+        assert_eq!(cfg.remote.enabled, d.remote.enabled);
+        assert!(!d.remote.enabled);
+        assert_eq!(cfg.remote.bind, d.remote.bind);
+        assert_eq!(cfg.remote.port, d.remote.port);
+        assert_eq!(cfg.remote.read_only, d.remote.read_only);
+        assert_eq!(cfg.remote.allow_spawn, d.remote.allow_spawn);
+        assert_eq!(cfg.voice.speak_replies, d.voice.speak_replies);
+        assert_eq!(cfg.voice.speak_approvals, d.voice.speak_approvals);
+        assert_eq!(cfg.voice.auto_send, d.voice.auto_send);
+        assert_eq!(cfg.voice.language, d.voice.language);
+        assert_eq!(cfg.voice.voice, d.voice.voice);
+        assert_eq!(cfg.voice.stt_cmd, d.voice.stt_cmd);
+    }
+
+    /// Cada sección de `Config` aparece en la plantilla, activa o comentada (`# [metrics]`), para que
+    /// una función nueva no quede sin documentar en el config.toml que se crea la primera vez.
+    #[test]
+    fn template_mentions_every_section() {
+        let sections = super::known_sections();
+        assert!(sections.contains(&"system_metrics") && sections.contains(&"theme"), "{sections:?}");
+        let lines: Vec<&str> = super::TEMPLATE.lines().map(|l| l.trim_start_matches("# ")).collect();
+        let missing: Vec<&str> = sections
+            .iter()
+            .copied()
+            .filter(|s| {
+                !lines.iter().any(|l| {
+                    l.starts_with(&format!("[{s}]"))
+                        || l.starts_with(&format!("[[{s}]]"))
+                        || l.starts_with(&format!("[{s}."))
+                        || l.starts_with(&format!("{s} ="))
+                })
+            })
+            .collect();
+        assert!(missing.is_empty(), "secciones sin plantilla: {missing:?}");
+        assert!(super::unknown_sections_in(super::TEMPLATE).is_empty());
+    }
+
+    #[test]
+    fn flags_unknown_sections_only() {
+        let text = "theme = \"nord\"\n[sistem_metrics]\nwidth = 300\n[notes]\nwidht = 1\n[[launcherz]]\nname = \"x\"\n";
+        assert_eq!(super::unknown_sections_in(text), vec!["launcherz".to_string(), "sistem_metrics".to_string()]);
+        assert!(super::unknown_sections_in("[notes]\nenabled = true\n").is_empty());
+        // Un TOML roto ya lo reporta `load`: aquí no se repite.
+        assert!(super::unknown_sections_in("[notes\n").is_empty());
     }
 
     #[test]
