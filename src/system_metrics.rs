@@ -9,7 +9,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use serde::Deserialize;
@@ -33,8 +33,13 @@ impl Default for SystemMetricsConfig {
     }
 }
 
-/// Safe, regenerable or temporary items inside `data_dir` that can be cleaned from the UI.
-const CLEANABLE_DATA_ITEMS: &[&str] = &["pasted-images", "metrics-index.json", "flight", "voice"];
+/// Safe, regenerable or temporary items inside `data_dir` that can be cleaned from the UI (after a
+/// confirmation). `metrics-index.json` is not one: the indexer would write it back from memory, and
+/// after a restart the cost history older than Claude Code's transcript retention would be gone.
+const CLEANABLE_DATA_ITEMS: &[&str] = &["pasted-images", "flight", "voice"];
+
+/// Leftovers are only offered once they are this old: anything newer may still be in use.
+const LEFTOVER_MIN_AGE: Duration = Duration::from_secs(3600);
 
 /// Well-known heavy build/dependency folders checked inside each open project root.
 const HEAVY_PROJECT_DIRS: &[&str] = &["target", "node_modules", ".next", "dist", "build", ".venv", ".git"];
@@ -79,6 +84,42 @@ pub struct StorageEntry {
     pub is_dir: bool,
 }
 
+/// Temporary files nictalope left behind and nothing uses any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftoverKind {
+    /// `<data>/updates/stage-*`: downloads of an update that did not finish.
+    UpdateStage,
+    /// `<data>/daemon/daemon.log`: emptied (the daemon keeps appending to it), not deleted.
+    DaemonLog,
+    /// `$TMPDIR/nictalope-cdp-*`: profiles of embedded browsers whose Chromium is gone.
+    BrowserProfile,
+    /// `$TMPDIR/nictalope-cp-*.index` (and `.lock`): temporary indexes of checkpoint saves.
+    CheckpointIndex,
+}
+
+impl LeftoverKind {
+    pub const ALL: [LeftoverKind; 4] =
+        [LeftoverKind::UpdateStage, LeftoverKind::DaemonLog, LeftoverKind::BrowserProfile, LeftoverKind::CheckpointIndex];
+
+    /// How it shows in the panel.
+    pub fn label(self) -> &'static str {
+        match self {
+            LeftoverKind::UpdateStage => "updates/stage-*",
+            LeftoverKind::DaemonLog => "daemon/daemon.log",
+            LeftoverKind::BrowserProfile => "$TMPDIR/nictalope-cdp-*",
+            LeftoverKind::CheckpointIndex => "$TMPDIR/nictalope-cp-*.index",
+        }
+    }
+}
+
+/// One kind of leftover with what was found of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leftover {
+    pub kind: LeftoverKind,
+    pub paths: Vec<PathBuf>,
+    pub bytes: u64,
+}
+
 /// A heavy build/cache subfolder (e.g. `target`, `node_modules`) inside an open project.
 #[derive(Clone, Debug)]
 pub struct HeavyFolder {
@@ -117,6 +158,7 @@ pub struct SystemSnapshot {
     pub data_dir: PathBuf,
     pub data_total_bytes: u64,
     pub data_entries: Vec<StorageEntry>,
+    pub leftovers: Vec<Leftover>,
     pub projects: Vec<ProjectDisk>,
     pub volume: Option<DiskVolume>,
     pub scanning_disk: bool,
@@ -150,6 +192,7 @@ impl Monitor {
             let mut last_disk: Option<Instant> = None;
             let mut cached_data_total = 0u64;
             let mut cached_data_entries = Vec::new();
+            let mut cached_leftovers = Vec::new();
             let mut cached_projects = Vec::new();
             let mut cached_volume = None;
 
@@ -172,6 +215,7 @@ impl Monitor {
                     s.data_dir = data_dir.clone();
                     s.data_total_bytes = cached_data_total;
                     s.data_entries = cached_data_entries.clone();
+                    s.leftovers = cached_leftovers.clone();
                     s.projects = cached_projects.clone();
                     s.volume = cached_volume;
                     s.updated_at = Some(Instant::now());
@@ -191,10 +235,12 @@ impl Monitor {
                     let (dt, de) = scan_data_dir(&data_dir);
                     cached_data_total = dt;
                     cached_data_entries = de;
+                    cached_leftovers = scan_leftovers(&data_dir, &std::env::temp_dir(), SystemTime::now());
                     cached_volume = query_disk_volume(&data_dir);
                     if let Ok(mut s) = snap_t.lock() {
                         s.data_total_bytes = cached_data_total;
                         s.data_entries = cached_data_entries.clone();
+                        s.leftovers = cached_leftovers.clone();
                         s.volume = cached_volume;
                     }
                     ctx.request_repaint();
@@ -372,26 +418,58 @@ fn scan_open_projects(inputs: &[PaneInput]) -> Vec<ProjectDisk> {
 
     let mut out = Vec::new();
     for root in roots.into_iter().take(8) {
-        let (total_bytes, truncated) = dir_size_bounded(&root, MAX_ENTRIES_PER_PROJECT);
-        let mut heavy = Vec::new();
-        for &sub in HEAVY_PROJECT_DIRS {
-            let p = root.join(sub);
-            if let Ok(meta) = std::fs::symlink_metadata(&p)
-                && meta.is_dir()
-                && !meta.file_type().is_symlink()
-            {
-                let (bytes, _) = dir_size_bounded(&p, MAX_ENTRIES_PER_PROJECT / 2);
-                if bytes >= 1024 * 1024 {
-                    heavy.push(HeavyFolder { name: sub, path: p, bytes });
-                }
-            }
-        }
-        heavy.sort_by_key(|a| std::cmp::Reverse(a.bytes));
+        let (total_bytes, heavy, truncated) = scan_project(&root, MAX_ENTRIES_PER_PROJECT);
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
         out.push(ProjectDisk { name, path: root, total_bytes, heavy, truncated });
     }
     out.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
     out
+}
+
+/// One walk of a project: its total size and, on the way, the size of each heavy folder at its top
+/// level (`target`, `node_modules`…), instead of walking those folders a second time. Stops after
+/// `max_entries` entries (then every size is a lower bound).
+fn scan_project(root: &Path, max_entries: usize) -> (u64, Vec<HeavyFolder>, bool) {
+    let mut total = 0u64;
+    let mut heavy: Vec<HeavyFolder> = Vec::new();
+    let mut visited = 0usize;
+    let mut truncated = false;
+    // (folder, the heavy folder it is inside, if any).
+    let mut stack: Vec<(PathBuf, Option<usize>)> = vec![(root.to_path_buf(), None)];
+    'walk: while let Some((dir, owner)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let top = dir == root;
+        for entry in rd.flatten() {
+            visited += 1;
+            if visited > max_entries {
+                truncated = true;
+                break 'walk;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                let name = entry.file_name();
+                let inside = match HEAVY_PROJECT_DIRS.iter().find(|h| top && name == **h) {
+                    Some(h) => {
+                        heavy.push(HeavyFolder { name: h, path: entry.path(), bytes: 0 });
+                        Some(heavy.len() - 1)
+                    }
+                    None => owner,
+                };
+                stack.push((entry.path(), inside));
+            } else if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+                if let Some(i) = owner {
+                    heavy[i].bytes = heavy[i].bytes.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    heavy.retain(|h| h.bytes >= 1024 * 1024);
+    heavy.sort_by_key(|a| std::cmp::Reverse(a.bytes));
+    (total, heavy, truncated)
 }
 
 fn git_root_or_cwd(cwd: &Path) -> PathBuf {
@@ -467,6 +545,108 @@ pub fn clean_data_entry(data_dir: &Path, entry_path: &Path) -> Result<u64, Strin
         std::fs::remove_file(&expected).map_err(|e| e.to_string())?;
         Ok(bytes)
     }
+}
+
+/// Is an embedded browser still using this profile? Chromium keeps `SingletonLock` pointing to
+/// `<host>-<pid>` while it runs; on other systems a `lockfile` that is still there counts as in use.
+fn browser_in_use(profile: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(target) = std::fs::read_link(profile.join("SingletonLock")) else { return false };
+        let pid = target.to_string_lossy().rsplit('-').next().and_then(|p| p.parse::<i32>().ok());
+        match pid {
+            Some(pid) if pid > 0 => {
+                // SAFETY: signal 0 only checks that the process exists.
+                let r = unsafe { libc::kill(pid, 0) };
+                r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+            }
+            _ => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        profile.join("lockfile").exists()
+    }
+}
+
+/// Is `path` one of the leftovers of `kind` (right place, right name, not a link, old enough and
+/// not in use)? Checked when scanning and again right before deleting.
+fn is_leftover(kind: LeftoverKind, path: &Path, data_dir: &Path, tmp: &Path, now: SystemTime) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let parent = path.parent().unwrap_or(Path::new(""));
+    let old = meta.modified().ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age >= LEFTOVER_MIN_AGE);
+    match kind {
+        LeftoverKind::UpdateStage => parent == data_dir.join("updates") && name.starts_with("stage-") && meta.is_dir() && old,
+        LeftoverKind::DaemonLog => path == data_dir.join("daemon").join("daemon.log") && meta.is_file() && meta.len() > 0,
+        LeftoverKind::BrowserProfile => {
+            parent == tmp && name.starts_with("nictalope-cdp-") && meta.is_dir() && old && !browser_in_use(path)
+        }
+        LeftoverKind::CheckpointIndex => {
+            parent == tmp
+                && name.starts_with("nictalope-cp-")
+                && (name.ends_with(".index") || name.ends_with(".index.lock"))
+                && meta.is_file()
+                && old
+        }
+    }
+}
+
+/// Size of a file, or of everything under a folder.
+fn entry_size(path: &Path) -> u64 {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => dir_size_bounded(path, MAX_ENTRIES_DATA_DIR).0,
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }
+}
+
+/// The leftovers there are now, one entry per kind that has any.
+pub fn scan_leftovers(data_dir: &Path, tmp: &Path, now: SystemTime) -> Vec<Leftover> {
+    let list = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+    };
+    let updates = list(&data_dir.join("updates"));
+    let temp = list(tmp);
+    let mut out = Vec::new();
+    for kind in LeftoverKind::ALL {
+        let candidates: Vec<PathBuf> = match kind {
+            LeftoverKind::UpdateStage => updates.clone(),
+            LeftoverKind::DaemonLog => vec![data_dir.join("daemon").join("daemon.log")],
+            LeftoverKind::BrowserProfile | LeftoverKind::CheckpointIndex => temp.clone(),
+        };
+        let mut paths: Vec<PathBuf> = candidates.into_iter().filter(|p| is_leftover(kind, p, data_dir, tmp, now)).collect();
+        if paths.is_empty() {
+            continue;
+        }
+        paths.sort();
+        let bytes = paths.iter().map(|p| entry_size(p)).sum();
+        out.push(Leftover { kind, paths, bytes });
+    }
+    out
+}
+
+/// Cleans what is still a leftover of the list (each path is checked again first); the daemon log
+/// is emptied instead of deleted. Returns the bytes freed.
+pub fn clean_leftover(l: &Leftover, data_dir: &Path, tmp: &Path, now: SystemTime) -> Result<u64, String> {
+    let mut freed = 0u64;
+    let mut errors = Vec::new();
+    for p in l.paths.iter().filter(|p| is_leftover(l.kind, p, data_dir, tmp, now)) {
+        let size = entry_size(p);
+        let done = match l.kind {
+            LeftoverKind::DaemonLog => std::fs::OpenOptions::new().write(true).open(p).and_then(|f| f.set_len(0)),
+            LeftoverKind::UpdateStage | LeftoverKind::BrowserProfile => std::fs::remove_dir_all(p),
+            LeftoverKind::CheckpointIndex => std::fs::remove_file(p),
+        };
+        match done {
+            Ok(()) => freed += size,
+            Err(e) => errors.push(format!("{}: {e}", p.display())),
+        }
+    }
+    if errors.is_empty() { Ok(freed) } else { Err(errors.join("; ")) }
 }
 
 /// Queries available/total space on the volume containing `path` via `df -k` on Unix.
@@ -553,6 +733,10 @@ mod tests {
         // Protected file must be refused.
         assert!(clean_data_entry(&dir, &dir.join("state.json")).is_err());
         assert!(dir.join("state.json").exists());
+        // The usage index holds cost history the transcripts no longer have: never offered.
+        std::fs::write(dir.join("metrics-index.json"), b"{}").unwrap();
+        assert!(clean_data_entry(&dir, &dir.join("metrics-index.json")).is_err());
+        assert!(dir.join("metrics-index.json").exists());
 
         // Safe cache directory is cleaned and reports freed bytes.
         let freed = clean_data_entry(&dir, &dir.join("pasted-images")).unwrap();
@@ -579,5 +763,92 @@ mod tests {
         assert!(!entries[1].cleanable);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_is_measured_in_one_walk_with_its_heavy_folders() {
+        let dir = std::env::temp_dir().join(format!("nictalope-sysmetrics-project-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("target/debug/deps")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+        std::fs::create_dir_all(dir.join("src/target")).unwrap();
+        std::fs::write(dir.join("target/debug/deps/a.rlib"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(dir.join("node_modules/x/i.js"), vec![0u8; 1000]).unwrap();
+        std::fs::write(dir.join("src/target/nested.bin"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(dir.join("src/main.rs"), vec![0u8; 500]).unwrap();
+        let (total, heavy, truncated) = scan_project(&dir, MAX_ENTRIES_PER_PROJECT);
+        assert_eq!(total, 4 * 1024 * 1024 + 1500);
+        assert!(!truncated);
+        // Only top-level heavy folders, and only from 1 MiB up (node_modules is too small here).
+        assert_eq!(heavy.len(), 1);
+        assert_eq!((heavy[0].name, heavy[0].bytes), ("target", 2 * 1024 * 1024));
+        let (_, _, truncated) = scan_project(&dir, 3);
+        assert!(truncated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leftovers_are_found_cleaned_and_live_ones_left_alone() {
+        let base = std::env::temp_dir().join(format!("nictalope-sysmetrics-leftovers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (data, tmp) = (base.join("data"), base.join("tmp"));
+        let now = SystemTime::now();
+        let age = |p: &Path, secs: u64| {
+            std::fs::File::open(p).unwrap().set_modified(now - Duration::from_secs(secs)).unwrap();
+        };
+        let mkdir = |p: &Path, secs: u64| {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::write(p.join("f"), vec![0u8; 100]).unwrap();
+            age(p, secs);
+        };
+        let file = |p: &Path, n: usize, secs: u64| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![0u8; n]).unwrap();
+            age(p, secs);
+        };
+        mkdir(&data.join("updates/stage-old"), 7200);
+        mkdir(&data.join("updates/stage-now"), 10);
+        file(&data.join("daemon/daemon.log"), 300, 10);
+        let dead = tmp.join("nictalope-cdp-dead");
+        let live = tmp.join("nictalope-cdp-live");
+        mkdir(&dead, 7200);
+        mkdir(&live, 7200);
+        std::os::unix::fs::symlink("host-999999999", dead.join("SingletonLock")).unwrap();
+        std::os::unix::fs::symlink(format!("host-{}", std::process::id()), live.join("SingletonLock")).unwrap();
+        // The links changed the folders' times: make them old again.
+        age(&dead, 7200);
+        age(&live, 7200);
+        file(&tmp.join("nictalope-cp-1-0-5.index"), 40, 7200);
+        file(&tmp.join("nictalope-cp-2-0-5.index"), 40, 10);
+        mkdir(&tmp.join("nictalope-cp-repo"), 7200);
+        file(&tmp.join("otra-cosa.index"), 40, 7200);
+
+        let found = scan_leftovers(&data, &tmp, now);
+        let names = |k: LeftoverKind| -> Vec<String> {
+            found
+                .iter()
+                .find(|l| l.kind == k)
+                .map(|l| l.paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(names(LeftoverKind::UpdateStage), vec!["stage-old"]);
+        assert_eq!(names(LeftoverKind::DaemonLog), vec!["daemon.log"]);
+        assert_eq!(names(LeftoverKind::BrowserProfile), vec!["nictalope-cdp-dead"], "a running Chromium keeps its profile");
+        assert_eq!(names(LeftoverKind::CheckpointIndex), vec!["nictalope-cp-1-0-5.index"]);
+
+        for l in &found {
+            assert!(clean_leftover(l, &data, &tmp, now).is_ok());
+        }
+        assert!(!data.join("updates/stage-old").exists() && data.join("updates/stage-now").exists());
+        assert_eq!(std::fs::metadata(data.join("daemon/daemon.log")).unwrap().len(), 0, "emptied, not deleted");
+        assert!(!dead.exists() && live.exists());
+        assert!(!tmp.join("nictalope-cp-1-0-5.index").exists() && tmp.join("nictalope-cp-2-0-5.index").exists());
+        assert!(tmp.join("nictalope-cp-repo").exists() && tmp.join("otra-cosa.index").exists());
+        // A path that is not a leftover is never deleted, even if it is in the list.
+        let forged = Leftover { kind: LeftoverKind::BrowserProfile, paths: vec![live.clone(), data.clone()], bytes: 0 };
+        assert_eq!(clean_leftover(&forged, &data, &tmp, now), Ok(0));
+        assert!(live.exists() && data.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
