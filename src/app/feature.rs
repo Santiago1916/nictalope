@@ -48,12 +48,14 @@ pub(super) struct Features {
     pub(super) close: close_view::Close,
     /// Notes and checklists (docked panel).
     pub(super) notes: notes_view::Notes,
+    /// Voice mode: dictation and reading replies and permission requests aloud.
+    pub(super) voice: voice_view::Voice,
 }
 
 impl Features {
     /// In tick and overlay order.
-    fn all(&mut self) -> [&mut dyn Feature; 3] {
-        [&mut self.sysmetrics, &mut self.close, &mut self.notes]
+    fn all(&mut self) -> [&mut dyn Feature; 4] {
+        [&mut self.sysmetrics, &mut self.close, &mut self.notes, &mut self.voice]
     }
 }
 
@@ -69,6 +71,10 @@ pub(super) struct Services<'a> {
     pub(super) panes: Panes<'a>,
     /// The focused pane of the active tab.
     pub(super) focused: Option<PaneId>,
+    /// The interface language (the one picked in the app, or `[ui] language`).
+    pub(super) lang: Lang,
+    /// Permission requests waiting for an answer, oldest first.
+    pub(super) approvals: &'a [Approval],
     toast: &'a mut Option<(String, Instant)>,
     requests: &'a mut Vec<Request>,
 }
@@ -89,6 +95,13 @@ pub(super) enum Request {
     Paste { pane: PaneId, text: String, shell_lines: bool },
     /// Copy through the secrets guard; a "copied" toast when it went straight to the clipboard.
     Copy(String),
+    /// Answer the pending permission request at `index` (`allow`, `session` or `deny`).
+    AnswerApproval { index: usize, decision: String },
+    /// Send text to the agent in a pane as a prompt (pasted, then Enter, through the outbox that
+    /// waits for the TUI); empty text only presses Enter.
+    Submit { pane: PaneId, text: String },
+    /// Paste text into a pane as is, without Enter or the secrets guard.
+    PasteRaw { pane: PaneId, text: String },
 }
 
 impl Services<'_> {
@@ -147,8 +160,9 @@ impl App {
     pub(super) fn with_features<R>(&mut self, f: impl FnOnce(&mut Features, &mut Services) -> R) -> R {
         let mut requests = Vec::new();
         let out = {
-            let App { cfg, wake, ui, theme, tabs, active, panes, procs, toast, features, .. } = self;
+            let App { cfg, wake, ui, theme, tabs, active, panes, procs, approvals, lang_override, toast, features, .. } = self;
             let focused = tabs.get(*active).map(|t| t.focused);
+            let lang = i18n::resolve(lang_override.as_deref().unwrap_or(&cfg.ui.language));
             let mut cx = Services {
                 cfg,
                 wake,
@@ -156,6 +170,8 @@ impl App {
                 theme,
                 panes: Panes { tabs, panes, procs },
                 focused,
+                lang,
+                approvals,
                 toast,
                 requests: &mut requests,
             };
@@ -171,6 +187,21 @@ impl App {
                 Request::Copy(text) => {
                     if self.copy_guarded(text) {
                         self.toast(t("reader.copied"));
+                    }
+                }
+                Request::AnswerApproval { index, decision } => self.answer_approval(index, &decision),
+                Request::Submit { pane, text } => {
+                    let now = Instant::now();
+                    if text.is_empty() {
+                        self.orch.outbox.enter_at(pane, now);
+                    } else {
+                        self.orch.outbox.paste_at(pane, text, now);
+                    }
+                    self.tick_outbox();
+                }
+                Request::PasteRaw { pane, text } => {
+                    if let Some(p) = self.panes.get_mut(&pane) {
+                        p.paste(&text);
                     }
                 }
             }

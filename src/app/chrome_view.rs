@@ -218,8 +218,8 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     self.awake_indicator(ui);
                     {
-                        let listening = self.voice_listening();
-                        let speaking_on = self.voice_speaking_on();
+                        let listening = self.features.voice.listening();
+                        let speaking_on = self.features.voice.speaking_on();
                         let col = if listening {
                             kit.danger
                         } else if speaking_on {
@@ -397,7 +397,7 @@ impl App {
             self.toggle_remote_modal();
         }
         if toggle_voice {
-            self.toggle_voice_modal();
+            self.features.voice.toggle_modal();
         }
     }
 
