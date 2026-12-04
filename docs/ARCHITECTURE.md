@@ -183,7 +183,7 @@ UI (hilo principal: única dueña de App)
   │                                └─ nictalope-bg (`claude agents --json --all`, cada 15 s)
   ├── Transcripts e índices ◀────┬─ nictalope-stuck (detección incremental de bucles, cada 1 s)
   │                              └─ nictalope-metrics (indexador único compartido, cada 15 s)
-  ├── Git, PR y puertos ◀───────── nictalope-git (`.git` + lsof/netstat + costo) y nictalope-gh (`gh pr view`)
+  ├── Git, PR y puertos ◀───────── nictalope-git (`.git` + lsof/netstat + costo) y nictalope-gh (un `gh pr list` por repo)
   ├── Turnos ─────────────────────▶ nictalope-checkpoints-save / -view (git con índice temporal) e hilos de verify.rs
   ├── Daemon (opcional) ◀────────▶ nictalope-remote-pty(-out) por panel; en el daemon: nictalope-daemon-conn/-pty/-out/-tick
   ├── Sin supervisión ───────────▶ nictalope-schedule + nictalope-oneshot (reloj cada 15 s) y nictalope-awake

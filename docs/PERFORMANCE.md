@@ -64,7 +64,13 @@ nuevas líneas agregadas cada segundo mientras la vista está abierta, ventana a
 - **`stuck`**: acotados `seen` y `pending` en turnos largos, y `clip()` recorta alrededor del corte en
   O(`max`) en vez de escanear cientos de KB con `secrets_guard::find`.
 - **`git_info`**: deduplicación de `find_repo` y `branch_cost` cuando varios paneles comparten carpeta
-  o rama, caché de puertos durante 15 s si los PID hijos no cambiaron y poda de `PrCache`.
+  o rama, y poda de `PrCache`. Los puertos se reusan 15 s aunque cambien los PID hijos (un `sleep`,
+  un compilador o `git` cambiaban la lista en cada vuelta y forzaban un `lsof` nuevo); solo un PID que
+  sigue vivo en la vuelta siguiente y nunca se consultó (un servidor que arrancó) pide otro antes.
+  Los PR salen de un solo `gh pr list` por repo con su CI (`statusCheckRollup`), en vez de un
+  `gh pr view` por rama más un `gh pr list` aparte.
+- **Monitor de procesos**: `sync_targets` (con un `tcgetpgrp` por panel) le pasa la lista a 4 Hz como
+  mucho, o en el acto si se abre o cierra un panel, en vez de en cada cuadro.
 - **`cauce` y `plugin_files`**: desalojo inmediato de repositorios y archivos cerrados/borrados;
   `cauce` comprueba sellos de `planning/` para no lanzar 5 procesos `node` cada 30 s sin cambios.
 - **`schedule`, `workflows` e `ide`**: lectura por cola (`seek`) en `schedule-log.jsonl` e historial de
