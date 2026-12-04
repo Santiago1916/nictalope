@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.9.0](https://github.com/Santiago1916/nictalope/compare/v0.8.0...v0.9.0) (2026-12-04)
+
+
+### Añadido
+
+* **attempts:** offer to remove merged attempts and sweep old ones ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **checkpoints:** prune refs of repos you stop using ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **flight:** cap flight logs by age and total size ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **keys:** add system_metrics action and docked-panel smoke scenarios ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **metrics:** add toggleable right-side system, RAM, disk, and session metrics panel ([#112](https://github.com/Santiago1916/nictalope/issues/112)) ([32f9f65](https://github.com/Santiago1916/nictalope/commit/32f9f653d3b17c16a39747592c738b9fedb780c8))
+* **pet:** add a hover card, a right-click menu and alerts for failed commands, red CI and full context ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **pet:** redraw the 17 pets at 24x24 with walk cycles, eye tracking and petting ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **welcome:** add a demo agent and livelier pets ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+
+
+### Corregido
+
+* **browser:** kill its Chromium and delete the profile on close and quit ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **metrics:** dock panel on right with bounded width and dock toggle ([#114](https://github.com/Santiago1916/nictalope/issues/114)) ([0847fbb](https://github.com/Santiago1916/nictalope/commit/0847fbbb7b193812539bc002a676b77c4996b422))
+* **metrics:** open metrics in dedicated 400px left panel ([#113](https://github.com/Santiago1916/nictalope/issues/113)) ([4333ced](https://github.com/Santiago1916/nictalope/commit/4333cedcba6ea0a5ffc66bcee691126f6a6390b2))
+* reap detached processes, log panics and flag unknown config ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **sysmetrics:** confirm cleanup, add leftovers, scan projects once ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **ui:** readable status colors and narrow-window layout ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+
+
+### Rendimiento
+
+* **app:** drain channels and update status in logic ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **app:** run blocking git and CLI calls off the UI thread ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **attempts:** find and sweep old attempts off the UI thread ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **git:** batch PR lookups per repo and stop port cache churn ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **metrics:** bound the usage index and scan only active sessions ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **pane:** coalesce PTY wakeups and cache sidebar cards ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+
+
+### Documentación
+
+* **architecture:** list the missing modules, views and threads ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **perf:** add 20-pane UI thread measurements ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* **perf:** measure the combined build in front, per frame ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+* slim the README to the promise, a demo GIF and a one-line install ([3545a71](https://github.com/Santiago1916/nictalope/commit/3545a7169c89b82233dcc01464e264f39c04a78b))
+
 ## [0.8.0](https://github.com/Santiago1916/nictalope/compare/v0.7.0...v0.8.0) (2026-12-02)
 
 
