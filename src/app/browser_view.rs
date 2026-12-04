@@ -38,7 +38,10 @@ impl App {
     }
 
     pub(super) fn browser_shutdown(&mut self) {
-        self.browser.session = None;
+        // Its Chromium dies here, not on the session thread: the process ends right after this.
+        if let Some(s) = self.browser.session.take() {
+            s.shutdown();
+        }
         self.browser.probe = None;
         self.browser.tex = None;
     }

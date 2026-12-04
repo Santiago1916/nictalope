@@ -161,11 +161,19 @@ pub struct Session {
     tx: Sender<Cmd>,
     stop: Arc<AtomicBool>,
     pub shared: Arc<Mutex<Shared>>,
+    /// The Chromium nictalope launched, once it runs. The session kills it, not its thread: when the
+    /// app quits, the process ends before that thread sees `stop`, and Chromium and its profile
+    /// would stay behind.
+    managed: Arc<Mutex<Option<ManagedProc>>>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        // Killing it and deleting its profile (~100 ms for a used one) runs on a thread of its own,
+        // off the UI thread. On quit, `shutdown` does it before returning.
+        if let Some(p) = self.take_managed() {
+            let _ = std::thread::Builder::new().name("nictalope-cdp-close".into()).spawn(move || drop(p));
+        }
     }
 }
 
@@ -174,11 +182,25 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let (stop2, shared2) = (stop.clone(), shared.clone());
+        let managed = Arc::new(Mutex::new(None));
+        let (stop2, shared2, managed2) = (stop.clone(), shared.clone(), managed.clone());
         let _ = std::thread::Builder::new()
             .name("nictalope-cdp".into())
-            .spawn(move || session_loop(source, rx, stop2, shared2, wake));
-        Self { tx, stop, shared }
+            .spawn(move || session_loop(source, rx, stop2, shared2, managed2, wake));
+        Self { tx, stop, shared, managed }
+    }
+
+    /// Stops the session and hands over its Chromium. `stop` is set with the slot locked, so a
+    /// Chromium that is still being launched is either here already or killed by the launcher.
+    fn take_managed(&self) -> Option<ManagedProc> {
+        let mut slot = self.managed.lock().unwrap_or_else(|p| p.into_inner());
+        self.stop.store(true, Ordering::Relaxed);
+        slot.take()
+    }
+
+    /// On quit: kills nictalope's Chromium and deletes its profile before returning.
+    pub fn shutdown(self) {
+        drop(self.take_managed());
     }
 
     pub fn send(&self, cmd: Cmd) {
@@ -373,7 +395,8 @@ pub fn parse_devtools_active_port(contents: &str) -> Option<u16> {
     contents.lines().next()?.trim().parse::<u16>().ok().filter(|p| *p > 0)
 }
 
-fn spawn_managed_browser(initial_url: &str, stop: &AtomicBool) -> Result<(ManagedProc, u16), String> {
+/// Launches nictalope's own headless Chromium into `slot` and waits for its DevTools port.
+fn spawn_managed_browser(initial_url: &str, stop: &AtomicBool, slot: &Mutex<Option<ManagedProc>>) -> Result<u16, String> {
     let Some(bin) = find_browser_binary() else {
         return Err("browser.err_no_chrome".into());
     };
@@ -408,6 +431,15 @@ fn spawn_managed_browser(initial_url: &str, stop: &AtomicBool) -> Result<(Manage
     }
     let child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
     let proc = ManagedProc { child, profile_dir: profile_dir.clone() };
+    {
+        let mut slot = slot.lock().unwrap_or_else(|p| p.into_inner());
+        // The session was dropped while this launched: it already took the (empty) slot.
+        if stop.load(Ordering::Relaxed) {
+            drop(proc);
+            return Err("stopped".into());
+        }
+        *slot = Some(proc);
+    }
     let port_file = profile_dir.join("DevToolsActivePort");
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(8) {
@@ -418,7 +450,7 @@ fn spawn_managed_browser(initial_url: &str, stop: &AtomicBool) -> Result<(Manage
             && let Some(port) = parse_devtools_active_port(&txt)
             && probe_cdp_port(port)
         {
-            return Ok((proc, port));
+            return Ok(port);
         }
         std::thread::sleep(Duration::from_millis(60));
     }
@@ -427,16 +459,23 @@ fn spawn_managed_browser(initial_url: &str, stop: &AtomicBool) -> Result<(Manage
 
 // ------------------------------------------------------------------ bucle CDP
 
-fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared: Arc<Mutex<Shared>>, wake: Waker) {
-    let mut managed_proc: Option<ManagedProc> = None;
+fn session_loop(
+    source: Source,
+    rx: Receiver<Cmd>,
+    stop: Arc<AtomicBool>,
+    shared: Arc<Mutex<Shared>>,
+    managed: Arc<Mutex<Option<ManagedProc>>>,
+    wake: Waker,
+) {
+    // Whatever Chromium is still in the slot when this thread ends (it gave up, or lost its port).
+    let close = || drop(managed.lock().unwrap_or_else(|p| p.into_inner()).take());
+    let is_managed = matches!(source, Source::Managed { .. });
     let port: u16 = match source {
         Source::Attach(p) => p,
-        Source::Managed { initial_url } => match spawn_managed_browser(&initial_url, &stop) {
-            Ok((proc, p)) => {
-                managed_proc = Some(proc);
-                p
-            }
+        Source::Managed { initial_url } => match spawn_managed_browser(&initial_url, &stop, &managed) {
+            Ok(p) => p,
             Err(e) => {
+                close();
                 if let Ok(mut s) = shared.lock() {
                     s.status.connecting = false;
                     s.status.managed = true;
@@ -447,7 +486,6 @@ fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared
             }
         },
     };
-    let is_managed = managed_proc.is_some();
     if let Ok(mut s) = shared.lock() {
         s.status.port = Some(port);
         s.status.managed = is_managed;
@@ -745,7 +783,7 @@ fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared
             std::thread::sleep(Duration::from_millis(80));
         }
     }
-    drop(managed_proc);
+    close();
 }
 
 fn connect_ws(ws_url: &str) -> Option<tungstenite::WebSocket<TcpStream>> {
@@ -993,6 +1031,49 @@ pub fn cdp_modifiers(m: egui::Modifiers) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session that owns a stand-in for Chromium (`sleep`) and a profile folder.
+    #[cfg(unix)]
+    fn session_with_a_browser() -> (Session, i32, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("nictalope-cdp-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(dir.join("Default").join("Preferences"), "{}").unwrap();
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id() as i32;
+        let (tx, _rx) = mpsc::channel();
+        let managed = Arc::new(Mutex::new(Some(ManagedProc { child, profile_dir: dir.clone() })));
+        let session = Session { tx, stop: Arc::new(AtomicBool::new(false)), shared: Arc::default(), managed };
+        (session, pid, dir)
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_kills_the_browser_and_deletes_its_profile_before_returning() {
+        let (session, pid, dir) = session_with_a_browser();
+        let stop = session.stop.clone();
+        session.shutdown();
+        assert!(stop.load(Ordering::Relaxed), "the session thread is told to stop");
+        assert!(!alive(pid), "the browser is dead (and reaped) when shutdown returns");
+        assert!(!dir.exists(), "its profile is gone when shutdown returns");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_the_browser_kills_it_and_deletes_its_profile_off_the_caller_thread() {
+        let (session, pid, dir) = session_with_a_browser();
+        drop(session);
+        let start = Instant::now();
+        while (alive(pid) || dir.exists()) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid) && !dir.exists(), "dropping the session cleans up on its own thread");
+    }
 
     #[test]
     fn normalize_url_handles_ports_localhost_and_domains() {
