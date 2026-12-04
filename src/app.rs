@@ -310,8 +310,6 @@ pub struct App {
     remote: remote_view::RemoteSide,
     /// Modo voz: micrófono (dictado) y lectura en voz alta de respuestas de agentes.
     voice: voice_view::VoiceSide,
-    /// Confirmación al cerrar la ventana (conservar o descartar datos de la sesión).
-    close: close_view::CloseSide,
 }
 
 struct Approval {
@@ -490,7 +488,6 @@ impl App {
             features: Default::default(),
             remote: Default::default(),
             voice: Default::default(),
-            close: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(wake.clone()) {
             app.bridge = Some(b);
@@ -1476,8 +1473,10 @@ impl App {
             }
         }
 
-        // Con el diálogo de cierre abierto, no mandar teclas al terminal.
-        if self.close_owns_keyboard() {
+        // A blocking dialog (closing the window) takes every key; one with fields only lets the
+        // global shortcuts through (checked below, after the composer, settings and attempts).
+        let feature_keys = self.features_keys();
+        if feature_keys == feature::Keys::Block {
             return;
         }
         // Con el compositor abierto, el teclado es suyo (Esc lo cierra y guarda el borrador).
@@ -1511,7 +1510,7 @@ impl App {
             return;
         }
         // A feature with a dialog open takes the keyboard the same way.
-        if self.features_own_keyboard() {
+        if feature_keys == feature::Keys::Shortcuts {
             for a in actions {
                 self.run_action(a);
             }
@@ -1755,8 +1754,6 @@ impl eframe::App for App {
         self.daemon_notice(ui);
         self.paste_confirm(ui);
         self.confirm_modal(ui);
-        self.close_handle_request(ui);
-        self.close_confirm_modal(ui);
         self.plugins_frame(ui);
         self.broadcast_ui(ui);
         self.attempts_ui(ui);
@@ -1783,7 +1780,7 @@ impl eframe::App for App {
         self.features_shutdown();
         self.remote_shutdown();
         self.voice_shutdown();
-        let keep = self.close_keep_on_exit();
+        let keep = self.features.close.keep_on_exit(&self.cfg);
         self.save_exit_state(keep);
         // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.
         self.daemon_on_exit(keep);

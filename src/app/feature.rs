@@ -1,8 +1,8 @@
 //! Features that own their state and reach the rest of the window through a narrow context.
 //!
 //! A feature implements [`Feature`] and is a field of [`Features`], listed once in
-//! [`Features::all`]. The frame loop ticks it, draws its overlays, asks whether it owns the
-//! keyboard and shuts it down on exit, so a new feature does not touch the `App` struct, `new()`,
+//! [`Features::all`]. The frame loop ticks it, draws its overlays, asks how much of the keyboard
+//! it takes and shuts it down on exit, so a new feature does not touch the `App` struct, `new()`,
 //! the tick list, the overlay list, the keyboard chain or `on_exit`. Instead of `&mut App` it gets
 //! [`Services`]: the config, a waker for the workers it starts, toasts, a read-only view of the
 //! panes and [`Request`]s for what only the window can do.
@@ -19,12 +19,24 @@ pub(super) trait Feature {
     fn tick(&mut self, _cx: &mut Services) {}
     /// Its windows over everything else (after the main view and the docked panels).
     fn overlay(&mut self, _ui: &mut egui::Ui, _cx: &mut Services) {}
-    /// Whether it takes the keyboard: global shortcuts still run, nothing reaches the terminal.
-    fn owns_keyboard(&self) -> bool {
-        false
+    /// How much of the keyboard it takes this frame.
+    fn keys(&self) -> Keys {
+        Keys::Pass
     }
     /// When the window closes.
     fn shutdown(&mut self) {}
+}
+
+/// How much of the keyboard a feature takes. The window honors the most restrictive one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Keys {
+    /// Keys go where they normally go (the terminal or the focused field).
+    #[default]
+    Pass,
+    /// Global shortcuts still run; nothing reaches the terminal (a dialog with its own fields).
+    Shortcuts,
+    /// Nothing runs and nothing reaches the terminal (a blocking confirmation).
+    Block,
 }
 
 /// Every feature of the window. Adding one is a field here and a line in `all`.
@@ -32,12 +44,14 @@ pub(super) trait Feature {
 pub(super) struct Features {
     /// System, RAM, disk and session metrics (docked panel).
     pub(super) sysmetrics: system_metrics_view::SystemMetrics,
+    /// The confirmation when closing the window (keep or discard the session).
+    pub(super) close: close_view::Close,
 }
 
 impl Features {
     /// In tick and overlay order.
-    fn all(&mut self) -> [&mut dyn Feature; 1] {
-        [&mut self.sysmetrics]
+    fn all(&mut self) -> [&mut dyn Feature; 2] {
+        [&mut self.sysmetrics, &mut self.close]
     }
 }
 
@@ -136,8 +150,8 @@ impl App {
         self.with_features(|fs, cx| fs.all().into_iter().for_each(|f| f.overlay(ui, cx)));
     }
 
-    pub(super) fn features_own_keyboard(&mut self) -> bool {
-        self.features.all().iter().any(|f| f.owns_keyboard())
+    pub(super) fn features_keys(&mut self) -> Keys {
+        self.features.all().iter().map(|f| f.keys()).max().unwrap_or_default()
     }
 
     pub(super) fn features_shutdown(&mut self) {
