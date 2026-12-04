@@ -258,7 +258,7 @@ impl App {
                 .collect();
             ui.menu_button(t("menu.relay"), |ui| {
                 if targets.is_empty() {
-                    ui.label(RichText::new(t("relay.no_targets")).size(11.5).color(self.ui.muted));
+                    ui.label(RichText::new(t("relay.no_targets")).size(ui_kit::TEXT_BODY).color(self.ui.muted));
                 }
                 for to in targets {
                     if ui.button(self.display_name(to)).clicked() {
@@ -279,7 +279,7 @@ impl App {
         painter.rect_stroke(rect.shrink(0.5), r, Stroke::new(1.2, self.ui.accent), egui::StrokeKind::Inside);
         let c = rect.left_top() + vec2(12.0, 29.0);
         painter.circle_filled(c, 5.5, self.ui.accent);
-        painter.text(c, Align2::CENTER_CENTER, "✓", FontId::proportional(8.5), self.ui.bg);
+        painter.text(c, Align2::CENTER_CENTER, "✓", FontId::proportional(8.5), crate::ui_kit::ink_on(self.ui.accent));
     }
 
     /// Barra de los paneles elegidos, arriba de la lista del sidebar.
@@ -295,12 +295,15 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("✓ {}", tf("broadcast.picked", &[("n", &n.to_string())])))
-                        .size(11.5)
+                        .size(ui_kit::TEXT_SMALL)
                         .color(self.ui.accent),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new(t("broadcast.clear")).size(11.0).color(self.ui.muted)).frame(false))
+                        .add(
+                            egui::Button::new(RichText::new(t("broadcast.clear")).size(ui_kit::TEXT_SMALL).color(self.ui.muted))
+                                .frame(false),
+                        )
                         .clicked()
                     {
                         clear = true;
@@ -308,9 +311,11 @@ impl App {
                 });
             });
             ui.add_space(4.0);
-            let btn = egui::Button::new(RichText::new(t("broadcast.send_btn")).size(11.5).color(self.ui.bg))
-                .fill(self.ui.accent)
-                .min_size(vec2(ui.available_width(), 22.0));
+            let btn = egui::Button::new(
+                RichText::new(t("broadcast.send_btn")).size(ui_kit::TEXT_BODY).color(crate::ui_kit::ink_on(self.ui.accent)),
+            )
+            .fill(self.ui.accent)
+            .min_size(vec2(ui.available_width(), 22.0));
             if ui.add(btn).clicked() {
                 send = true;
             }
@@ -384,12 +389,12 @@ impl App {
         let resp = egui::Modal::new(Id::unique("broadcast-dialog")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(480.0);
             if !b.confirming {
-                ui.label(ui_kit::bold(tf("broadcast.title", &[("n", &n)]), 15.0).color(text_c));
-                ui.label(RichText::new(t("broadcast.hint")).size(11.5).color(muted));
+                ui.label(ui_kit::bold(tf("broadcast.title", &[("n", &n)]), ui_kit::TEXT_HEADING).color(text_c));
+                ui.label(RichText::new(t("broadcast.hint")).size(ui_kit::TEXT_SMALL).color(muted));
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     for (name, _) in &targets {
-                        ui.label(RichText::new(format!("✓ {}", truncate(name, 28))).size(11.0).color(accent));
+                        ui.label(RichText::new(format!("✓ {}", truncate(name, 28))).size(ui_kit::TEXT_SMALL).color(accent));
                     }
                 });
                 ui.add_space(6.0);
@@ -397,7 +402,7 @@ impl App {
                     egui::TextEdit::multiline(&mut b.text)
                         .id(Id::unique("broadcast-text"))
                         .hint_text("/compact")
-                        .font(FontId::monospace(13.0))
+                        .font(FontId::monospace(ui_kit::TEXT_BODY))
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),
                 );
@@ -406,17 +411,17 @@ impl App {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let btn = egui::Button::new(RichText::new(format!("{}  ⌘⏎", t("broadcast.next"))).size(12.0))
+                    let btn = egui::Button::new(RichText::new(format!("{}  ⌘⏎", t("broadcast.next"))).size(ui_kit::TEXT_BODY))
                         .fill(lift(surface, 0.05));
                     if ui.add_enabled(has, btn).clicked() {
                         next = true;
                     }
-                    if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                    if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                         cancel = true;
                     }
                 });
             } else {
-                ui.label(ui_kit::bold(tf("broadcast.confirm_title", &[("n", &n)]), 15.0).color(text_c));
+                ui.label(ui_kit::bold(tf("broadcast.confirm_title", &[("n", &n)]), ui_kit::TEXT_HEADING).color(text_c));
                 ui.add_space(6.0);
                 egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(
                     ui,
@@ -424,34 +429,40 @@ impl App {
                         ui.set_width(ui.available_width());
                         let lines: Vec<&str> = b.text.trim_end().lines().collect();
                         for l in lines.iter().take(8) {
-                            ui.label(RichText::new(*l).monospace().size(11.5).color(self.theme.fg));
+                            ui.label(RichText::new(*l).monospace().size(ui_kit::TEXT_SMALL).color(self.theme.fg));
                         }
                         if lines.len() > 8 {
                             ui.label(
-                                RichText::new(tf("paste.more", &[("n", &(lines.len() - 8).to_string())])).size(11.0).color(muted),
+                                RichText::new(tf("paste.more", &[("n", &(lines.len() - 8).to_string())]))
+                                    .size(ui_kit::TEXT_SMALL)
+                                    .color(muted),
                             );
                         }
                     },
                 );
                 ui.add_space(8.0);
-                ui.label(RichText::new(t("broadcast.to")).size(11.5).color(muted));
+                ui.label(RichText::new(t("broadcast.to")).size(ui_kit::TEXT_SMALL).color(muted));
                 for (name, agent) in &targets {
                     let tag = if *agent { "✻" } else { "$" };
                     let kind = if *agent { String::new() } else { format!("  · {}", t("broadcast.shell")) };
-                    ui.label(RichText::new(format!("{tag}  {}{kind}", truncate(name, 48))).size(12.0).color(text_c));
+                    ui.label(RichText::new(format!("{tag}  {}{kind}", truncate(name, 48))).size(ui_kit::TEXT_BODY).color(text_c));
                 }
                 if targets.iter().any(|(_, agent)| !agent) {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(t("broadcast.shell_warn")).size(11.0).color(self.ui.working));
+                    ui.label(RichText::new(t("broadcast.shell_warn")).size(ui_kit::TEXT_SMALL).color(self.ui.working));
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let btn = egui::Button::new(RichText::new(tf("broadcast.ok", &[("n", &n)])).size(12.0).color(self.ui.bg))
-                        .fill(accent);
+                    let btn = egui::Button::new(
+                        RichText::new(tf("broadcast.ok", &[("n", &n)]))
+                            .size(ui_kit::TEXT_BODY)
+                            .color(crate::ui_kit::ink_on(accent)),
+                    )
+                    .fill(accent);
                     if ui.add(btn).clicked() {
                         send = true;
                     }
-                    if ui.button(RichText::new(t("broadcast.back")).size(12.0)).clicked() {
+                    if ui.button(RichText::new(t("broadcast.back")).size(ui_kit::TEXT_BODY)).clicked() {
                         back = true;
                     }
                 });

@@ -27,7 +27,7 @@ Todo PR necesita la aprobación de un dueño del código ([CODEOWNERS](../.githu
 - [ ] Nada bloquea el hilo de la UI: procesos externos y archivos grandes van al monitor o a un hilo aparte.
 - [ ] No mantiene el lock del `Term` más de lo necesario.
 - [ ] Si toca el render o los buffers, trae medición de memoria antes y después.
-- [ ] Opciones nuevas en la plantilla de `src/config.rs`, README y CHANGELOG.
+- [ ] Opciones nuevas en la plantilla de `src/config.rs`, `docs/CONFIG.md` y CHANGELOG.
 
 ## Cómo comentar
 

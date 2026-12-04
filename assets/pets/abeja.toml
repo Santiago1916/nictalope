@@ -1,0 +1,101 @@
+# Abeja: vuela de lado mirando a la derecha, con el aguijón atrás y las alas zumbando. 24x24, luz arriba a la izquierda.
+name = "abeja"
+floats = true
+part_mode = "loop"
+part_fps = 16.0
+frame = '''
+........................
+.......BB...kK......kK..
+...BBBBwWB..KK......KK..
+..BwwwWBWWB..k......k...
+.BwwWWWWBWB...k....k....
+.BwWWWWWBWB...DDDDDD....
+.BWWWWWWWBB.DDyyyyYYDD..
+..BWWWWWWB.DyOOyYYYOOOD.
+...BBWWWWB.DOEEOYYOEEOD.
+.....BBBWB.DEHPEYYEHPED.
+........BB.DEPPEYYEPPED.
+.....DDDDDDDOEEOYYOEEOD.
+...DDykkyykDCCYMYYMYCCD.
+..DKyYKKYYKDYYYYMMYYYOD.
+.DKKyYKKYYKKDYYYYYYOOD..
+.DKKYYKKYYKKYDDDDDDDD...
+.DKKYYKKYYKKOD.D..D.....
+DDKKYYKKYYKKOD.D..D.....
+.DKKYYKKYYKKD...........
+..DKOOKKOOKD............
+...DDOKKOOD.............
+.....DDDDD..............
+........................
+........................
+'''
+
+[colors]
+D = "#2a2110"  # contorno
+Y = "#ffcc33"  # pelusa amarilla
+y = "#ffe485"  # pelusa con luz
+O = "#d9971c"  # pelusa en sombra
+K = "#3a2c10"  # rayas
+k = "#64502a"  # rayas con luz
+W = "#cfeaff"  # alas
+w = "#f6fcff"  # alas con luz
+B = "#7fa3c0"  # borde de las alas
+E = "#ffffff"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+M = "#7a4a10"  # boca
+m = "#a8402a"  # boca abierta
+C = "#ff9d7a"  # mejillas
+
+[blink]
+at = 7
+rows = '''
+             YY    YY
+            YYYY  YYYY
+            DYYD  DYYD
+            YDDY  YDDY
+            YYYY  YYYY
+'''
+
+[yawn]
+at = 7
+rows = '''
+             YY    YY
+            YYYY  YYYY
+            DYYD  DYYD
+            YDDY  YDDY
+            YYYY  YYYY
+               YDDY
+               DmmD
+                DD
+'''
+
+[[part]]
+at = 1
+rows = '''
+...........
+...........
+...........
+.......BB..
+......BwWB.
+..BBBBwWWWB
+.BwwwWBBBWB
+BwWWWWWWWBB
+.BBWWWWWWWB
+...BBBBBBB.
+'''
+
+[[part]]
+at = 1
+rows = '''
+.......BB..
+...BBBBwWB.
+..BwwwWBWWB
+.BwwWWWWBWB
+.BwWWWWWBWB
+.BWWWWWWWBB
+..BWWWWWWB.
+...BBWWWWB.
+.....BBBWB.
+........BB.
+'''

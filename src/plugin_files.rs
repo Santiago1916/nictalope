@@ -13,6 +13,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use crate::waker::Waker;
+
 /// Cada cuánto se mira.
 const POLL: Duration = Duration::from_secs(2);
 /// Entradas que se miran como mucho por carpeta y patrón (un `**` en un repo enorme no se come la máquina).
@@ -205,16 +207,16 @@ pub struct Watcher {
     config: Arc<Mutex<Config>>,
     tx: Sender<Found>,
     rx: Receiver<Found>,
-    ctx: eframe::egui::Context,
+    wake: Waker,
     started: bool,
     roots: Vec<PathBuf>,
     patterns: Vec<Pattern>,
 }
 
 impl Watcher {
-    pub fn new(ctx: eframe::egui::Context) -> Self {
+    pub fn new(wake: Waker) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { config: Arc::default(), tx, rx, ctx, started: false, roots: Vec::new(), patterns: Vec::new() }
+        Self { config: Arc::default(), tx, rx, wake, started: false, roots: Vec::new(), patterns: Vec::new() }
     }
 
     pub fn set_patterns(&mut self, patterns: Vec<Pattern>) {
@@ -242,7 +244,7 @@ impl Watcher {
         }
         if !self.started && !self.patterns.is_empty() {
             self.started = true;
-            let (config, tx, ctx) = (self.config.clone(), self.tx.clone(), self.ctx.clone());
+            let (config, tx, wake) = (self.config.clone(), self.tx.clone(), self.wake.clone());
             let _ = std::thread::Builder::new().name("plugin-outputs".into()).spawn(move || {
                 let mut tracker = Tracker::default();
                 loop {
@@ -255,7 +257,7 @@ impl Watcher {
                             if tx.send(f).is_err() {
                                 return;
                             }
-                            ctx.request_repaint();
+                            wake();
                         }
                     }
                     std::thread::sleep(POLL);

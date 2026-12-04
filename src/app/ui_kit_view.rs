@@ -7,15 +7,19 @@ impl App {
     /// Los colores y el radio del tema para los componentes del kit. Es `Copy`: se toma al
     /// empezar a dibujar una vista y se usa sin pedir prestado `self`.
     pub(super) fn kit(&self) -> Kit {
-        let u = &self.ui;
-        Kit::new(Palette {
-            bg: u.bg,
-            surface: u.surface,
-            text: u.text,
-            muted: u.muted,
-            accent: u.accent,
-            ansi: &self.theme.ansi,
-            radius: self.cfg.ui.corner_radius,
-        })
+        kit_for(&self.ui, &self.theme, &self.cfg)
     }
+}
+
+/// The kit for these colors, theme and corner radius (also what `feature::Services::kit` gives).
+pub(super) fn kit_for(u: &Ui, theme: &Theme, cfg: &Config) -> Kit {
+    Kit::new(Palette {
+        bg: u.bg,
+        surface: u.surface,
+        text: u.text,
+        muted: u.muted,
+        accent: u.accent,
+        ansi: &theme.ansi,
+        radius: cfg.ui.corner_radius,
+    })
 }

@@ -45,7 +45,11 @@ impl App {
         for (a, key) in [(Action::Broadcast, "act.broadcast"), (Action::ProjectLayout, "act.project_layout")] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
-        for (a, key) in [(Action::Attempts, "act.attempts"), (Action::CompareAttempts, "act.compare_attempts")] {
+        for (a, key) in [
+            (Action::Attempts, "act.attempts"),
+            (Action::CompareAttempts, "act.compare_attempts"),
+            (Action::SweepAttempts, "act.sweep_attempts"),
+        ] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
         let (a, key) = (Action::RevealSecrets, "act.reveal_secrets");
@@ -64,13 +68,14 @@ impl App {
             (Action::Awake, "act.awake"),
             (Action::Browser, "act.browser"),
             (Action::Notes, "act.notes"),
+            (Action::SystemMetrics, "act.system_metrics"),
             (Action::Remote, "act.remote"),
             (Action::Voice, "act.voice"),
             (Action::CheckUpdates, "act.check_updates"),
         ] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
-        items.extend(self.note_palette_items());
+        items.extend(notes_view::palette_items(&self.cfg, self.focused_cwd().as_deref()));
         items.push(Item {
             choice: Choice::Welcome,
             title: t("act.show_welcome").into(),
@@ -211,10 +216,10 @@ impl App {
                 if alt {
                     platform::open_text(&path);
                 } else {
-                    self.open_notes(Some(path));
+                    self.with_features(|fs, cx| fs.notes.open(cx, Some(path)));
                 }
             }
-            Choice::NoteNew(project) => self.start_new_note(project),
+            Choice::NoteNew(project) => self.with_features(|fs, cx| fs.notes.start_new(cx, project)),
             Choice::Cauce(cmd) => {
                 let repo =
                     self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).map(|c| c.repo.clone());
@@ -249,6 +254,7 @@ impl App {
 
     /// Confirmaciones: borrar un secreto o escribir en la config global de agy.
     pub(super) fn confirm_modal(&mut self, ui: &mut egui::Ui) {
+        self.poll_confirm_jobs();
         let Some(c) = self.confirm.take() else { return };
         let agy_cmds = matches!(c, Confirm::AgySync).then(|| crate::mcp::agy_sync_commands(&self.mcp, None));
         let (title, body, ok, danger) = match &c {
@@ -295,7 +301,49 @@ impl App {
                 Confirm::DeleteSecret(name) => {
                     let _ = crate::secrets::delete(&name);
                 }
-                Confirm::Cauce { root, op, task, runner } => match crate::cauce::act(&root, op, &task, &runner) {
+                // `cauce` and `agy` are CLIs that can take seconds: they run off the UI thread and
+                // `poll_confirm_jobs` reports when they end.
+                Confirm::Cauce { root, op, task, runner } => {
+                    let job = Job::spawn("nictalope-cauce-act", &self.ctx, move || {
+                        let res = crate::cauce::act(&root, op, &task, &runner);
+                        ConfirmDone::Cauce { op, task, res }
+                    });
+                    self.confirm_jobs.push(job);
+                }
+                Confirm::AgySync => {
+                    let cmds = agy_cmds.unwrap_or_default();
+                    let job = Job::spawn("nictalope-agy-sync", &self.ctx, move || {
+                        let mut failed = Vec::new();
+                        for (name, args) in &cmds {
+                            let ok = std::process::Command::new("agy").args(args).status().map(|s| s.success()).unwrap_or(false);
+                            if !ok {
+                                failed.push(name.clone());
+                            }
+                        }
+                        ConfirmDone::Agy { n: cmds.len(), failed }
+                    });
+                    self.confirm_jobs.push(job);
+                }
+            },
+            Some(false) => {}
+            None => self.confirm = Some(c),
+        }
+    }
+
+    /// What the confirmed cauce and agy actions answered, as toasts (and the worktree's tab).
+    fn poll_confirm_jobs(&mut self) {
+        let mut done = Vec::new();
+        self.confirm_jobs.retain(|j| match j.poll() {
+            Poll::Running => true,
+            Poll::Done(d) => {
+                done.push(d);
+                false
+            }
+            Poll::Lost => false,
+        });
+        for d in done {
+            match d {
+                ConfirmDone::Cauce { op, task, res } => match res {
                     Ok(path) if op == crate::cauce::Op::Worktree => {
                         self.new_tab_in(Some(PathBuf::from(path)), None, None);
                         self.toast(tf("cauce.worktree_done", &[("task", &task)]));
@@ -303,24 +351,9 @@ impl App {
                     Ok(_) => self.toast(tf("cauce.done", &[("task", &task)])),
                     Err(e) => self.toast(tf("cauce.failed", &[("e", &e)])),
                 },
-                Confirm::AgySync => {
-                    let cmds = agy_cmds.unwrap_or_default();
-                    let mut failed = Vec::new();
-                    for (name, args) in &cmds {
-                        let ok = std::process::Command::new("agy").args(args).status().map(|s| s.success()).unwrap_or(false);
-                        if !ok {
-                            failed.push(name.clone());
-                        }
-                    }
-                    if failed.is_empty() {
-                        self.toast(tf("agy.done", &[("n", &cmds.len().to_string())]));
-                    } else {
-                        self.toast(tf("agy.failed", &[("names", &failed.join(", "))]));
-                    }
-                }
-            },
-            Some(false) => {}
-            None => self.confirm = Some(c),
+                ConfirmDone::Agy { n, failed } if failed.is_empty() => self.toast(tf("agy.done", &[("n", &n.to_string())])),
+                ConfirmDone::Agy { failed, .. } => self.toast(tf("agy.failed", &[("names", &failed.join(", "))])),
+            }
         }
     }
 
@@ -331,4 +364,10 @@ impl App {
         self.theme_preview = name;
         self.reload_config();
     }
+}
+
+/// What a confirmed action that ran off the UI thread answered.
+pub(super) enum ConfirmDone {
+    Cauce { op: crate::cauce::Op, task: String, res: Result<String, String> },
+    Agy { n: usize, failed: Vec<String> },
 }

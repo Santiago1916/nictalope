@@ -273,7 +273,7 @@ pub enum Trust {
 
 /// Archivos confiados: ruta del `.nictalope.toml` → hash del contenido que viste.
 pub fn trust_path() -> PathBuf {
-    crate::config::data_dir().join("trusted-layouts.json")
+    crate::paths::data_dir().join("trusted-layouts.json")
 }
 
 fn read_store(store: &Path) -> BTreeMap<String, String> {
@@ -292,8 +292,11 @@ pub fn trust_in(store: &Path, file: &Path, hash: &str) -> Trust {
     }
 }
 
+/// Trusts `file` as it is now. Entries of layout files that no longer exist are dropped on the way,
+/// so the store only holds files that are still around.
 pub fn set_trusted_in(store: &Path, file: &Path, hash: &str) {
     let mut map = read_store(store);
+    map.retain(|path, _| Path::new(path).exists());
     map.insert(key(file), hash.to_string());
     if let Ok(json) = serde_json::to_string_pretty(&map) {
         crate::state::write_private(store, &json);
@@ -454,6 +457,16 @@ sizes = [3, 2]
         assert_eq!(trust_in(&store, &file, &h1), Trust::Trusted);
         assert_eq!(trust_in(&store, &file, &hash("[[tab]]\ncommand = \"rm -rf ~\"\n")), Trust::Changed);
         assert_eq!(h1.len(), 64);
+        // Trusting a file drops the entries of layout files that are gone.
+        let other = dir.join("otro.toml");
+        std::fs::write(&other, "[[tab]]\n").unwrap();
+        set_trusted_in(&store, &other, &h1);
+        std::fs::remove_file(&other).unwrap();
+        let again = dir.join("tercero.toml");
+        std::fs::write(&again, "[[tab]]\n").unwrap();
+        set_trusted_in(&store, &again, &h1);
+        assert_eq!(read_store(&store).len(), 2, "the file, the new one; not the deleted one");
+        assert_eq!(trust_in(&store, &file, &h1), Trust::Trusted);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

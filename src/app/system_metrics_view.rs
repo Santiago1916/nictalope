@@ -1,31 +1,50 @@
-//! Side inspector panel for live system, storage, and session metrics
-//! (RAM, CPU, disk usage of Níctalope and open projects, and session timings).
-//! Toggled from the status bar right next to Browser and Notes.
+//! Docked panel with live system, storage and session metrics (RAM, CPU, disk usage of Níctalope
+//! and the open projects, and session timings). Toggled from the status bar next to Browser and
+//! Notes.
+//!
+//! It is a [`Feature`]: it owns its state and reaches the window through [`Services`] (the config,
+//! the panes, toasts and [`Request`]s) instead of `&mut App`.
 
-use std::time::Instant;
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime};
 
 use eframe::egui::{self, Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, vec2};
 
+use crate::config::Config;
 use crate::i18n::{t, tf};
 use crate::pane::Status;
 use crate::platform;
-use crate::system_metrics::{self, Monitor, PaneInput, SystemSnapshot};
+use crate::system_metrics::{self, Leftover, LeftoverKind, Monitor, PaneInput, SystemSnapshot};
 use crate::ui_kit;
 
-use super::App;
-use super::helpers::{leaves, truncate};
+use super::feature::{Feature, Panes, Request, Services};
+use super::helpers::truncate;
 
-pub(super) struct SystemMetricsSide {
-    pub(super) visible: bool,
+pub(super) struct SystemMetrics {
+    visible: bool,
     pub(super) dock_left: bool,
     monitor: Option<Monitor>,
-    pub(super) started_at: Instant,
+    started_at: Instant,
     last_tick: Instant,
-    pub(super) working_secs: f64,
-    pub(super) idle_secs: f64,
+    working_secs: f64,
+    idle_secs: f64,
+    /// What the user asked to clean, waiting for the confirmation.
+    confirm_clean: Option<CleanTarget>,
 }
 
-impl Default for SystemMetricsSide {
+/// Something the panel can clean, shown in the confirmation before anything is deleted.
+#[derive(Clone, Debug)]
+enum CleanTarget {
+    /// A top-level entry of the data folder (see `system_metrics::CLEANABLE_DATA_ITEMS`).
+    Data {
+        name: String,
+        path: PathBuf,
+        bytes: u64,
+    },
+    Leftover(Leftover),
+}
+
+impl Default for SystemMetrics {
     fn default() -> Self {
         let now = Instant::now();
         Self {
@@ -36,89 +55,90 @@ impl Default for SystemMetricsSide {
             last_tick: now,
             working_secs: 0.0,
             idle_secs: 0.0,
+            confirm_clean: None,
         }
     }
 }
 
-impl App {
-    pub(super) fn sysmetrics_visible(&self) -> bool {
-        self.cfg.system_metrics.enabled && self.sysmetrics.visible
-    }
-
-    pub(super) fn toggle_sysmetrics(&mut self) {
-        if !self.cfg.system_metrics.enabled {
-            return;
-        }
-        if self.sysmetrics.visible {
-            self.sysmetrics.visible = false;
-            self.sysmetrics.monitor = None;
-            return;
-        }
-        self.sysmetrics.visible = true;
-        let inputs = self.collect_sysmetrics_inputs();
-        self.sysmetrics.monitor = Some(Monitor::start(self.ctx.clone(), inputs));
-    }
-
-    pub(super) fn sysmetrics_shutdown(&mut self) {
-        self.sysmetrics.monitor = None;
-    }
-
-    /// Accumulates session working/idle time and feeds current open panes to the background sampler.
-    pub(super) fn sysmetrics_tick(&mut self) {
+impl Feature for SystemMetrics {
+    /// Accumulates session working/idle time and feeds the open panes to the background sampler.
+    fn tick(&mut self, cx: &mut Services) {
         let now = Instant::now();
-        let dt = now.duration_since(self.sysmetrics.last_tick).as_secs_f64().min(5.0);
-        self.sysmetrics.last_tick = now;
+        let dt = now.duration_since(self.last_tick).as_secs_f64().min(5.0);
+        self.last_tick = now;
 
-        let any_working = self.panes.values().any(|p| p.status == Status::Working);
-        if any_working {
-            self.sysmetrics.working_secs += dt;
+        if cx.panes.any_working() {
+            self.working_secs += dt;
         } else {
-            self.sysmetrics.idle_secs += dt;
+            self.idle_secs += dt;
         }
 
-        if self.sysmetrics_visible() {
-            let inputs = self.collect_sysmetrics_inputs();
-            if let Some(m) = &self.sysmetrics.monitor {
+        if self.shown(cx.cfg) {
+            let inputs = inputs(cx.panes);
+            if let Some(m) = &self.monitor {
                 m.update_inputs(inputs);
             } else {
-                self.sysmetrics.monitor = Some(Monitor::start(self.ctx.clone(), inputs));
+                self.monitor = Some(Monitor::start(cx.wake.clone(), inputs));
             }
         }
     }
 
-    fn collect_sysmetrics_inputs(&self) -> Vec<PaneInput> {
-        let mut out = Vec::new();
-        for tab in &self.tabs {
-            for id in leaves(&tab.root) {
-                let Some(pane) = self.panes.get(&id) else { continue };
-                let proc = self.procs.get(&id);
-                let cwd = proc.and_then(|p| p.cwd.clone());
-                let label = cwd
-                    .as_ref()
-                    .and_then(|c| c.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| format!("#{id}"));
-                out.push(PaneInput {
-                    pane_id: id,
-                    label,
-                    agent: proc.and_then(|p| p.agent).map(str::to_string),
-                    shell_pid: (pane.shell_pid > 0).then_some(pane.shell_pid),
-                    cwd,
-                    working: pane.status == Status::Working,
-                });
-            }
-        }
-        out
+    fn shutdown(&mut self) {
+        self.monitor = None;
+    }
+}
+
+/// What the sampler measures: every open pane, in tab order.
+fn inputs(panes: Panes) -> Vec<PaneInput> {
+    let mut out = Vec::new();
+    for id in panes.ordered() {
+        let Some(pane) = panes.get(id) else { continue };
+        let proc = panes.proc(id);
+        let cwd = proc.and_then(|p| p.cwd.clone());
+        let label = cwd
+            .as_ref()
+            .and_then(|c| c.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("#{id}"));
+        out.push(PaneInput {
+            pane_id: id,
+            label,
+            agent: proc.and_then(|p| p.agent).map(str::to_string),
+            shell_pid: (pane.shell_pid > 0).then_some(pane.shell_pid),
+            cwd,
+            working: pane.status == Status::Working,
+        });
+    }
+    out
+}
+
+impl SystemMetrics {
+    /// Whether the panel is docked (it is off when the config disables it).
+    pub(super) fn shown(&self, cfg: &Config) -> bool {
+        cfg.system_metrics.enabled && self.visible
     }
 
-    /// Body of the System & Storage metrics inspector panel.
-    pub(super) fn sysmetrics_body(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn toggle(&mut self, cx: &mut Services) {
+        if !cx.cfg.system_metrics.enabled {
+            return;
+        }
+        if self.visible {
+            self.visible = false;
+            self.monitor = None;
+            return;
+        }
+        self.visible = true;
+        self.monitor = Some(Monitor::start(cx.wake.clone(), inputs(cx.panes)));
+    }
+
+    /// Body of the System & Storage metrics panel.
+    pub(super) fn body(&mut self, ui: &mut egui::Ui, cx: &mut Services) {
         let panel_w = ui.available_width().clamp(240.0, 720.0);
         ui.set_max_width(panel_w);
-        let snap: SystemSnapshot = self.sysmetrics.monitor.as_ref().map(Monitor::snapshot).unwrap_or_default();
-        let kit = self.kit();
-        let c = &self.ui;
+        let snap: SystemSnapshot = self.monitor.as_ref().map(Monitor::snapshot).unwrap_or_default();
+        let kit = cx.kit();
+        let c = cx.look;
 
         let mut close = false;
         let mut toggle_dock = false;
@@ -126,31 +146,33 @@ impl App {
         let mut open_cost_view = false;
         let mut focus_pane_id = None;
         let mut open_path = None;
+        let mut sweep_repo = None;
         let mut clean_target = None;
 
         // Header bar.
         egui::Frame::new().fill(c.chrome).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.set_max_width((panel_w - 20.0).max(200.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("📊 {}", t("sysmetrics.title"))).size(13.0).strong().color(c.text));
+                ui.label(RichText::new(format!("📊 {}", t("sysmetrics.title"))).size(ui_kit::TEXT_TITLE).strong().color(c.text));
                 if snap.scanning_disk {
                     ui.add(egui::Spinner::new().size(11.0).color(c.muted));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if kit.close_button(ui, t("common.close")) {
+                    if kit.close_button(ui, t("a11y.close")) {
                         close = true;
                     }
-                    let move_tip = if self.sysmetrics.dock_left { t("sysmetrics.move_right") } else { t("sysmetrics.move_left") };
+                    let move_tip = if self.dock_left { t("sysmetrics.move_right") } else { t("sysmetrics.move_left") };
                     if kit.icon_button(ui, "⇄", move_tip).clicked() {
                         toggle_dock = true;
                     }
                     if kit.icon_button(ui, "↻", t("sysmetrics.refresh")).clicked() {
                         refresh_disk = true;
                     }
-                    let cost_btn = egui::Button::new(RichText::new(t("sysmetrics.open_costs")).size(11.0).color(c.accent))
-                        .fill(c.accent.gamma_multiply(0.12))
-                        .stroke(Stroke::new(1.0, c.accent.gamma_multiply(0.35)))
-                        .corner_radius(CornerRadius::same(4));
+                    let cost_btn =
+                        egui::Button::new(RichText::new(t("sysmetrics.open_costs")).size(ui_kit::TEXT_SMALL).color(c.accent))
+                            .fill(c.accent.gamma_multiply(0.12))
+                            .stroke(Stroke::new(1.0, c.accent.gamma_multiply(0.35)))
+                            .corner_radius(CornerRadius::same(4));
                     if ui
                         .add(cost_btn)
                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -175,9 +197,9 @@ impl App {
                 // ── 1. Summary cards (2x2 grid: RAM, Disk, Uptime, Activity) ──
                 let total_ram = snap.app_mem_bytes.saturating_add(snap.panes_mem_bytes);
                 let total_cpu = snap.app_cpu_pct + snap.panes_cpu_pct;
-                let uptime = self.sysmetrics.started_at.elapsed().as_secs();
-                let work_s = self.sysmetrics.working_secs as u64;
-                let idle_s = self.sysmetrics.idle_secs as u64;
+                let uptime = self.started_at.elapsed().as_secs();
+                let work_s = self.working_secs as u64;
+                let idle_s = self.idle_secs as u64;
 
                 let ram_sub = if snap.sys_total_mem_bytes > 0 {
                     tf(
@@ -217,7 +239,7 @@ impl App {
                     &[("work", &system_metrics::fmt_elapsed(work_s)), ("idle", &system_metrics::fmt_elapsed(idle_s))],
                 );
                 let pane_count = snap.panes.len();
-                let tab_count = self.tabs.len();
+                let tab_count = cx.panes.tab_count();
                 let cpu_sub = tf("sysmetrics.cpu_sub", &[("tabs", &tab_count.to_string()), ("cpu", &format!("{total_cpu:.1}%"))]);
 
                 ui.horizontal(|ui| {
@@ -270,7 +292,7 @@ impl App {
                                         Some(a) => format!("{} ({a})", truncate(&p.label, 18)),
                                         None => truncate(&p.label, 24),
                                     };
-                                    ui.label(RichText::new(title).size(11.5).color(c.text));
+                                    ui.label(RichText::new(title).size(ui_kit::TEXT_SMALL).color(c.text));
 
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
@@ -279,7 +301,7 @@ impl App {
                                                 system_metrics::fmt_bytes(p.mem_bytes),
                                                 p.cpu_pct
                                             ))
-                                            .font(FontId::monospace(10.5))
+                                            .font(FontId::monospace(ui_kit::TEXT_TINY))
                                             .color(c.muted),
                                         );
                                     });
@@ -317,8 +339,10 @@ impl App {
                             .show(ui, |ui| {
                                 ui.set_max_width(bar_w_card);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(truncate(&proj.name, 20)).size(11.5).strong().color(c.text))
-                                        .on_hover_text(proj.path.display().to_string());
+                                    ui.label(
+                                        RichText::new(truncate(&proj.name, 20)).size(ui_kit::TEXT_SMALL).strong().color(c.text),
+                                    )
+                                    .on_hover_text(proj.path.display().to_string());
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if ui
                                             .add(kit.link_button(t("sysmetrics.open")))
@@ -332,7 +356,7 @@ impl App {
                                             if proj.total_bytes >= 2 * 1024 * 1024 * 1024 { c.working } else { c.text };
                                         ui.label(
                                             RichText::new(format!("{prefix}{}", system_metrics::fmt_bytes(proj.total_bytes)))
-                                                .font(FontId::monospace(11.0))
+                                                .font(FontId::monospace(ui_kit::TEXT_SMALL))
                                                 .color(size_col),
                                         );
                                     });
@@ -349,9 +373,11 @@ impl App {
                                             let badge = format!("{}/ {}", h.name, system_metrics::fmt_bytes(h.bytes));
                                             let r = ui
                                                 .add(
-                                                    egui::Button::new(RichText::new(badge).size(10.0).color(c.muted))
-                                                        .fill(c.bg.gamma_multiply(0.7))
-                                                        .corner_radius(CornerRadius::same(3)),
+                                                    egui::Button::new(
+                                                        RichText::new(badge).size(ui_kit::TEXT_TINY).color(c.muted),
+                                                    )
+                                                    .fill(c.bg.gamma_multiply(0.7))
+                                                    .corner_radius(CornerRadius::same(3)),
                                                 )
                                                 .on_hover_cursor(CursorIcon::PointingHand)
                                                 .on_hover_text(h.path.display().to_string());
@@ -359,6 +385,44 @@ impl App {
                                                 open_path = Some(h.path.clone());
                                             }
                                         }
+                                    });
+                                }
+
+                                // Attempt worktrees live next to the project, so they are not in its total.
+                                if let Some(att) = &proj.attempts {
+                                    ui.add_space(4.0);
+                                    let tip = tf(
+                                        "sysmetrics.attempts_tip",
+                                        &[
+                                            ("path", &att.path.display().to_string()),
+                                            ("days", &crate::attempts::STALE_DAYS.to_string()),
+                                        ],
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let dir =
+                                            att.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                        ui.label(
+                                            RichText::new(format!("⑂ {}/", truncate(&dir, 24)))
+                                                .size(ui_kit::TEXT_TINY)
+                                                .color(c.muted),
+                                        )
+                                        .on_hover_text(&tip);
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui
+                                                .add(kit.link_button(t("sysmetrics.review")))
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .on_hover_text(&tip)
+                                                .clicked()
+                                            {
+                                                sweep_repo = Some(proj.path.clone());
+                                            }
+                                            let prefix = if att.truncated { "≥ " } else { "" };
+                                            ui.label(
+                                                RichText::new(format!("{prefix}{}", system_metrics::fmt_bytes(att.bytes)))
+                                                    .font(FontId::monospace(ui_kit::TEXT_TINY))
+                                                    .color(c.muted),
+                                            );
+                                        });
                                     });
                                 }
                             });
@@ -390,27 +454,19 @@ impl App {
                     for entry in snap.data_entries.iter().take(10) {
                         ui.horizontal(|ui| {
                             let label = if entry.is_dir { format!("{}/", entry.name) } else { entry.name.clone() };
-                            ui.label(RichText::new(truncate(&label, 22)).size(11.0).color(c.text))
+                            ui.label(RichText::new(truncate(&label, 22)).size(ui_kit::TEXT_SMALL).color(c.text))
                                 .on_hover_text(entry.path.display().to_string());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if entry.cleanable {
-                                    let btn =
-                                        egui::Button::new(RichText::new(t("sysmetrics.clean")).size(10.0).color(kit.danger))
-                                            .fill(kit.danger.gamma_multiply(0.10))
-                                            .stroke(Stroke::new(1.0, kit.danger.gamma_multiply(0.35)))
-                                            .corner_radius(CornerRadius::same(3));
-                                    if ui
-                                        .add(btn)
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text(t("sysmetrics.clean_tip"))
-                                        .clicked()
-                                    {
-                                        clean_target = Some((entry.name.clone(), entry.path.clone()));
-                                    }
+                                if entry.cleanable && clean_button(ui, &kit, t("sysmetrics.clean_tip")) {
+                                    clean_target = Some(CleanTarget::Data {
+                                        name: entry.name.clone(),
+                                        path: entry.path.clone(),
+                                        bytes: entry.bytes,
+                                    });
                                 }
                                 ui.label(
                                     RichText::new(system_metrics::fmt_bytes(entry.bytes))
-                                        .font(FontId::monospace(10.5))
+                                        .font(FontId::monospace(ui_kit::TEXT_TINY))
                                         .color(c.muted),
                                 );
                             });
@@ -419,40 +475,129 @@ impl App {
                         ui.add_space(5.0);
                     }
                 }
+
+                // Leftovers nothing uses any more (old update downloads, browser profiles…).
+                if !snap.leftovers.is_empty() {
+                    ui.add_space(ui_kit::SPACE_S);
+                    kit.hint(ui, t("sysmetrics.leftovers")).on_hover_text(t("sysmetrics.leftovers_tip"));
+                    for l in &snap.leftovers {
+                        ui.horizontal(|ui| {
+                            let label = match l.paths.len() {
+                                1 => l.kind.label().to_string(),
+                                n => format!("{} ({n})", l.kind.label()),
+                            };
+                            ui.label(RichText::new(truncate(&label, 30)).size(ui_kit::TEXT_SMALL).color(c.text))
+                                .on_hover_text(l.paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if clean_button(ui, &kit, t("sysmetrics.leftovers_tip")) {
+                                    clean_target = Some(CleanTarget::Leftover(l.clone()));
+                                }
+                                ui.label(
+                                    RichText::new(system_metrics::fmt_bytes(l.bytes))
+                                        .font(FontId::monospace(ui_kit::TEXT_TINY))
+                                        .color(c.muted),
+                                );
+                            });
+                        });
+                        ui.add_space(3.0);
+                    }
+                }
             });
         });
 
         if close {
-            self.sysmetrics.visible = false;
-            self.sysmetrics.monitor = None;
+            self.visible = false;
+            self.monitor = None;
         }
         if toggle_dock {
-            self.sysmetrics.dock_left = !self.sysmetrics.dock_left;
+            self.dock_left = !self.dock_left;
         }
-        if refresh_disk && let Some(m) = &self.sysmetrics.monitor {
+        if refresh_disk && let Some(m) = &self.monitor {
             m.request_disk_refresh();
         }
         if open_cost_view {
-            self.toggle_metrics();
+            cx.request(Request::ToggleUsageMetrics);
         }
         if let Some(id) = focus_pane_id {
-            self.focus_pane(id);
+            cx.request(Request::FocusPane(id));
+        }
+        if let Some(repo) = sweep_repo {
+            cx.request(Request::SweepAttempts(repo));
         }
         if let Some(path) = open_path {
             platform::open(&path.to_string_lossy());
         }
-        if let Some((name, path)) = clean_target {
-            match system_metrics::clean_data_entry(&snap.data_dir, &path) {
-                Ok(freed) => {
-                    self.toast(tf("sysmetrics.cleaned", &[("name", &name), ("size", &system_metrics::fmt_bytes(freed))]));
-                    if let Some(m) = &self.sysmetrics.monitor {
-                        m.request_disk_refresh();
-                    }
+        if clean_target.is_some() {
+            self.confirm_clean = clean_target;
+        }
+        self.clean_modal(ui, cx, &snap.data_dir);
+    }
+
+    /// The confirmation before cleaning: what goes, where it is and how much it frees. Nothing is
+    /// deleted until it is confirmed.
+    fn clean_modal(&mut self, ui: &mut egui::Ui, cx: &mut Services, data_dir: &std::path::Path) {
+        let Some(target) = self.confirm_clean.take() else { return };
+        let (name, body, paths) = match &target {
+            CleanTarget::Data { name, path, bytes } => {
+                let body = tf("sysmetrics.clean_body", &[("size", &system_metrics::fmt_bytes(*bytes))]);
+                (name.clone(), body, vec![path.clone()])
+            }
+            CleanTarget::Leftover(l) => {
+                let size = system_metrics::fmt_bytes(l.bytes);
+                let body = match l.kind {
+                    LeftoverKind::DaemonLog => tf("sysmetrics.clean_body_log", &[("size", &size)]),
+                    _ => tf("sysmetrics.clean_body_leftovers", &[("n", &l.paths.len().to_string()), ("size", &size)]),
+                };
+                (l.kind.label().to_string(), body, l.paths.clone())
+            }
+        };
+        let kit = cx.kit();
+        let title = tf("sysmetrics.clean_title", &[("name", &name)]);
+        let resp = kit.modal(ui.ctx(), egui::Id::unique("sysmetrics-clean-confirm"), true, 440.0, &title, &body, |ui| {
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                for p in &paths {
+                    ui.label(RichText::new(p.display().to_string()).font(FontId::monospace(ui_kit::TEXT_TINY)).color(kit.muted));
                 }
-                Err(e) => self.toast(tf("sysmetrics.clean_failed", &[("e", &e)])),
+            });
+            ui.add_space(10.0);
+            kit.modal_actions(ui, t("sysmetrics.clean"), true)
+        });
+        let mut choice = resp.inner;
+        if resp.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        match choice {
+            None => self.confirm_clean = Some(target),
+            Some(false) => {}
+            Some(true) => {
+                let done = match &target {
+                    CleanTarget::Data { path, .. } => system_metrics::clean_data_entry(data_dir, path),
+                    CleanTarget::Leftover(l) => {
+                        system_metrics::clean_leftover(l, data_dir, &std::env::temp_dir(), SystemTime::now())
+                    }
+                };
+                match done {
+                    Ok(freed) => {
+                        cx.toast(tf("sysmetrics.cleaned", &[("name", &name), ("size", &system_metrics::fmt_bytes(freed))]));
+                        if let Some(m) = &self.monitor {
+                            m.request_disk_refresh();
+                        }
+                    }
+                    Err(e) => cx.toast(tf("sysmetrics.clean_failed", &[("e", &e)])),
+                }
             }
         }
     }
+}
+
+/// The small red «Clean» button of a row.
+fn clean_button(ui: &mut egui::Ui, kit: &ui_kit::Kit, tip: &str) -> bool {
+    let btn = egui::Button::new(RichText::new(t("sysmetrics.clean")).size(ui_kit::TEXT_TINY).color(kit.danger))
+        .fill(kit.danger.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0, kit.danger.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(3));
+    ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
 }
 
 fn paint_bar(ui: &mut egui::Ui, width: f32, frac: f32, fill: Color32, track: Color32) {

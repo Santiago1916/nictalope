@@ -1,0 +1,124 @@
+# Panda: de lado en 3/4 sobre cuatro patas, antifaces negros. 24x24, mira a la derecha, luz arriba a la izquierda.
+name = "panda"
+floats = false
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+........................
+.........ooo........ooo.
+........okkKo......oKKKo
+........oKKKooooooooKKKo
+.........oKowwWWWWWWoKo.
+.........owwWWWWWWWWWso.
+........owWWWWWWWWWWWWso
+...ooooooWWKKKWWWWWKKKso
+.oowwwkKoWKKEEKWWWKEEKKo
+owwwWkKKoWKEHPEKWKEHPEKo
+owwWWKKKoWKEPPEKWKEPPEKo
+owWWWKKKoKKKKKKWWWKKKKKo
+oWWWWKKKoKKWWWWWWWWWWWKo
+oWWWsKKKoWWWWWWKKKWWWWso
+oWWssKKKoWWWWWWWKWWWWsso
+okkKsKKKoWWWWWWKWKWWWsso
+okKKKsKKKosWWWWWWWWWsso.
+oKKKKssKKKoooooooooooo..
+oKKKKssKKKKkKKKKKKo.....
+oKKKKoooKKKkKKKKKKo.....
+.okKoKKoooookKoKKo......
+.okKoKKo...okKoKKo......
+.okKoKKo...okKoKKo......
+.ooooooo...ooooooo......
+'''
+
+[colors]
+o = "#121216"  # contorno
+K = "#2c2c34"  # pelo negro
+k = "#4a4a58"  # pelo negro con luz
+w = "#ffffff"  # pelo blanco con luz
+W = "#f5f5f2"  # pelo blanco
+s = "#cfcfd8"  # pelo blanco en sombra
+E = "#ffffff"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+m = "#8a2a3a"  # boca abierta
+t = "#e8708e"  # lengua
+
+[blink]
+at = 8
+rows = '''
+            KK     KK
+           kKKk   kKKk
+           KkkK   KkkK
+'''
+
+[yawn]
+at = 8
+rows = '''
+            KK     KK
+           KKKK   KKKK
+           kkkk   kkkk
+
+
+
+               omo
+              omtmo
+               ooo
+'''
+
+[[walk]]
+at = 22
+rows = '''
+ .okKoo.  okKo.o Ko
+ .     .  o   .   o
+'''
+
+[[walk]]
+at = 22
+rows = '''
+  oo           oo
+ ...           ...
+'''
+
+[[walk]]
+at = 22
+rows = '''
+okKo.o Ko  .okKoo.
+o   .   o  .     .
+'''
+
+[[walk]]
+at = 22
+rows = '''
+     oo     oo
+     ...   ...
+'''
+
+[[part]]
+at = 0
+rows = '''
+         ooo        ooo
+        okkKo      oKKKo
+         KK
+        .  o          o.
+         .ow        so.
+'''
+
+[[part]]
+at = 1
+rows = '''
+         ...        ...
+        .ooo.      .ooo.
+         kk
+        oK Ko      oK Ko
+          Ko        oK
+'''
+
+[[part]]
+at = 0
+rows = '''
+         ooo        ooo
+        okkKo      oKKKo
+         KK
+        .  o          o.
+         .ow        so.
+'''

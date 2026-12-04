@@ -41,7 +41,7 @@ impl App {
             egui::pos2(rect.left() + 24.0, y),
             Align2::LEFT_TOP,
             format!("◔ {}", tf("ctx.warn", &[("p", &pct_s)])),
-            FontId::proportional(10.5),
+            FontId::proportional(ui_kit::TEXT_TINY),
             warn,
         );
         ui.interact(text, Id::unique(("ctx-warn", id)), Sense::hover()).on_hover_text(hint);
@@ -51,7 +51,7 @@ impl App {
             Compact::Busy => (t("ctx.compact").to_string(), false),
             Compact::Running => (t("ctx.compacting").to_string(), false),
         };
-        let font = FontId::proportional(10.5);
+        let font = FontId::proportional(ui_kit::TEXT_TINY);
         let galley = painter.layout_no_wrap(label, font, if enabled { self.ui.bg } else { self.ui.muted });
         let size = galley.size() + vec2(12.0, 2.0);
         let btn = Rect::from_min_size(egui::pos2(rect.right() - 8.0 - size.x, y - 1.0), size);
@@ -112,7 +112,7 @@ impl App {
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let btn = egui::Button::new(RichText::new("＋").size(11.0).color(self.ui.muted)).frame(false).small();
+            let btn = egui::Button::new(RichText::new("＋").size(ui_kit::TEXT_SMALL).color(self.ui.muted)).frame(false).small();
             if ui.add(btn).on_hover_text(format!("{}\n{hint}", t("side.new_here"))).clicked() {
                 pick = true;
             }

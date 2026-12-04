@@ -25,7 +25,7 @@ pub struct SecretMeta {
 
 #[cfg(not(test))]
 fn index_path() -> std::path::PathBuf {
-    crate::config::data_dir().join("secrets.json")
+    crate::paths::data_dir().join("secrets.json")
 }
 
 /// En los tests, la lista de nombres va a una carpeta temporal propia de cada hilo.

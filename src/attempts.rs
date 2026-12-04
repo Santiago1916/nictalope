@@ -4,7 +4,14 @@
 //!
 //! Todo lo que toca git se arma primero como una lista de comandos ([`GitCmd`]) para mostrarla tal
 //! cual en la confirmación y recién después correrla.
+//!
+//! Retención: nada se borra solo. Al fusionar el elegido, la confirmación de descarte ya lo trae
+//! marcado (su rama se borra con `branch -d`, que falla si no está fusionada). Para lo que quedó
+//! olvidado, [`find_attempts`] + [`stale`] listan los intentos sin actividad hace [`STALE_DAYS`]
+//! días (`git worktree list --porcelain` y `git branch --merged`) y [`sweep_plan`] arma los
+//! comandos, que se muestran antes de correrlos.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -286,6 +293,171 @@ pub fn discard_missing_plan(repo: &Path, branch: &str, branch_exists: bool) -> V
     cmds
 }
 
+/// Borra una rama solo si ya está fusionada en el HEAD del repo (`-d`: git se niega si no).
+pub fn delete_merged_branch(repo: &Path, branch: &str) -> GitCmd {
+    GitCmd::new(repo, &["branch", "-d", branch])
+}
+
+/// Días sin actividad desde los que el barrido ofrece quitar un intento.
+pub const STALE_DAYS: u64 = 14;
+
+/// Una entrada de `git worktree list --porcelain`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    /// La rama sin `refs/heads/` (None si el HEAD está suelto).
+    pub branch: Option<String>,
+    pub locked: bool,
+    /// git ya no encuentra su carpeta.
+    pub prunable: bool,
+}
+
+/// Lee la salida de `git worktree list --porcelain` (la primera entrada es el repo principal).
+pub fn parse_worktrees(out: &str) -> Vec<Worktree> {
+    let mut list = Vec::new();
+    let mut cur: Option<Worktree> = None;
+    for line in out.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            list.extend(cur.take());
+            cur = Some(Worktree { path: PathBuf::from(p), ..Default::default() });
+        } else if let Some(w) = cur.as_mut() {
+            if let Some(b) = line.strip_prefix("branch ") {
+                w.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+            } else if line == "locked" || line.starts_with("locked ") {
+                w.locked = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                w.prunable = true;
+            }
+        }
+    }
+    list.extend(cur);
+    list
+}
+
+/// Un intento que el barrido encontró en el repo: un worktree de `<repo>-intentos` con su rama
+/// `intento/…`, o una rama `intento/…` que ya no tiene worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub branch: Option<String>,
+    /// La carpeta del worktree (None: solo queda la rama).
+    pub path: Option<PathBuf>,
+    /// Última actividad (segundos Unix): el último commit de la rama, o la carpeta o el índice del
+    /// worktree si son más nuevos.
+    pub last: i64,
+    /// Su rama ya está en el HEAD del repo: quitarla no pierde commits.
+    pub merged: bool,
+    /// Tiene cambios sin commitear: no se toca.
+    pub dirty: bool,
+    /// Su carpeta ya no está (solo queda que git la olvide).
+    pub missing: bool,
+    /// `git worktree lock`: no se toca.
+    pub locked: bool,
+}
+
+impl Found {
+    pub fn age_days(&self, now: i64) -> u64 {
+        (now - self.last).max(0) as u64 / 86_400
+    }
+}
+
+fn mtime_secs(path: &Path) -> Option<i64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
+/// El repo principal de `dir` (también si `dir` es uno de sus worktrees) y los intentos que tiene.
+pub fn find_attempts(dir: &Path) -> Result<(PathBuf, Vec<Found>), String> {
+    let worktrees = parse_worktrees(&review::git(dir, &["worktree", "list", "--porcelain"])?);
+    let Some(main) = worktrees.first().map(|w| w.path.clone()) else {
+        return Err("git worktree list: sin worktrees".into());
+    };
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let home = attempts_dir(&main);
+    let home_c = canon(&home);
+    let inside = |p: &Path| p.parent().is_some_and(|d| d == home || d == home_c || canon(d) == home_c);
+    let merged: HashSet<String> =
+        review::git(&main, &["branch", "--merged", "HEAD", "--format=%(refname:short)", "--list", "intento/*"])?
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+    let tips: HashMap<String, i64> =
+        review::git(&main, &["for-each-ref", "--format=%(refname:short)%09%(committerdate:unix)", "refs/heads/intento/"])?
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(b, t)| (b.to_string(), t.trim().parse().unwrap_or(0)))
+            .collect();
+    // Una rama sacada en cualquier worktree (también el principal) no se ofrece como «solo la rama».
+    let with_worktree: HashSet<&String> = worktrees.iter().filter_map(|w| w.branch.as_ref()).collect();
+    let mut found = Vec::new();
+    for w in worktrees.iter().skip(1) {
+        let Some(branch) = w.branch.as_ref().filter(|b| b.starts_with("intento/")) else { continue };
+        if !inside(&w.path) {
+            continue;
+        }
+        let missing = w.prunable || !w.path.is_dir();
+        let mut last = tips.get(branch).copied().unwrap_or(0);
+        if !missing {
+            last = last.max(mtime_secs(&w.path).unwrap_or(0));
+            if let Ok(index) = review::git(&w.path, &["rev-parse", "--git-path", "index"]) {
+                let index = PathBuf::from(index.trim());
+                let index = if index.is_absolute() { index } else { w.path.join(index) };
+                last = last.max(mtime_secs(&index).unwrap_or(0));
+            }
+        }
+        found.push(Found {
+            merged: merged.contains(branch),
+            dirty: !missing && is_dirty(&w.path),
+            branch: Some(branch.clone()),
+            path: Some(w.path.clone()),
+            last,
+            missing,
+            locked: w.locked,
+        });
+    }
+    for (branch, last) in &tips {
+        if !with_worktree.contains(branch) {
+            found.push(Found {
+                branch: Some(branch.clone()),
+                path: None,
+                last: *last,
+                merged: merged.contains(branch),
+                dirty: false,
+                missing: false,
+                locked: false,
+            });
+        }
+    }
+    found.sort_by_key(|f| (f.last, f.branch.clone()));
+    Ok((main, found))
+}
+
+/// Los encontrados sin actividad hace `days` días o más.
+pub fn stale(found: Vec<Found>, now: i64, days: u64) -> Vec<Found> {
+    found.into_iter().filter(|f| f.age_days(now) >= days).collect()
+}
+
+/// Lo que se corre para quitar los intentos viejos elegidos: `worktree prune` si alguno ya no está
+/// en disco, `worktree remove` sin `--force` (git se niega si aparecieron cambios) y después cada
+/// rama: `-d` si está fusionada, `-D` si no (lo pediste a sabiendas: sus commits se pierden).
+pub fn sweep_plan(repo: &Path, items: &[&Found]) -> Vec<GitCmd> {
+    let mut cmds = Vec::new();
+    if items.iter().any(|f| f.missing) {
+        cmds.push(GitCmd::new(repo, &["worktree", "prune"]));
+    }
+    for f in items.iter().filter(|f| !f.missing) {
+        if let Some(path) = &f.path {
+            cmds.push(remove_worktree(repo, path, false));
+        }
+    }
+    for f in items {
+        if let Some(b) = &f.branch {
+            cmds.push(if f.merged { delete_merged_branch(repo, b) } else { delete_branch(repo, b) });
+        }
+    }
+    cmds
+}
+
 /// Un intento tal como se guarda entre ejecuciones.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SavedAttempt {
@@ -378,7 +550,7 @@ impl AttemptSet {
 
 /// Dónde se guardan los grupos de intentos.
 pub fn store_path() -> PathBuf {
-    crate::config::data_dir().join("attempts.json")
+    crate::paths::data_dir().join("attempts.json")
 }
 
 /// Guarda los grupos (escritura atómica y privada: lleva rutas y prompts).
@@ -719,6 +891,135 @@ mod tests {
         // Sin la rama, basta con el prune.
         assert_eq!(discard_missing_plan(&repo, "intento/no", false).len(), 1);
         tidy(&repo);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_worktree_porcelain() {
+        let out = "worktree /r/web\nHEAD abc\nbranch refs/heads/main\n\n\
+                   worktree /r/web-intentos/x-1\nHEAD def\nbranch refs/heads/intento/x-1\nlocked en un disco externo\n\n\
+                   worktree /r/web-intentos/x-2\nHEAD 123\ndetached\nprunable gitdir file points to non-existent location\n";
+        let w = parse_worktrees(out);
+        assert_eq!(w.len(), 3);
+        assert_eq!(w[0], Worktree { path: "/r/web".into(), branch: Some("main".into()), locked: false, prunable: false });
+        assert_eq!((w[1].branch.as_deref(), w[1].locked, w[1].prunable), (Some("intento/x-1"), true, false));
+        assert_eq!((w[2].branch.as_deref(), w[2].locked, w[2].prunable), (None, false, true));
+        assert!(parse_worktrees("").is_empty());
+    }
+
+    #[test]
+    fn sweep_plan_prunes_first_and_deletes_merged_branches_safely() {
+        let repo = Path::new("/r/web");
+        let f = |branch: &str, path: Option<&str>, merged: bool, missing: bool| Found {
+            branch: Some(branch.into()),
+            path: path.map(PathBuf::from),
+            last: 0,
+            merged,
+            dirty: false,
+            missing,
+            locked: false,
+        };
+        let (a, b, c, d) = (
+            f("intento/x-1", Some("/r/web-intentos/x-1"), true, false),
+            f("intento/x-2", Some("/r/web-intentos/x-2"), false, false),
+            f("intento/x-3", Some("/r/web-intentos/x-3"), true, true),
+            f("intento/solo", None, true, false),
+        );
+        let plan: Vec<String> = sweep_plan(repo, &[&a, &b, &c, &d]).iter().map(GitCmd::display).collect();
+        assert_eq!(
+            plan,
+            [
+                "git -C /r/web worktree prune",
+                "git -C /r/web worktree remove /r/web-intentos/x-1",
+                "git -C /r/web worktree remove /r/web-intentos/x-2",
+                "git -C /r/web branch -d intento/x-1",
+                "git -C /r/web branch -D intento/x-2",
+                "git -C /r/web branch -d intento/x-3",
+                "git -C /r/web branch -d intento/solo",
+            ]
+        );
+        assert!(sweep_plan(repo, &[]).is_empty());
+        assert_eq!(Found { last: 1_000, ..a.clone() }.age_days(1_000 + 15 * 86_400), 15);
+        assert_eq!(Found { last: 5_000, ..a }.age_days(1_000), 0);
+    }
+
+    /// Repo real con un intento fusionado, uno sin fusionar, uno con cambios, uno sin carpeta y una
+    /// rama suelta: el barrido los encuentra con su estado, solo los viejos cuentan y quitar los
+    /// que se pueden deja intacto el que tiene cambios.
+    #[test]
+    fn finds_and_sweeps_old_attempts() {
+        let tmp = std::env::temp_dir().join(format!("nictalope-attempts-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("demo");
+        std::fs::create_dir_all(&repo).unwrap();
+        if review::git(&repo, &["init", "-q", "-b", "main"]).is_err() {
+            return;
+        }
+        for (k, v) in [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", "/dev/null"),
+            ("core.autocrlf", "false"),
+        ] {
+            git_ok(&repo, &["config", k, v]);
+        }
+        std::fs::write(repo.join("a.txt"), "uno\n").unwrap();
+        git_ok(&repo, &["add", "-A"]);
+        git_ok(&repo, &["commit", "-q", "-m", "base"]);
+        let base = review::head(&repo);
+        let made = create(&repo, &base, "s", 4).unwrap();
+        // 1: un commit ya fusionado. 2: un commit sin fusionar. 3: cambios sin commitear. 4: sin carpeta.
+        std::fs::write(made[0].0.join("b.txt"), "b\n").unwrap();
+        git_ok(&made[0].0, &["add", "-A"]);
+        git_ok(&made[0].0, &["commit", "-q", "-m", "b"]);
+        git_ok(&repo, &["merge", "-q", "--no-ff", "--no-edit", &made[0].1]);
+        std::fs::write(made[1].0.join("c.txt"), "c\n").unwrap();
+        git_ok(&made[1].0, &["add", "-A"]);
+        git_ok(&made[1].0, &["commit", "-q", "-m", "c"]);
+        std::fs::write(made[2].0.join("a.txt"), "cambiado\n").unwrap();
+        std::fs::remove_dir_all(&made[3].0).unwrap();
+        git_ok(&repo, &["branch", "intento/suelta"]);
+        // Una rama de otro nombre y un worktree fuera de `-intentos` no son intentos.
+        git_ok(&repo, &["branch", "otra"]);
+
+        // Desde un worktree también se llega al repo principal.
+        let (main, found) = find_attempts(&made[1].0).unwrap();
+        assert_eq!(main.canonicalize().unwrap(), repo.canonicalize().unwrap());
+        let by = |b: &str| found.iter().find(|f| f.branch.as_deref() == Some(b)).unwrap_or_else(|| panic!("{b}"));
+        assert_eq!(found.len(), 5);
+        let one = by(&made[0].1);
+        assert!(one.merged && !one.dirty && !one.missing && one.path.is_some());
+        let two = by(&made[1].1);
+        assert!(!two.merged && !two.dirty);
+        assert!(by(&made[2].1).dirty);
+        // Recién creado y sin commits propios: su rama apunta a la base, que está en el HEAD.
+        let four = by(&made[3].1);
+        assert!(four.missing && four.merged);
+        let loose = by("intento/suelta");
+        assert!(loose.path.is_none() && loose.merged);
+
+        // Todo es de hoy: nada es viejo. Dentro de 30 días, todos.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert!(stale(found.clone(), now, STALE_DAYS).is_empty());
+        let old = stale(found, now + 30 * 86_400, STALE_DAYS);
+        assert_eq!(old.len(), 5);
+
+        let chosen: Vec<&Found> = old.iter().filter(|f| !f.dirty && !f.locked).collect();
+        run_all(&sweep_plan(&main, &chosen)).unwrap();
+        assert!(!made[0].0.exists() && !made[1].0.exists());
+        for b in [&made[0].1, &made[1].1, &made[3].1, &"intento/suelta".to_string()] {
+            assert!(!branch_exists(&repo, b), "{b}");
+        }
+        // El de los cambios sigue entero, y lo que no era intento también.
+        assert!(made[2].0.is_dir() && branch_exists(&repo, &made[2].1));
+        assert!(branch_exists(&repo, "otra"));
+        let (_, left) = find_attempts(&repo).unwrap();
+        assert_eq!(left.len(), 1);
+
+        // Una rama sin fusionar no se deja borrar con `-d`.
+        git_ok(&made[2].0, &["commit", "-q", "-am", "d"]);
+        assert!(delete_merged_branch(&repo, &made[2].1).run().is_err());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

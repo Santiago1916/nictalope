@@ -1,0 +1,120 @@
+# Búho: el nictálope de la casa. 24x24, mirando a la derecha, luz arriba a la izquierda.
+name = "buho"
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+....o..............o....
+....oo............oo....
+....olo..........oso....
+...ollloooooooooossso...
+...olllbbbbbbbbbbssso...
+..ollbbbbbbbbbbbbbbsso..
+..olbrrrrrbbbbrrrrrbso..
+..olrEEEErbbbbrEEEErso..
+..orEEHPEErbbrEEHPEEro..
+..orEEPPEErbbrEEPPEEro..
+..orEEEEEErKkrEEEEEEro..
+..olrEEEErrKkrrEEEErso..
+..olbrrrrcckkccrrrrbso..
+.olbsccccccccccccccsbso.
+.olscccdccccccccdcccsso.
+.olsccccccdccdccccccsso.
+.olsccdccccccccccdccsso.
+.olscccccdccccdcccccsso.
+..olsccdccccccccdccsso..
+..obsdccccccccccccdsbo..
+...obsddddddddddddsbo...
+....oooooooooooooooo....
+......FF........FF......
+.....FfFf......fFfF.....
+'''
+
+[colors]
+o = "#2b1a0e"  # contorno
+l = "#b07a42"  # luz
+b = "#8b5a2b"  # plumas
+s = "#64401d"  # sombra
+r = "#dcb47e"  # disco facial
+E = "#f4f1c9"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+K = "#f0a020"  # pico
+k = "#c27812"  # pico en sombra
+m = "#7a2a1a"  # boca abierta
+c = "#e8cda4"  # pecho
+d = "#b8926a"  # pecho en sombra, plumas
+F = "#f0a020"  # patas
+f = "#c27812"  # patas en sombra
+
+[blink]
+at = 7
+rows = '''
+     rrrr      rrrr
+    rrrrrr    rrrrrr
+    orrrro    orrrro
+    roooor    roooor
+     rrrr      rrrr
+'''
+
+[yawn]
+at = 7
+rows = '''
+     rrrr      rrrr
+    rrrrrr    rrrrrr
+    orrrro    orrrro
+    roooorKK  roooor
+     rrrrrmm   rrrr
+           KK
+'''
+
+[[walk]]
+at = 22
+rows = '''
+     FFf        FF
+     ....       FfFf
+'''
+
+[[walk]]
+at = 22
+rows = '''
+      FF        FF
+     FfFf      FfFf
+'''
+
+[[walk]]
+at = 22
+rows = '''
+      FF       FFf
+     FfFf      ....
+'''
+
+[[walk]]
+at = 22
+rows = '''
+      FF        FF
+     FfFf      FfFf
+'''
+
+[[part]]
+at = 14
+rows = '''
+os                    so
+os                    so
+'''
+
+[[part]]
+at = 12
+rows = '''
+o                      o
+os                    so
+os                    so
+ o                    o
+'''
+
+[[part]]
+at = 13
+rows = '''
+o                      o
+os                    so
+os                    so
+'''

@@ -1,9 +1,14 @@
 //! Integración del modo voz (`[voice]`) en la app de escritorio y puente hacia el celular:
-//! - dictado por micrófono directo al panel activo (`voice_toggle_dictation`, `voice_tick`),
+//! - dictado por micrófono directo al panel activo (`toggle_dictation`, `tick`),
 //!   con resolución por voz de permisos pendientes («permitir», «en la sesión», «denegar»);
 //! - lectura en voz alta de respuestas (`Stop`) y pedidos de decisión (`PermissionRequest`);
 //! - modal inmersivo con círculo animado (orb) que transiciona según el estado del agente.
+//!
+//! Es un `Feature`: responde decisiones, manda el dictado al panel y lee las decisiones pendientes
+//! a través de `Services`. Lo que se anuncia vuelve como texto, y `voice_on_agent_reply` /
+//! `voice_on_approval` (lo que llama el puente de hooks) se lo pasan a `Remote` para el celular.
 
+use super::feature::{Feature, Request, Services};
 use super::*;
 use crate::voice::{
     Dictation, DictationEvent, MAX_SPEECH_CHARS, Speaker, clean_for_speech, format_approval_speech, parse_voice_decision,
@@ -20,7 +25,7 @@ enum OrbState {
     Decision,
 }
 
-pub(super) struct VoiceSide {
+pub(super) struct Voice {
     speaker: Speaker,
     dictation: Option<Dictation>,
     dictation_pane: Option<PaneId>,
@@ -33,7 +38,7 @@ pub(super) struct VoiceSide {
     error: Option<String>,
 }
 
-impl Default for VoiceSide {
+impl Default for Voice {
     fn default() -> Self {
         Self {
             speaker: Speaker::default(),
@@ -50,64 +55,9 @@ impl Default for VoiceSide {
     }
 }
 
-impl App {
-    pub(super) fn voice_init(&mut self) {
-        self.voice.speak_replies = self.cfg.voice.speak_replies;
-        self.voice.speak_approvals = self.cfg.voice.speak_approvals;
-        self.voice.auto_send = self.cfg.voice.auto_send;
-    }
-
-    fn voice_ui_lang(&self) -> Lang {
-        i18n::resolve(self.lang_override.as_deref().unwrap_or(&self.cfg.ui.language))
-    }
-
-    pub(super) fn voice_locale(&self) -> String {
-        resolve_locale(&self.cfg.voice.language, self.voice_ui_lang())
-    }
-
-    pub(super) fn voice_auto_send(&self) -> bool {
-        self.voice.auto_send
-    }
-
-    pub(super) fn voice_listening(&self) -> bool {
-        self.voice.dictation.is_some()
-    }
-
-    pub(super) fn voice_speaking_on(&self) -> bool {
-        self.voice.speak_replies || self.voice.speak_approvals
-    }
-
-    pub(super) fn toggle_voice_modal(&mut self) {
-        self.voice.modal_open = !self.voice.modal_open;
-    }
-
-    /// Inicia o detiene el dictado por micrófono en el panel enfocado.
-    pub(super) fn voice_toggle_dictation(&mut self) {
-        if let Some(d) = &self.voice.dictation {
-            d.finish();
-            return;
-        }
-        let Some(pane) = self.focused_id() else { return };
-        self.voice.speaker.stop();
-        self.voice.error = None;
-        self.voice.partial.clear();
-        let locale = self.voice_locale();
-        let ctx = self.ctx.clone();
-        let wake = Arc::new(move || ctx.request_repaint());
-        match Dictation::start(&locale, &self.cfg.voice.stt_cmd, wake) {
-            Ok(d) => {
-                self.voice.dictation = Some(d);
-                self.voice.dictation_pane = Some(pane);
-            }
-            Err(e) => {
-                self.voice.error = Some(e);
-                self.voice.modal_open = true;
-            }
-        }
-    }
-
-    pub(super) fn voice_tick(&mut self) {
-        let events: Vec<DictationEvent> = match &self.voice.dictation {
+impl Feature for Voice {
+    fn tick(&mut self, cx: &mut Services) {
+        let events: Vec<DictationEvent> = match &self.dictation {
             Some(d) => d.rx.try_iter().collect(),
             None => return,
         };
@@ -115,107 +65,164 @@ impl App {
         let mut final_text: Option<String> = None;
         for ev in events {
             match ev {
-                DictationEvent::Partial(p) => self.voice.partial = p,
+                DictationEvent::Partial(p) => self.partial = p,
                 DictationEvent::Final(f) => {
                     final_text = Some(f);
                     done = true;
                 }
                 DictationEvent::Error(e) => {
-                    self.voice.error = Some(e);
+                    self.error = Some(e);
                     done = true;
                 }
             }
         }
         if done {
-            self.voice.dictation = None;
-            let target = self.voice.dictation_pane.take().or_else(|| self.focused_id());
-            self.voice.partial.clear();
+            self.dictation = None;
+            let target = self.dictation_pane.take().or(cx.focused);
+            self.partial.clear();
             if let Some(txt) = final_text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 // Si hay una decisión pendiente y el usuario respondió por voz, la resolvemos directo.
-                if !self.approvals.is_empty()
+                if !cx.approvals.is_empty()
                     && let Some(dec) = parse_voice_decision(&txt)
                 {
-                    self.answer_approval(0, dec);
-                    self.voice.last_spoken = txt;
+                    cx.request(Request::AnswerApproval { index: 0, decision: dec.to_string() });
+                    self.last_spoken = txt;
                     return;
                 }
                 if let Some(pane) = target {
-                    if self.voice.auto_send {
-                        self.orch.outbox.paste_at(pane, txt, Instant::now());
-                        self.tick_outbox();
-                    } else if let Some(p) = self.panes.get_mut(&pane) {
-                        p.paste(&txt);
+                    if self.auto_send {
+                        cx.request(Request::Submit { pane, text: txt });
+                    } else {
+                        cx.request(Request::PasteRaw { pane, text: txt });
                     }
                 }
             }
         }
     }
 
-    /// Anuncia en voz alta (escritorio y celular remoto) la respuesta de un agente al terminar turno.
-    pub(super) fn voice_on_agent_reply(&mut self, pane: PaneId, raw: &str) {
-        let spoken = clean_for_speech(raw, MAX_SPEECH_CHARS, self.cfg.secrets.mask);
-        if spoken.is_empty() {
-            return;
-        }
-        self.voice.last_spoken = spoken.clone();
-        if self.voice.speak_replies {
-            self.voice.speaker.speak(&spoken, &self.cfg.voice.voice);
-        }
-        let payload = json!({
-            "type": "voice",
-            "kind": "reply",
-            "pane": pane,
-            "locale": self.voice_locale(),
-            "text": spoken,
-        })
-        .to_string();
-        self.remote_broadcast_voice(payload);
+    fn overlay(&mut self, ui: &mut egui::Ui, cx: &mut Services) {
+        self.modal(ui, cx);
     }
 
-    /// Anuncia en voz alta (escritorio y celular remoto) un pedido de permiso/decisión («Te necesitan»).
-    pub(super) fn voice_on_approval(&mut self, pane: PaneId, agent_name: &str, tool: &str, summary: &str) {
-        let msg = format_approval_speech(agent_name, tool, summary, self.voice_ui_lang(), self.cfg.secrets.mask);
-        self.voice.last_spoken = msg.clone();
-        if self.voice.speak_approvals {
-            self.voice.speaker.speak(&msg, &self.cfg.voice.voice);
-        }
-        let payload = json!({
-            "type": "voice",
-            "kind": "approval",
-            "pane": pane,
-            "locale": self.voice_locale(),
-            "text": msg,
-        })
-        .to_string();
-        self.remote_broadcast_voice(payload);
-    }
-
-    pub(super) fn voice_shutdown(&mut self) {
-        self.voice.speaker.stop();
-        if let Some(d) = self.voice.dictation.take() {
+    fn shutdown(&mut self) {
+        self.speaker.stop();
+        if let Some(d) = self.dictation.take() {
             d.cancel();
         }
     }
+}
+
+/// El idioma de voz: `[voice] language`, o el de la interfaz.
+pub(super) fn locale(cfg: &Config, lang: Lang) -> String {
+    resolve_locale(&cfg.voice.language, lang)
+}
+
+impl Voice {
+    pub(super) fn init(&mut self, cfg: &Config) {
+        self.speak_replies = cfg.voice.speak_replies;
+        self.speak_approvals = cfg.voice.speak_approvals;
+        self.auto_send = cfg.voice.auto_send;
+    }
+
+    pub(super) fn auto_send(&self) -> bool {
+        self.auto_send
+    }
+
+    pub(super) fn listening(&self) -> bool {
+        self.dictation.is_some()
+    }
+
+    pub(super) fn speaking_on(&self) -> bool {
+        self.speak_replies || self.speak_approvals
+    }
+
+    pub(super) fn toggle_modal(&mut self) {
+        self.modal_open = !self.modal_open;
+    }
+
+    /// Inicia o detiene el dictado por micrófono en el panel enfocado.
+    fn toggle_dictation(&mut self, cx: &mut Services) {
+        if let Some(d) = &self.dictation {
+            d.finish();
+            return;
+        }
+        let Some(pane) = cx.focused else { return };
+        self.speaker.stop();
+        self.error = None;
+        self.partial.clear();
+        let locale = locale(cx.cfg, cx.lang);
+        match Dictation::start(&locale, &cx.cfg.voice.stt_cmd, cx.wake.clone()) {
+            Ok(d) => {
+                self.dictation = Some(d);
+                self.dictation_pane = Some(pane);
+            }
+            Err(e) => {
+                self.error = Some(e);
+                self.modal_open = true;
+            }
+        }
+    }
+
+    /// Anuncia en voz alta la respuesta de un agente al terminar turno. Devuelve lo que hay que
+    /// mandar al celular remoto (`None` si no queda nada que decir).
+    fn on_agent_reply(&mut self, cx: &Services, pane: PaneId, raw: &str) -> Option<String> {
+        let spoken = clean_for_speech(raw, MAX_SPEECH_CHARS, cx.cfg.secrets.mask);
+        if spoken.is_empty() {
+            return None;
+        }
+        self.last_spoken = spoken.clone();
+        if self.speak_replies {
+            self.speaker.speak(&spoken, &cx.cfg.voice.voice);
+        }
+        Some(
+            json!({
+                "type": "voice",
+                "kind": "reply",
+                "pane": pane,
+                "locale": locale(cx.cfg, cx.lang),
+                "text": spoken,
+            })
+            .to_string(),
+        )
+    }
+
+    /// Anuncia en voz alta un pedido de permiso/decisión («Te necesitan»). Devuelve lo que hay que
+    /// mandar al celular remoto.
+    fn on_approval(&mut self, cx: &Services, pane: PaneId, agent_name: &str, tool: &str, summary: &str) -> String {
+        let msg = format_approval_speech(agent_name, tool, summary, cx.lang, cx.cfg.secrets.mask);
+        self.last_spoken = msg.clone();
+        if self.speak_approvals {
+            self.speaker.speak(&msg, &cx.cfg.voice.voice);
+        }
+        json!({
+            "type": "voice",
+            "kind": "approval",
+            "pane": pane,
+            "locale": locale(cx.cfg, cx.lang),
+            "text": msg,
+        })
+        .to_string()
+    }
 
     /// Ventana flotante del modo voz con círculo animado (orb), decisiones y controles.
-    pub(super) fn voice_modal(&mut self, ui: &mut egui::Ui) {
-        if !self.voice.modal_open && self.voice.dictation.is_none() {
+    fn modal(&mut self, ui: &mut egui::Ui, cx: &mut Services) {
+        if !self.modal_open && self.dictation.is_none() {
             return;
         }
         let ctx = ui.ctx().clone();
-        if self.voice.modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if let Some(d) = self.voice.dictation.take() {
+        if self.modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if let Some(d) = self.dictation.take() {
                 d.cancel();
             }
-            self.voice.modal_open = false;
+            self.modal_open = false;
             return;
         }
 
-        let focused = self.focused_id();
-        let working = focused.and_then(|id| self.panes.get(&id)).is_some_and(|p| p.status == Status::Working);
-        let listening = self.voice.dictation.is_some();
-        let speaking = self.voice.speaker.is_speaking();
-        let has_approval = !self.approvals.is_empty();
+        let working = cx.focused.and_then(|id| cx.panes.get(id)).is_some_and(|p| p.status == Status::Working);
+        let listening = self.dictation.is_some();
+        let speaking = self.speaker.is_speaking();
+        let has_approval = !cx.approvals.is_empty();
+        let (look, kit) = (cx.look, cx.kit());
         let orb_state = if listening {
             OrbState::Listening
         } else if has_approval {
@@ -228,13 +235,13 @@ impl App {
             OrbState::Idle
         };
 
-        let mut open = self.voice.modal_open || listening;
+        let mut open = self.modal_open || listening;
         let mut toggle_mic = false;
         let mut stop_tts = false;
         let mut approval_dec: Option<&'static str> = None;
 
         // Mantener la animación suave del círculo mientras el modal está abierto.
-        if self.cfg.ui.animations {
+        if cx.cfg.ui.animations {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
 
@@ -261,31 +268,33 @@ impl App {
                         OrbState::Thinking => "…",
                         OrbState::Idle => t("voice.start_mic"),
                     };
-                    ui.label(RichText::new(status_lbl).size(13.0).color(self.ui.muted));
+                    ui.label(RichText::new(status_lbl).size(ui_kit::TEXT_BODY).color(look.muted));
                 });
 
                 // Subtítulo en vivo (lo que dictas o lo último que respondió el agente).
-                let caption = if listening && !self.voice.partial.is_empty() {
-                    Some(self.voice.partial.as_str())
-                } else if !self.voice.last_spoken.is_empty() {
-                    Some(self.voice.last_spoken.as_str())
+                let caption = if listening && !self.partial.is_empty() {
+                    Some(self.partial.as_str())
+                } else if !self.last_spoken.is_empty() {
+                    Some(self.last_spoken.as_str())
                 } else {
                     None
                 };
                 if let Some(cap) = caption {
-                    ui.label(RichText::new(cap).size(12.5).color(self.ui.text));
+                    ui.label(RichText::new(cap).size(ui_kit::TEXT_LEAD).color(look.text));
                 }
 
                 // Tarjeta de decisión pendiente directamente dentro del modo voz.
-                if let Some(a) = self.approvals.first() {
+                if let Some(a) = cx.approvals.first() {
                     let has_sugg = a.suggestions.as_array().is_some_and(|s| !s.is_empty());
                     egui::Frame::new()
-                        .fill(lift(self.ui.surface, 0.05))
-                        .stroke(Stroke::new(1.0, self.kit().warn.gamma_multiply(0.6)))
+                        .fill(lift(look.surface, 0.05))
+                        .stroke(Stroke::new(1.0, kit.warn.gamma_multiply(0.6)))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(format!("⚠ {} · {}", a.tool, a.summary)).size(12.0).color(self.ui.text));
+                            ui.label(
+                                RichText::new(format!("⚠ {} · {}", a.tool, a.summary)).size(ui_kit::TEXT_BODY).color(look.text),
+                            );
                             ui.horizontal(|ui| {
                                 if ui.button(t("approvals.allow")).clicked() {
                                     approval_dec = Some("allow");
@@ -293,7 +302,7 @@ impl App {
                                 if has_sugg && ui.button(t("approvals.session")).clicked() {
                                     approval_dec = Some("session");
                                 }
-                                if ui.button(RichText::new(t("approvals.deny")).color(self.kit().danger)).clicked() {
+                                if ui.button(RichText::new(t("approvals.deny")).color(kit.danger)).clicked() {
                                     approval_dec = Some("deny");
                                 }
                             });
@@ -302,9 +311,9 @@ impl App {
 
                 ui.horizontal(|ui| {
                     let (label, fill, fg) = if listening {
-                        (format!("● {}", t("voice.stop_mic")), self.kit().danger, Color32::WHITE)
+                        (format!("● {}", t("voice.stop_mic")), kit.danger, crate::ui_kit::ink_on(kit.danger))
                     } else {
-                        (format!("◎ {}", t("voice.start_mic")), self.ui.accent, Color32::from_rgb(5, 46, 22))
+                        (format!("◎ {}", t("voice.start_mic")), kit.accent, kit.on_accent)
                     };
                     if ui.add(egui::Button::new(RichText::new(label).color(fg)).fill(fill).min_size(vec2(150.0, 32.0))).clicked()
                     {
@@ -315,32 +324,52 @@ impl App {
                     }
                 });
 
-                if let Some(err) = &self.voice.error {
-                    ui.label(RichText::new(err).size(12.0).color(self.kit().danger));
+                if let Some(err) = &self.error {
+                    ui.label(RichText::new(err).size(ui_kit::TEXT_BODY).color(kit.danger));
                 }
 
                 ui.separator();
-                ui.checkbox(&mut self.voice.speak_replies, t("voice.speak_replies"));
-                ui.checkbox(&mut self.voice.speak_approvals, t("voice.speak_approvals"));
-                ui.checkbox(&mut self.voice.auto_send, t("voice.auto_send"));
-                ui.label(RichText::new(t("voice.mobile_hint")).size(11.5).color(self.ui.muted));
+                ui.checkbox(&mut self.speak_replies, t("voice.speak_replies"));
+                ui.checkbox(&mut self.speak_approvals, t("voice.speak_approvals"));
+                ui.checkbox(&mut self.auto_send, t("voice.auto_send"));
+                ui.label(RichText::new(t("voice.mobile_hint")).size(ui_kit::TEXT_SMALL).color(look.muted));
             });
 
         if !open {
-            if let Some(d) = self.voice.dictation.take() {
+            if let Some(d) = self.dictation.take() {
                 d.cancel();
             }
-            self.voice.modal_open = false;
+            self.modal_open = false;
         }
         if let Some(dec) = approval_dec {
-            self.answer_approval(0, dec);
+            cx.request(Request::AnswerApproval { index: 0, decision: dec.to_string() });
         }
         if toggle_mic {
-            self.voice_toggle_dictation();
+            self.toggle_dictation(cx);
         }
         if stop_tts {
-            self.voice.speaker.stop();
+            self.speaker.stop();
         }
+    }
+}
+
+/// Lo que el puente de hooks le avisa a la voz, que también lo reenvía al celular remoto.
+impl App {
+    /// Anuncia en voz alta (escritorio y celular remoto) la respuesta de un agente al terminar turno.
+    pub(super) fn voice_on_agent_reply(&mut self, pane: PaneId, raw: &str) {
+        self.with_features(|fs, cx| {
+            if let Some(payload) = fs.voice.on_agent_reply(cx, pane, raw) {
+                fs.remote.broadcast_voice(payload);
+            }
+        });
+    }
+
+    /// Anuncia en voz alta (escritorio y celular remoto) un pedido de permiso/decisión («Te necesitan»).
+    pub(super) fn voice_on_approval(&mut self, pane: PaneId, agent_name: &str, tool: &str, summary: &str) {
+        self.with_features(|fs, cx| {
+            let payload = fs.voice.on_approval(cx, pane, agent_name, tool, summary);
+            fs.remote.broadcast_voice(payload);
+        });
     }
 }
 

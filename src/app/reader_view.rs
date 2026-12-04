@@ -74,7 +74,7 @@ impl App {
                     r.index -= 1;
                     r.scroll_to_top = true;
                 }
-                ui.label(RichText::new(format!("{}/{n}", r.index + 1)).size(11.5).monospace().color(muted));
+                ui.label(RichText::new(format!("{}/{n}", r.index + 1)).size(ui_kit::TEXT_SMALL).monospace().color(muted));
                 if ui
                     .add_enabled(r.index + 1 < n, egui::Button::new("›"))
                     .on_hover_text(t("reader.next"))
@@ -120,9 +120,11 @@ impl App {
                                 ui,
                                 |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.label(RichText::new(t("reader.you")).size(10.5).color(accent));
+                                    ui.label(RichText::new(t("reader.you")).size(ui_kit::TEXT_TINY).color(accent));
                                     let r = ui.label(
-                                        RichText::new(if more { format!("{prompt}\n…") } else { prompt }).size(12.5).color(muted),
+                                        RichText::new(if more { format!("{prompt}\n…") } else { prompt })
+                                            .size(ui_kit::TEXT_LEAD)
+                                            .color(muted),
                                     );
                                     if more {
                                         r.on_hover_text(&turn.prompt);

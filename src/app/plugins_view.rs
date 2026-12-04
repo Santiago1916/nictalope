@@ -196,22 +196,22 @@ impl App {
     /// Lo que un plugin va a poder hacer (comandos, pedidos al agente, entorno, archivos que ofrece
     /// abrir): lo muestran el diálogo de ⌘P y la pestaña Plugins de Ajustes antes de aprobarlo.
     pub(super) fn plugin_commands_ui(&self, ui: &mut egui::Ui, p: &crate::plugins::Plugin, m: &crate::plugins::Manifest) {
-        ui.label(ui_kit::bold(t("plugin.commands"), 11.0).color(self.ui.text));
+        ui.label(ui_kit::bold(t("plugin.commands"), ui_kit::TEXT_SMALL).color(self.ui.text));
         let cmds = crate::plugins::commands(m);
         if cmds.is_empty() {
-            ui.label(RichText::new(t("plugin.no_commands")).size(11.0).color(self.ui.muted));
+            ui.label(RichText::new(t("plugin.no_commands")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
         }
         for (kind, title, cmd) in &cmds {
-            ui.label(RichText::new(Self::plugin_kind(*kind, title)).size(11.0).color(self.ui.muted));
+            ui.label(RichText::new(Self::plugin_kind(*kind, title)).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
             let line = match kind {
                 CommandKind::Prompt => format!("  › {cmd}"),
                 CommandKind::Output => format!("  ⌕ {cmd}"),
                 _ => format!("  $ {cmd}"),
             };
-            ui.add(egui::Label::new(RichText::new(line).size(11.5).monospace().color(self.ui.text)).wrap());
+            ui.add(egui::Label::new(RichText::new(line).size(ui_kit::TEXT_SMALL).monospace().color(self.ui.text)).wrap());
         }
         if p.dir.join(m.prompts.as_deref().unwrap_or("prompts")).is_dir() {
-            ui.label(RichText::new(t("plugin.prompts")).size(11.0).color(self.ui.muted));
+            ui.label(RichText::new(t("plugin.prompts")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
         }
     }
 
@@ -228,15 +228,15 @@ impl App {
         let resp = egui::Modal::new(Id::unique("plugin-review")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             let version = p.manifest.as_ref().map(|m| m.version.clone()).unwrap_or_default();
-            ui.label(ui_kit::bold(format!("{} {version}", p.id), 15.0).color(self.ui.text));
+            ui.label(ui_kit::bold(format!("{} {version}", p.id), ui_kit::TEXT_HEADING).color(self.ui.text));
             match &p.manifest {
                 Err(e) => {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(e).size(11.5).monospace().color(danger));
+                    ui.label(RichText::new(e).size(ui_kit::TEXT_SMALL).monospace().color(danger));
                 }
                 Ok(m) => {
                     if !m.description.is_empty() {
-                        ui.label(RichText::new(&m.description).size(11.5).color(self.ui.muted));
+                        ui.label(RichText::new(&m.description).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
                     }
                     ui.add_space(6.0);
                     let (warn, color) = match p.trust {
@@ -244,26 +244,26 @@ impl App {
                         Trust::New => (t("plugin.new_warn"), self.ui.working),
                         Trust::Changed => (t("plugin.changed_warn"), self.ui.working),
                     };
-                    ui.label(RichText::new(warn).size(11.0).color(color));
+                    ui.label(RichText::new(warn).size(ui_kit::TEXT_SMALL).color(color));
                     ui.add_space(8.0);
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| self.plugin_commands_ui(ui, &p, m));
                 }
             }
             ui.add_space(6.0);
-            ui.label(RichText::new(short_path(&p.dir)).size(10.5).color(self.ui.muted));
+            ui.label(RichText::new(short_path(&p.dir)).size(ui_kit::TEXT_TINY).color(self.ui.muted));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let btn = |s: &str| egui::Button::new(RichText::new(s).size(12.0)).fill(lift(self.ui.surface, 0.05));
+                let btn = |s: &str| egui::Button::new(RichText::new(s).size(ui_kit::TEXT_BODY)).fill(lift(self.ui.surface, 0.05));
                 if p.pending() && ui.add(btn(t("plugin.approve"))).clicked() {
                     choice = Some("approve");
                 }
                 if p.trust == Trust::Approved && ui.add(btn(t("plugin.revoke"))).clicked() {
                     choice = Some("revoke");
                 }
-                if ui.button(RichText::new(t("plugin.open_dir")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("plugin.open_dir")).size(ui_kit::TEXT_BODY)).clicked() {
                     choice = Some("open");
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                     choice = Some("close");
                 }
             });
@@ -300,19 +300,26 @@ impl App {
         let frame = self.modal_frame(false);
         let resp = egui::Modal::new(Id::unique("plugin-confirm")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
-            ui.label(ui_kit::bold(tf("plugin.run_title", &[("title", &a.title)]), 15.0).color(self.ui.text));
-            ui.label(RichText::new(tf("plugin.run_body", &[("name", &id), ("where", &where_)])).size(11.5).color(self.ui.muted));
+            ui.label(ui_kit::bold(tf("plugin.run_title", &[("title", &a.title)]), ui_kit::TEXT_HEADING).color(self.ui.text));
+            ui.label(
+                RichText::new(tf("plugin.run_body", &[("name", &id), ("where", &where_)]))
+                    .size(ui_kit::TEXT_SMALL)
+                    .color(self.ui.muted),
+            );
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("$ {}", a.command)).size(11.5).monospace().color(self.ui.text));
+            ui.label(RichText::new(format!("$ {}", a.command)).size(ui_kit::TEXT_SMALL).monospace().color(self.ui.text));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add(egui::Button::new(RichText::new(t("plugin.run_ok")).size(12.0)).fill(lift(self.ui.surface, 0.05)))
+                    .add(
+                        egui::Button::new(RichText::new(t("plugin.run_ok")).size(ui_kit::TEXT_BODY))
+                            .fill(lift(self.ui.surface, 0.05)),
+                    )
                     .clicked()
                 {
                     choice = Some(true);
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                     choice = Some(false);
                 }
             });
@@ -331,7 +338,7 @@ impl App {
     /// Segmentos de la barra de estado de los plugins aprobados.
     pub(super) fn plugin_segments(&self, ui: &mut egui::Ui) {
         for (plugin, text) in self.plugins.segments() {
-            ui.label(RichText::new(format!("· {text}")).size(11.0).color(self.ui.muted))
+            ui.label(RichText::new(format!("· {text}")).size(ui_kit::TEXT_SMALL).color(self.ui.muted))
                 .on_hover_text(tf("plugin.item", &[("name", &plugin)]));
         }
     }

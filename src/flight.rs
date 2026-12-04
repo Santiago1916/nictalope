@@ -10,6 +10,11 @@
 //!
 //! Donde hay registro en vivo, gana (sabe con precisión cuándo esperó un permiso); fuera de esos
 //! tramos se usa lo reconstruido del transcript.
+//!
+//! Retention of `<data>/flight/`: each file is trimmed to its last 1 MiB once it passes 2 MiB
+//! (written to a temporary file and renamed, so a crash never leaves it cut in half); at startup
+//! ([`sweep`]) files untouched for [`MAX_AGE_DAYS`] are deleted, and then the oldest ones until the
+//! folder is under [`MAX_TOTAL_BYTES`]. Files are `0600` and the folder `0700` on Unix.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -32,6 +37,13 @@ pub const IDLE_AFTER: Ms = 5 * 60 * 1000;
 const STALE: Ms = 10 * 60 * 1000;
 /// Herramientas guardadas en memoria por panel (las del puente en vivo).
 const MAX_LIVE_TOOLS: usize = 2000;
+/// A session log past this size is trimmed to its last [`KEEP_LOG_BYTES`].
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const KEEP_LOG_BYTES: usize = 1024 * 1024;
+/// Session logs not written for this many days are deleted at startup.
+pub const MAX_AGE_DAYS: u64 = 60;
+/// The whole `flight/` folder is kept under this size at startup (oldest logs go first).
+pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn now_ms() -> Ms {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as Ms).unwrap_or(0)
@@ -674,6 +686,45 @@ pub struct Recorder {
     panes: HashMap<PaneId, Live>,
 }
 
+enum LogWrite {
+    Line(PathBuf, String),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+/// The thread that appends to the flight logs (one for the app; it lives as long as the app).
+fn writer() -> &'static std::sync::mpsc::Sender<LogWrite> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<LogWrite>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<LogWrite>();
+        let _ = std::thread::Builder::new().name("nictalope-flight".into()).spawn(move || {
+            for w in rx {
+                match w {
+                    LogWrite::Line(path, line) => append_line(&path, &line),
+                    LogWrite::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
+/// Appends one line to a session's log, trimming it to the last MiB once it passes 2 MiB.
+fn append_line(path: &Path, line: &str) {
+    if let Some(dir) = path.parent()
+        && !dir.is_dir()
+    {
+        private_dir(dir);
+    }
+    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES {
+        let _ = trim(path);
+    }
+    if let Ok(mut f) = private_options().append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 /// Nombre de archivo seguro para una sesión.
 fn file_name(session: &str) -> Option<String> {
     let s: String = session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(80).collect();
@@ -689,22 +740,20 @@ impl Recorder {
         Some(self.dir.as_ref()?.join(file_name(session)?))
     }
 
+    /// Queues the line for the writer thread: a status change never waits for the disk.
     fn append(&self, session: Option<&str>, line: Value) {
-        const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
-        const KEEP_LOG_BYTES: usize = 1024 * 1024;
         let Some(path) = session.and_then(|s| self.path(s)) else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if writer().send(LogWrite::Line(path.clone(), line.to_string())).is_err() {
+            // No writer thread (it could not start): write here, as before.
+            append_line(&path, &line.to_string());
         }
-        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES
-            && let Ok(bytes) = std::fs::read(&path)
-        {
-            let start = bytes.len().saturating_sub(KEEP_LOG_BYTES);
-            let cut = bytes[start..].iter().position(|&b| b == b'\n').map_or(start, |i| start + i + 1);
-            let _ = std::fs::write(&path, &bytes[cut..]);
-        }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(f, "{line}");
+    }
+
+    /// Waits (up to 2 s) until every queued line is on disk.
+    pub fn flush(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if writer().send(LogWrite::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
         }
     }
 
@@ -1089,7 +1138,113 @@ pub fn current_run(live: Option<&Live>) -> Option<Ms> {
 
 /// La carpeta donde se guardan los registros.
 pub fn dir() -> PathBuf {
-    crate::config::data_dir().join("flight")
+    crate::paths::data_dir().join("flight")
+}
+
+/// Options that create a file only you can read (0600 on Unix).
+fn private_options() -> std::fs::OpenOptions {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts
+}
+
+/// Creates the folder (and closes it to other users on Unix).
+fn private_dir(dir: &Path) {
+    let _ = std::fs::create_dir_all(dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// Keeps the last [`KEEP_LOG_BYTES`] of a log, from the start of a line: written to a temporary
+/// file and renamed over the log, so the log is either whole or trimmed, never half written.
+fn trim(path: &Path) -> std::io::Result<()> {
+    let bytes = std::fs::read(path)?;
+    let start = bytes.len().saturating_sub(KEEP_LOG_BYTES);
+    let cut = bytes[start..].iter().position(|&b| b == b'\n').map_or(start, |i| start + i + 1);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = private_options().write(true).truncate(true).open(&tmp)?;
+    f.write_all(&bytes[cut..])?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
+/// What the startup sweep did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Swept {
+    pub removed: usize,
+    pub freed: u64,
+}
+
+/// Retention of the session logs in `dir`: deletes those not written in `max_age` (and temporary
+/// files left by a trim that did not finish), then the oldest until the rest fits in `max_total`.
+/// What stays is made private (0600). Only `*.jsonl` and `*.jsonl.tmp` are ever touched.
+pub fn sweep(dir: &Path, now: std::time::SystemTime, max_age: std::time::Duration, max_total: u64) -> Swept {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Swept::default() };
+    let mut logs: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
+    let mut out = Swept::default();
+    let remove = |p: &Path, len: u64, out: &mut Swept| {
+        if std::fs::remove_file(p).is_ok() {
+            out.removed += 1;
+            out.freed += len;
+        }
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(now);
+        let old = now.duration_since(modified).is_ok_and(|age| age > max_age);
+        if name.ends_with(".jsonl.tmp") {
+            // A trim that never got to its rename: the log it came from is still whole.
+            if now.duration_since(modified).is_ok_and(|age| age > std::time::Duration::from_secs(3600)) {
+                remove(&path, meta.len(), &mut out);
+            }
+        } else if name.ends_with(".jsonl") {
+            if old {
+                remove(&path, meta.len(), &mut out);
+            } else {
+                logs.push((path, modified, meta.len()));
+            }
+        }
+    }
+    let mut total: u64 = logs.iter().map(|(_, _, len)| len).sum();
+    logs.sort_by_key(|(_, modified, _)| *modified);
+    private_dir(dir);
+    for (path, _, len) in logs {
+        if total > max_total {
+            total -= len;
+            remove(&path, len, &mut out);
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    out
+}
+
+/// The startup sweep of [`dir`], on its own thread.
+pub fn sweep_in_background() {
+    let _ = std::thread::Builder::new().name("nictalope-flight-sweep".into()).spawn(|| {
+        let max_age = std::time::Duration::from_secs(MAX_AGE_DAYS * 86_400);
+        sweep(&dir(), std::time::SystemTime::now(), max_age, MAX_TOTAL_BYTES);
+    });
 }
 
 #[cfg(test)]
@@ -1293,6 +1448,70 @@ mod tests {
         assert_eq!(only, vec![(0, Mark::Working), (0, Mark::Idle)]);
     }
 
+    /// A file whose modification time is `days_ago` days before `now`.
+    fn aged(path: &Path, bytes: usize, now: std::time::SystemTime, days_ago: u64) {
+        std::fs::write(path, vec![b'x'; bytes]).unwrap();
+        let t = now - std::time::Duration::from_secs(days_ago * 86_400);
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    #[test]
+    fn sweep_deletes_old_logs_and_keeps_the_folder_under_its_cap() {
+        let dir = std::env::temp_dir().join(format!("nictalope-flight-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now();
+        let day = std::time::Duration::from_secs(86_400);
+        aged(&dir.join("vieja.jsonl"), 100, now, 61);
+        aged(&dir.join("a.jsonl"), 400, now, 30);
+        aged(&dir.join("b.jsonl"), 400, now, 10);
+        aged(&dir.join("c.jsonl"), 400, now, 1);
+        aged(&dir.join("c.jsonl.tmp"), 50, now, 1);
+        aged(&dir.join("notas.txt"), 100, now, 400);
+        // By age only: the 61-day-old log and the leftover temporary go; anything else stays.
+        let s = sweep(&dir, now, day * 60, u64::MAX);
+        assert_eq!(s, Swept { removed: 2, freed: 150 });
+        assert!(!dir.join("vieja.jsonl").exists() && !dir.join("c.jsonl.tmp").exists());
+        assert!(dir.join("notas.txt").exists(), "only flight logs are touched");
+        // Over the total cap: the oldest logs go first until the rest fits.
+        let s = sweep(&dir, now, day * 60, 800);
+        assert_eq!(s, Swept { removed: 1, freed: 400 });
+        assert!(!dir.join("a.jsonl").exists() && dir.join("b.jsonl").exists() && dir.join("c.jsonl").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir.join("b.jsonl")), 0o600);
+            assert_eq!(mode(&dir), 0o700);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_big_log_is_trimmed_whole_lines_through_a_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("nictalope-flight-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = Recorder::new(Some(dir.clone()));
+        let path = r.path("big").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = format!("{}\n", json!({"run": 1, "t": 1, "tool": "x", "s": "y".repeat(500)}));
+        std::fs::write(&path, line.repeat((MAX_LOG_BYTES as usize / line.len()) + 2)).unwrap();
+        r.append(Some("big"), json!({"run": 1, "t": 2, "m": "done"}));
+        r.flush();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.len() <= KEEP_LOG_BYTES + line.len() + 64);
+        assert!(text.lines().all(|l| serde_json::from_str::<Value>(l).is_ok()), "only whole lines");
+        let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(last["m"], "done", "the new line goes after the trimmed log");
+        assert!(!dir.join("big.jsonl.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn saves_and_loads_the_live_log() {
         let dir = std::env::temp_dir().join(format!("nictalope-flight-{}", std::process::id()));
@@ -1304,6 +1523,7 @@ mod tests {
         // Una segunda ejecución de la app sobre la misma sesión.
         let mut r2 = Recorder::new(Some(dir.clone()));
         r2.sample(1, Some("abc-1"), true, false, 5000);
+        r2.flush();
         let text = std::fs::read_to_string(r.path("abc-1").unwrap()).unwrap();
         let past = load_past(&text, current_run(r2.get(1)));
         assert_eq!(past.runs, vec![vec![(1000, Mark::Working), (2000, Mark::Done)]]);
@@ -1400,6 +1620,7 @@ mod tests {
         r.sample(1, Some("s1"), true, false, 1000);
         r.tool(1, Some("s1"), "Bash", cmd.clone(), false, 2000);
         r.tool(1, Some("s1"), "Bash", border.clone(), false, 2500);
+        r.flush();
         let saved = std::fs::read_to_string(r.path("s1").unwrap()).unwrap();
         assert!(!saved.contains(&key) && !saved.contains("Zx8Qm2Lp"), "{saved}");
         let tl_masked = build(&Transcript::default(), &Past::default(), r.get(1), 3000, true);

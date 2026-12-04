@@ -64,7 +64,13 @@ nuevas líneas agregadas cada segundo mientras la vista está abierta, ventana a
 - **`stuck`**: acotados `seen` y `pending` en turnos largos, y `clip()` recorta alrededor del corte en
   O(`max`) en vez de escanear cientos de KB con `secrets_guard::find`.
 - **`git_info`**: deduplicación de `find_repo` y `branch_cost` cuando varios paneles comparten carpeta
-  o rama, caché de puertos durante 15 s si los PID hijos no cambiaron y poda de `PrCache`.
+  o rama, y poda de `PrCache`. Los puertos se reusan 15 s aunque cambien los PID hijos (un `sleep`,
+  un compilador o `git` cambiaban la lista en cada vuelta y forzaban un `lsof` nuevo); solo un PID que
+  sigue vivo en la vuelta siguiente y nunca se consultó (un servidor que arrancó) pide otro antes.
+  Los PR salen de un solo `gh pr list` por repo con su CI (`statusCheckRollup`), en vez de un
+  `gh pr view` por rama más un `gh pr list` aparte.
+- **Monitor de procesos**: `sync_targets` (con un `tcgetpgrp` por panel) le pasa la lista a 4 Hz como
+  mucho, o en el acto si se abre o cierra un panel, en vez de en cada cuadro.
 - **`cauce` y `plugin_files`**: desalojo inmediato de repositorios y archivos cerrados/borrados;
   `cauce` comprueba sellos de `planning/` para no lanzar 5 procesos `node` cada 30 s sin cambios.
 - **`schedule`, `workflows` e `ide`**: lectura por cola (`seek`) en `schedule-log.jsonl` e historial de
@@ -111,6 +117,70 @@ cuadro completo baja un 17,5 %, mientras que las filas estables —bordes, tabla
   total y 14 días; una imagen de más de 50 Mpx o un archivo soltado de más de 40 MB no se copia.
 - **Imágenes de kitty y sixel** (`graphics.rs`): `[images] max_mib` (64 MiB por defecto) acota la
   memoria por panel de las imágenes decodificadas, con un máximo de 10 000 px por lado.
+
+### 7. Veinte paneles con salida continua (4 pestañas × 5, 60 s)
+
+Ventana de 1440×900 al frente en una pantalla de 120 Hz (Apple M4 Pro). Tres paneles imprimen una
+línea cada 20 ms y los otros 17 quedan en el prompt del shell. «A la vista»: los tres en la pestaña
+activa. «De fondo»: uno en la pestaña activa y dos en pestañas de fondo. «Antes» es `develop` y
+«después», la agrupación de repintados y la caché del sidebar (`pane::Wake`, `pane::RepaintClock`,
+tarjetas en caché):
+
+| Escenario | Cuadros/s (antes) | `%cpu` medio (antes) | CPU acumulada 60 s (antes) | RSS medio (antes) | Cuadros/s (después) | `%cpu` medio (después) | CPU acumulada 60 s (después) | RSS medio (después) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 con salida a la vista | 119 | 14,92 % | 9,36 s (15,60 %) | 97,9 MiB | **33** | **5,30 %** | **3,61 s (6,02 %)** | 161,7 MiB |
+| 1 a la vista y 2 de fondo | 117 | 14,98 % | 9,80 s (16,33 %) | 95,2 MiB | **42** | **5,65 %** | **4,05 s (6,75 %)** | 99,1 MiB |
+| 10 paneles en reposo | — | 0,37 % | 0,35 s (0,58 %) | 94,5 MiB | — | 0,65 % | 0,53 s (0,88 %) | 91,6 MiB |
+
+Cómo leerla:
+- La columna «después» se midió antes de un último ajuste: entonces mover el puntero sobre la
+  ventana contaba como entrada del usuario y subía el tope a ~60 cuadros/s (de ahí los 42 con salida
+  de fondo). Ahora solo cuentan teclas, clics y desplazamiento, así que con salida sola el tope es
+  ~30 cuadros/s. La build combinada, con los drenajes en `logic()`, los trabajos fuera del hilo de
+  la UI y los lotes de `gh`/`lsof`, se midió después al frente (abajo).
+- El RSS de macOS varía mucho entre corridas del mismo binario: `develop` con 10 paneles en reposo
+  dio entre 77 y 127 MiB en diez corridas. La diferencia de RSS de la primera fila no es concluyente;
+  ninguno de los cambios guarda memoria por cuadro.
+- En reposo no hay diferencia medible: sin salida no se pedían cuadros antes ni ahora.
+- Con la ventana escondida (`NSRunningApplication.hide`), `nictalope list --json` desde un panel no
+  respondía en `develop` (se rinde a los 10,07 s) y responde en 0,15 s con los drenajes en `logic()`.
+
+**La build combinada (PR #124), al frente.** Mismo escenario y misma Mac, con la app abierta por
+`open -n -a` sobre su `.app` para que macOS la traiga al frente, y tres paneles con salida a la vista:
+
+| Build | Cuadros/s | Instrucciones por cuadro | `%cpu` medio de cada corrida |
+| --- | ---: | ---: | --- |
+| Combinada, antes de la segunda ronda de mascotas (`c1b6db6`) | 32 | 7,51 M | 4,65 %, 12,35 %, 13,22 % |
+| Combinada, con las mascotas de 24×24 | 32 | 7,78 M (+3,6 %) | 10,16 %, 13,03 %, 14,24 % |
+
+- El tope de ~30 cuadros/s con salida se mantiene (`develop` pintaba a 119).
+- El `%cpu` del mismo binario, al mismo ritmo de cuadros, fue de 4,7 % a 13,2 % según la corrida.
+  Lo más probable es que macOS mueva el hilo de la UI entre núcleos de rendimiento y de eficiencia,
+  donde el mismo trabajo tarda el doble o el triple. Las instrucciones retiradas por cuadro no
+  dependen del núcleo: para comparar builds, usa esa columna (ver «Contar instrucciones por cuadro»).
+  Por lo mismo, los `%cpu` de la tabla de arriba son orientativos.
+- Las mascotas de 24×24, con pasos, mirada y respiración, suman ~0,27 M instrucciones por cuadro.
+- Con 1 a la vista y 2 de fondo, la combinada pintó a 31 cuadros/s con 8,87 % de CPU, y con 10
+  paneles en reposo gastó 1,19 % (una corrida de cada una).
+- Con la Mac en uso, la mitad de las corridas no valió: otra ventana tapó a nictalope, el registro
+  de cuadros quedó casi vacío y la CPU cayó a ~2 %. Revisa las líneas `frames/s` antes de usar un
+  número.
+
+**Qué lo causaba y qué cambió:**
+- Cada evento de alacritty de cada panel pedía un cuadro, también en pestañas de fondo: con salida
+  continua la app pintaba a la frecuencia de la pantalla. `pane::Wake` deja un solo `Wakeup`
+  pendiente por panel hasta que la UI lo drena, y `pane::RepaintClock` limita los cuadros de la
+  salida a ~30/s (~60/s durante 1 s después de teclear, hacer clic o desplazarse). La salida de un
+  panel que no se pintó en el último cuadro despierta la UI cada 300 ms como mucho.
+- El sidebar rearmaba cada tarjeta en cada cuadro (textos, detalles de paneles trabados y una copia
+  de `PaneGit` bajo el mutex del vigilante de git por tarjeta). Ahora las tarjetas se guardan detrás
+  de un contador de generación y se rearman al menos cada segundo, y `git_info` comparte
+  `Arc<PaneGit>`.
+- Con la ventana escondida eframe solo corre `App::logic`, y los canales se drenaban en `ui()`:
+  ahora los drenajes, los ticks y `update_status` corren en `logic()`.
+- Las llamadas que bloqueaban el hilo de la UI (git al empezar una sesión, acciones de cauce, la
+  sincronización de agy, los chequeos y worktrees de los intentos, la escritura del registro de vuelo)
+  corren en su propio hilo (`job::Job`, `nictalope-flight`).
 
 ## Cómo repetir las mediciones
 
@@ -164,6 +234,83 @@ Para abrir 10 o 20 paneles con `nictalope split` e imprimir 200 MB en cada uno, 
 muestree `ps -o rss= -p "$PID"` a los 10 s y a los 300 s. Para probar sesiones grandes, genera un
 `.jsonl` sintético de 50–100 MB en `$WORK/claude/projects/demo/sesion.jsonl` y abre cada vista con
 `NICTALOPE_DEMO_READER`, `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_ACTION=reader|flight|metrics`.
+
+### Medir 20 paneles con salida continua (60 s)
+
+Sobre el entorno aislado de arriba, agrega `[window] width = 1440.0` y `height = 900.0` a
+`config.toml` y restaura una sesión de 4 pestañas × 5 paneles. Tres paneles corren un script que
+imprime una línea cada 20 ms y el resto queda en el prompt. El campo `agent` hace que la sesión
+restaurada vuelva a correr el comando:
+
+```bash
+cat > "$WORK/out.py" <<'PY'
+import itertools, sys, time
+for i in itertools.count():
+    sys.stdout.write(f"línea {i:08d} · compilando módulo {i % 97:02d} ............ ok\n"); sys.stdout.flush()
+    time.sleep(0.02)
+PY
+python3 - "$WORK" <<'PY'
+import json, sys
+work = sys.argv[1]
+out = f"python3 {work}/out.py"
+def leaf(cmd, focused):
+    return {"kind": "leaf", "cwd": f"{work}/repo", "command": cmd,
+            "agent": "python3" if cmd else None, "session_id": None, "focused": focused}
+def split(row, a, b):
+    return {"kind": "split", "row": row, "ratio": 0.5, "a": a, "b": b}
+def tab(cmds):  # cinco paneles
+    a, b, c, d, e = (leaf(cmd, i == 0) for i, cmd in enumerate(cmds))
+    return split(True, split(False, a, b), split(False, c, split(False, d, e)))
+idle = [None] * 5
+one = [out] + [None] * 4
+tabs = [tab([out, out, out, None, None]), tab(idle), tab(idle), tab(idle)]  # 3 a la vista
+# tabs = [tab(one), tab(idle), tab(one), tab(one)]                        # 1 a la vista y 2 de fondo
+json.dump({"version": 1, "active": 0, "tabs": tabs, "welcomed": True, "clean_exit": True,
+           "keep_session": True}, open(f"{work}/data/state.json", "w"))
+PY
+
+NICTALOPE_FRAME_LOG=1 NICTALOPE_CONFIG="$WORK/config.toml" NICTALOPE_DATA_DIR="$WORK/data" \
+  NICTALOPE_CWD="$WORK/repo" target/release/nictalope -NSAppSleepDisabled YES 2>"$WORK/app.log" &
+PID=$!
+sleep 10
+for _ in $(seq 1 30); do ps -o %cpu=,rss= -p "$PID"; sleep 2; done
+grep -o 'frames/s=[0-9]*' "$WORK/app.log" | tail -30
+kill "$PID"
+```
+
+La ventana tiene que quedar al frente todo el minuto: tapada por otra, macOS no la pinta y la CPU
+sale casi en cero. Lánzala desde una terminal al frente y no toques la Mac mientras mide. Si otra app
+está activa, macOS puede ignorar el pedido de traerla al frente desde un script; `open -n -a` sobre
+un `.app` (con `--env` para las variables) sí la trae. No compiles ni corras otra medición mientras
+tanto. `NICTALOPE_FRAME_LOG=1` escribe en stderr una línea `frame-log frames/s=N` por segundo
+mientras la app pinta seguido.
+
+### Contar instrucciones por cuadro
+
+`ps` mide tiempo de CPU, que cambia según el núcleo en el que corre el hilo. Las instrucciones
+retiradas no: léelas con `proc_pid_rusage` al empezar y al terminar el minuto, y divide por los
+cuadros que contó `NICTALOPE_FRAME_LOG` en ese tiempo:
+
+```bash
+cat > "$WORK/instr.py" <<'PY'
+import ctypes, sys
+class Info(ctypes.Structure):  # rusage_info_v4
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(f"f{i}", ctypes.c_uint64) for i in range(35)]
+info = Info()
+ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(int(sys.argv[1]), 4, ctypes.byref(info))
+print(info.f29)  # ri_instructions
+PY
+I0=$(python3 "$WORK/instr.py" "$PID"); F0=$(grep -c frames/s "$WORK/app.log")
+sleep 60
+I1=$(python3 "$WORK/instr.py" "$PID")
+F=$(tail -n +$((F0 + 1)) "$WORK/app.log" | grep -o 'frames/s=[0-9]*' | cut -d= -f2 | paste -sd+ - | bc)
+echo "instrucciones por cuadro: $(( (I1 - I0) / F ))"
+```
+
+Para que la ventana quede al frente, arma el `.app` sin instalarlo
+(`NICTALOPE_PREBUILT_BIN=target/release/nictalope ./scripts/install.sh --no-install`) y ábrelo con
+`open -n -a target/bundle/nictalope.app --stderr "$WORK/app.log" --env NICTALOPE_FRAME_LOG=1 --env …`
+(una `--env` por variable).
 
 ### Medir pintado de TUI con bordes Unicode (30 Hz, 20 s)
 

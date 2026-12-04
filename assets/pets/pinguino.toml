@@ -1,0 +1,134 @@
+# Pingüino: de pie y de frente, sacude las aletas. 24x24, luz arriba a la izquierda.
+name = "pinguino"
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+........oooooooo........
+......oollllssssoo......
+.....ollllbbbbsssso.....
+....ollbbbbbbbbbbsso....
+....olbbbbbbbbbbbbso....
+...olbbbbbbbbbbbbbbso...
+...olbbbEEbbbbEEbbbso...
+...olbbEHPEbbEHPEbbso...
+...olbbEPPEbbEPPEbbso...
+...olbbEPPEbbEPPEbbso...
+...obbbbEEWOOWEEbbbbo...
+...obbbWWWWqqWWWWbbbo...
+..oobbWWWWWWWWWWWWbboo..
+.olsobWWWWWWWWWWWwbosso.
+.olsobWWWWWWWWWWWwbosso.
+olbsobWWWWWWWWWWWwbosbso
+olbsobWWWWWWWWWWwwbosbso
+olsoobWWWWWWWWWWwwboosso
+.oo.obWWWWWWWWWWwwbo.oo.
+...oobwWWWWWWWWWwwboo...
+....obbwwwwwwwwwwbbo....
+.....oooooooooooooo.....
+......OOO......OOO......
+.....OOOOq....OOOOq.....
+'''
+
+[colors]
+o = "#0b0e14"  # contorno
+l = "#56657c"  # espalda, luz
+b = "#3a4658"  # espalda
+s = "#262f3d"  # espalda, sombra
+W = "#f2f5f8"  # pecho
+w = "#c5cfdc"  # pecho en sombra
+E = "#e4ebf2"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+O = "#ffa630"  # pico y patas
+q = "#d0761a"  # pico y patas en sombra
+m = "#7a2a1a"  # boca abierta
+
+[blink]
+at = 6
+rows = '''
+        bb    bb
+       bbbb  bbbb
+       wbbw  wbbw
+       bwwb  bwwb
+        bb    bb
+'''
+
+[yawn]
+at = 6
+rows = '''
+        bb    bb
+       bbbb  bbbb
+       wbbw  wbbw
+       bwwb  bwwb
+        bb    bb
+           mm
+           qq
+'''
+
+[[walk]]
+at = 22
+rows = '''
+     O  q
+     .....
+'''
+
+[[walk]]
+at = 22
+rows = '''
+......OOO......OOO
+'''
+
+[[walk]]
+at = 22
+rows = '''
+              O  q
+              .....
+'''
+
+[[walk]]
+at = 22
+rows = '''
+......OOO......OOO
+'''
+
+[[part]]
+at = 11
+rows = '''
+  o                  o
+ ols                sso
+olb                  bso
+olb                  bso
+  so                os
+ o..                ..o
+....                ....
+ ..                  ..
+'''
+
+[[part]]
+at = 8
+rows = '''
+oo                    oo
+olo                  oso
+osl                  sso
+ osl                sso
+   s                s
+ ..ob              bo..
+ ...                ...
+....                ....
+....                ....
+....                ....
+ ..                  ..
+'''
+
+[[part]]
+at = 11
+rows = '''
+  o                  o
+ ols                sso
+olb                  bso
+olb                  bso
+  so                os
+ o..                ..o
+....                ....
+ ..                  ..
+'''

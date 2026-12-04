@@ -1,11 +1,10 @@
 //! Monitor en segundo plano: qué corre en cada panel, en qué carpeta,
 //! qué agente de IA es y cuántos tokens lleva su conversación.
 
-use eframe::egui;
+use crate::waker::Waker;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -58,6 +57,10 @@ pub struct Target {
 
 pub type Targets = Arc<Mutex<Vec<Target>>>;
 
+/// The monitor's latest snapshot, until the UI takes it. A newer one replaces an unread older one
+/// (each is a full picture), so nothing piles up while the window is hidden.
+pub type Latest = Arc<Mutex<Option<Snapshot>>>;
+
 /// ¿Cambió algo visible en `next` respecto de la foto anterior? El RSS se muestra redondeado en MB,
 /// así que las variaciones menores de KB no justifican despertar y repintar toda la ventana.
 fn snapshot_changed(prev: Option<&(HashMap<PaneId, PaneProc>, u64)>, next: &Snapshot) -> bool {
@@ -65,9 +68,10 @@ fn snapshot_changed(prev: Option<&(HashMap<PaneId, PaneProc>, u64)>, next: &Snap
     prev.is_none_or(|(panes, mb)| *mb != next_mb || *panes != next.panes)
 }
 
-pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targets, Receiver<Snapshot>) {
+pub fn spawn(wake: Waker, cauce: Option<crate::cauce::Watcher>) -> (Targets, Latest) {
     let targets: Targets = Arc::default();
-    let (tx, rx) = mpsc::channel();
+    let latest: Latest = Arc::default();
+    let slot = latest.clone();
     let t = targets.clone();
     std::thread::Builder::new()
         .name("nictalope-monitor".into())
@@ -88,14 +92,19 @@ pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targe
                     }
                 }
                 let all_idle = !snap.panes.is_empty() && snap.panes.values().all(|p| p.agent.is_none() && p.foreground.is_none());
+                // The app is gone (only this thread holds the slot): stop.
+                if Arc::strong_count(&slot) == 1 {
+                    break;
+                }
                 if snapshot_changed(prev.as_ref(), &snap) {
                     let mb = (snap.rss_kb + 512) / 1024;
                     let copy = snap.panes.clone();
-                    if tx.send(snap).is_err() {
-                        break;
+                    match slot.lock() {
+                        Ok(mut s) => *s = Some(snap),
+                        Err(_) => break,
                     }
                     prev = Some((copy, mb));
-                    ctx.request_repaint();
+                    wake();
                 }
                 // Con todos los paneles quietos en el prompt del shell, escanear cada 3 s ahorra CPU;
                 // si se abre o cierra un panel se corta la espera a los 500 ms.
@@ -113,7 +122,7 @@ pub fn spawn(ctx: egui::Context, cauce: Option<crate::cauce::Watcher>) -> (Targe
             }
         })
         .ok();
-    (targets, rx)
+    (targets, latest)
 }
 
 /// Lista de procesos con `sysinfo`: funciona igual en macOS, Linux y Windows,
@@ -272,6 +281,10 @@ fn agent_kind(args: &str) -> Option<&'static str> {
         return Some("claude");
     }
     let name = program_name(args);
+    // El agente de demostración de la bienvenida (`nictalope demo-agent`).
+    if name == "nictalope" && arg(args, 1) == "demo-agent" {
+        return Some("demo");
+    }
     let script = program_name(arg(args, 1));
     // Agentes lanzados por un runtime o por un script envoltorio (`sh ~/bin/claude`).
     let runtime = matches!(name.as_str(), "node" | "bun" | "deno" | "python" | "python3" | "sh" | "bash" | "zsh");
@@ -604,6 +617,9 @@ mod tests {
         assert_eq!(agent_kind(&claude_win), Some("claude"));
         assert_eq!(agent_kind("Claude.exe"), Some("claude"));
         assert_eq!(agent_kind("-zsh"), None);
+        // La demo de la bienvenida cuenta como agente; nictalope a secas, no.
+        assert_eq!(agent_kind("/Applications/nictalope.app/Contents/MacOS/nictalope demo-agent"), Some("demo"));
+        assert_eq!(agent_kind("/Applications/nictalope.app/Contents/MacOS/nictalope"), None);
         assert_eq!(agent_kind(&["/bin/sh", "/Users/x/bin/claude"].join(&SEP.to_string())), Some("claude"));
         assert_eq!(agent_kind(&["zsh", "-l", "-i", "-c", "claude; exec zsh -l"].join(&SEP.to_string())), None);
         assert_eq!(program_name("-zsh"), "zsh");

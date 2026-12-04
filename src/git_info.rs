@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use crate::waker::Waker;
 use serde::Deserialize;
 
 use crate::layout::PaneId;
@@ -44,7 +44,7 @@ use crate::metrics::{self, PriceConfig};
 pub struct GitConfig {
     /// Rama actual del panel (y si es un worktree).
     pub branch: bool,
-    /// PR abierto de la rama con su CI (`gh pr view`).
+    /// PR abierto de la rama con su CI (one `gh pr list` per repo).
     pub pr: bool,
     /// Puertos TCP que escuchan los procesos del panel.
     pub ports: bool,
@@ -143,13 +143,26 @@ pub struct Pr {
     pub branches: Vec<String>,
 }
 
-/// Campos que se le piden a `gh pr view --json`.
+/// Campos que se le piden a `gh pr list --json` (one call per repo lists every open PR with its CI).
 const PR_FIELDS: &str = "number,state,isDraft,title,url,statusCheckRollup,headRefName,baseRefName";
 
-/// Lee la salida de `gh pr view --json` con [`PR_FIELDS`].
+/// Open PRs asked for per repo (`gh pr list --limit`).
+const PR_LIST_LIMIT: &str = "200";
+
+/// Lee un PR (one element of `gh pr list --json` con [`PR_FIELDS`]).
 /// Solo cuenta un PR abierto (uno ya fusionado o cerrado de la misma rama no interesa acá).
+#[cfg(test)]
 pub fn parse_pr(json: &str) -> Option<Pr> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    pr_from_json(&serde_json::from_str(json).ok()?)
+}
+
+/// The open PRs in the output of `gh pr list --json` with [`PR_FIELDS`].
+pub fn parse_pr_list(json: &str) -> Vec<Pr> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v.as_array().into_iter().flatten().filter_map(pr_from_json).collect()
+}
+
+fn pr_from_json(v: &serde_json::Value) -> Option<Pr> {
     if v["state"].as_str()? != "OPEN" {
         return None;
     }
@@ -202,12 +215,6 @@ pub fn parse_tips(out: &str) -> Vec<(String, String)> {
             (!name.is_empty() && !name.starts_with('(')).then(|| (sha.to_string(), name.to_string()))
         })
         .collect()
-}
-
-/// Salida de `gh pr list --json headRefName`: las cabezas de los PR abiertos.
-pub fn parse_pr_heads(json: &str) -> Vec<String> {
-    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-    v.as_array().into_iter().flatten().filter_map(|p| p["headRefName"].as_str().map(str::to_string)).collect()
 }
 
 /// De las ramas contenidas en la cabeza (y no en la base), las que se fusionaron en ella: fuera la
@@ -366,6 +373,44 @@ fn listening(pids: &[u32]) -> Vec<(u32, u16)> {
     found.into_iter().filter(|(p, _)| wanted.contains(p)).collect()
 }
 
+/// How long the listening ports are reused when no new long-lived process showed up.
+const PORTS_TTL: Duration = Duration::from_secs(15);
+
+/// The last `lsof`/`netstat` answer. The children of the panes change all the time (a `sleep`, a
+/// compiler, `git`), so the cache does not depend on the exact set of pids: it asks again when it is
+/// older than [`PORTS_TTL`] or when a pid it never asked about is still alive a tick later (a server
+/// that just started). Short-lived pids never trigger a new `lsof`.
+#[derive(Default)]
+struct PortCache {
+    /// When it asked, and about which pids.
+    asked: Option<Instant>,
+    covered: HashSet<u32>,
+    found: Vec<(u32, u16)>,
+    /// The pids of the previous tick.
+    seen: HashSet<u32>,
+}
+
+impl PortCache {
+    fn ports(&mut self, pids: &HashSet<u32>, now: Instant, lookup: impl FnOnce(&[u32]) -> Vec<(u32, u16)>) -> Vec<(u32, u16)> {
+        if pids.is_empty() {
+            *self = Self::default();
+            return Vec::new();
+        }
+        let expired = self.asked.is_none_or(|at| now.duration_since(at) >= PORTS_TTL);
+        let new_and_stable = pids.iter().any(|p| !self.covered.contains(p) && self.seen.contains(p));
+        if expired || new_and_stable {
+            let mut list: Vec<u32> = pids.iter().copied().collect();
+            list.sort_unstable();
+            self.found = lookup(&list);
+            self.asked = Some(now);
+            self.covered = pids.clone();
+        }
+        self.seen = pids.clone();
+        // A process that ended takes its ports with it right away.
+        self.found.iter().filter(|(p, _)| pids.contains(p)).copied().collect()
+    }
+}
+
 /// Corre un comando con tiempo límite (si se cuelga, se mata): (salió bien, stdout).
 fn run(mut cmd: Command, timeout: Duration) -> Option<(bool, String)> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -452,9 +497,13 @@ struct PrCache {
     ttl: Duration,
 }
 
+/// What the scan thread publishes per pane. Entries are shared (`Arc`) and only replaced when
+/// they change, so the UI reads them every frame without copying.
+type Published = Arc<Mutex<HashMap<PaneId, Arc<PaneGit>>>>;
+
 pub struct Watcher {
     inbox: Arc<Mutex<Inbox>>,
-    out: Arc<Mutex<HashMap<PaneId, PaneGit>>>,
+    out: Published,
     stop: Arc<AtomicBool>,
 }
 
@@ -465,18 +514,19 @@ impl Drop for Watcher {
 }
 
 impl Watcher {
-    pub fn spawn(ctx: egui::Context) -> Watcher {
+    pub fn spawn(wake: Waker) -> Watcher {
         let inbox: Arc<Mutex<Inbox>> = Arc::default();
-        let out: Arc<Mutex<HashMap<PaneId, PaneGit>>> = Arc::default();
+        let out: Published = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let prs: Arc<Mutex<PrCache>> = Arc::default();
         {
-            let (inbox, out, stop, prs, ctx) = (inbox.clone(), out.clone(), stop.clone(), prs.clone(), ctx.clone());
-            let _ = std::thread::Builder::new().name("nictalope-git".into()).spawn(move || scan_loop(inbox, out, stop, prs, ctx));
+            let (inbox, out, stop, prs, wake) = (inbox.clone(), out.clone(), stop.clone(), prs.clone(), wake.clone());
+            let _ =
+                std::thread::Builder::new().name("nictalope-git".into()).spawn(move || scan_loop(inbox, out, stop, prs, wake));
         }
         {
             let (stop, prs) = (stop.clone(), prs.clone());
-            let _ = std::thread::Builder::new().name("nictalope-gh".into()).spawn(move || pr_loop(stop, prs, ctx));
+            let _ = std::thread::Builder::new().name("nictalope-gh".into()).spawn(move || pr_loop(stop, prs, wake));
         }
         Watcher { inbox, out, stop }
     }
@@ -504,20 +554,29 @@ impl Watcher {
         i.metrics = metrics;
     }
 
-    pub fn get(&self, pane: PaneId) -> Option<PaneGit> {
+    pub fn get(&self, pane: PaneId) -> Option<Arc<PaneGit>> {
         self.out.lock().ok()?.get(&pane).cloned()
     }
 }
 
-fn scan_loop(
-    inbox: Arc<Mutex<Inbox>>,
-    out: Arc<Mutex<HashMap<PaneId, PaneGit>>>,
-    stop: Arc<AtomicBool>,
-    prs: Arc<Mutex<PrCache>>,
-    ctx: egui::Context,
-) {
-    type PortCache = (Vec<u32>, Instant, Vec<(u32, u16)>);
-    let mut cached_ports: Option<PortCache> = None;
+/// Publishes `next`, keeping the `Arc` of every entry that did not change. `true` if any did.
+fn publish(out: &mut HashMap<PaneId, Arc<PaneGit>>, next: HashMap<PaneId, PaneGit>) -> bool {
+    let mut changed = out.len() != next.len();
+    out.retain(|id, _| next.contains_key(id));
+    for (id, g) in next {
+        match out.get(&id) {
+            Some(old) if **old == g => {}
+            _ => {
+                out.insert(id, Arc::new(g));
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn scan_loop(inbox: Arc<Mutex<Inbox>>, out: Published, stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, wake: Waker) {
+    let mut cached_ports = PortCache::default();
     while !stop.load(Ordering::Relaxed) {
         let (reqs, cfg, prices, shared) = match inbox.lock() {
             Ok(mut i) => {
@@ -528,24 +587,10 @@ fn scan_loop(
         };
         let snap = shared.filter(|_| cfg.cost).and_then(|s| s.lock().ok().map(|s| s.snapshot.clone()));
         let ports = if cfg.ports {
-            let mut all_pids: Vec<u32> = reqs.iter().flat_map(|r| r.pids.iter().copied()).collect();
-            all_pids.sort_unstable();
-            all_pids.dedup();
-            if all_pids.is_empty() {
-                cached_ports = None;
-                Vec::new()
-            } else if let Some((prev_pids, at, list)) = &cached_ports
-                && *prev_pids == all_pids
-                && at.elapsed() < Duration::from_secs(15)
-            {
-                list.clone()
-            } else {
-                let found = listening(&all_pids);
-                cached_ports = Some((all_pids, Instant::now(), found.clone()));
-                found
-            }
+            let all_pids: HashSet<u32> = reqs.iter().flat_map(|r| r.pids.iter().copied()).collect();
+            cached_ports.ports(&all_pids, Instant::now(), listening)
         } else {
-            cached_ports = None;
+            cached_ports = PortCache::default();
             Vec::new()
         };
         let mut next = HashMap::new();
@@ -613,15 +658,11 @@ fn scan_loop(
             cache.wanted = wanted;
         }
         let changed = match out.lock() {
-            Ok(mut o) => {
-                let changed = *o != next;
-                *o = next;
-                changed
-            }
+            Ok(mut o) => publish(&mut o, next),
             Err(_) => return,
         };
         if changed {
-            ctx.request_repaint();
+            wake();
         }
         let wait = Duration::from_secs(cfg.interval_secs.clamp(1, 120));
         let start = Instant::now();
@@ -637,10 +678,14 @@ fn scan_loop(
     }
 }
 
-fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) {
+/// How long one repo's `gh pr list` answers for its branches: they go stale together and come up one
+/// after another in `wanted`, so a single call serves them all.
+const PR_LIST_REUSE: Duration = Duration::from_secs(20);
+
+fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, wake: Waker) {
     let mut gh: Option<Option<&'static str>> = None;
-    // Cabezas de los PR abiertos por repo principal, con la misma duración que la caché de PR.
-    let mut heads: HashMap<PathBuf, (Instant, Vec<String>)> = HashMap::new();
+    // Open PRs per main repo from one `gh pr list` (`None` if `gh` failed), with when it ran.
+    let mut lists: HashMap<PathBuf, (Instant, Option<Vec<Pr>>)> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         let job = prs.lock().ok().and_then(|mut c| {
             let job = (!c.wanted.is_empty()).then(|| c.wanted.remove(0));
@@ -648,8 +693,8 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) 
             job
         });
         let Some((key, dir)) = job else {
-            if heads.len() > 128 {
-                heads.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(1800));
+            if lists.len() > 128 {
+                lists.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(1800));
             }
             std::thread::sleep(Duration::from_millis(800));
             continue;
@@ -658,33 +703,22 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) 
         let bin = *gh.get_or_insert_with(|| {
             crate::platform::gh_candidates().iter().copied().find(|p| !Path::new(p).is_absolute() || Path::new(p).exists())
         });
-        let pr = bin.and_then(|bin| {
-            let mut cmd = Command::new(bin);
-            cmd.args(["pr", "view", &key.1, "--json", PR_FIELDS])
-                .current_dir(&dir)
-                .env("GH_PROMPT_DISABLED", "1")
-                .env("NO_COLOR", "1");
-            run(cmd, Duration::from_secs(20)).filter(|(ok, _)| *ok).and_then(|(_, out)| parse_pr(&out))
-        });
-        // Las ramas que se fusionaron en la del PR (con su rama local, que es la que existe acá),
-        // sin las cabezas de otros PR abiertos.
-        let pr = pr.map(|mut pr| {
-            let ttl = prs.lock().map(|c| c.ttl).unwrap_or(NO_PR_TTL);
-            if heads.get(&key.0).is_none_or(|(at, _)| at.elapsed() > ttl)
-                && let Some(bin) = bin
-            {
+        if lists.get(&key.0).is_none_or(|(at, _)| at.elapsed() >= PR_LIST_REUSE) {
+            let list = bin.and_then(|bin| {
                 let mut cmd = Command::new(bin);
-                cmd.args(["pr", "list", "--state", "open", "--limit", "200", "--json", "headRefName"])
+                cmd.args(["pr", "list", "--state", "open", "--limit", PR_LIST_LIMIT, "--json", PR_FIELDS])
                     .current_dir(&dir)
                     .env("GH_PROMPT_DISABLED", "1")
                     .env("NO_COLOR", "1");
-                let list = run(cmd, Duration::from_secs(20)).filter(|(ok, _)| *ok).map(|(_, out)| parse_pr_heads(&out));
-                heads.insert(key.0.clone(), (Instant::now(), list.unwrap_or_default()));
-            }
-            let others: Vec<String> = heads
-                .get(&key.0)
-                .map(|(_, list)| list.iter().filter(|h| **h != pr.head && **h != key.1).cloned().collect())
-                .unwrap_or_default();
+                run(cmd, Duration::from_secs(20)).filter(|(ok, _)| *ok).map(|(_, out)| parse_pr_list(&out))
+            });
+            lists.insert(key.0.clone(), (Instant::now(), list));
+        }
+        let open: &[Pr] = lists.get(&key.0).and_then(|(_, l)| l.as_deref()).unwrap_or_default();
+        // Las ramas que se fusionaron en la del PR (con su rama local, que es la que existe acá),
+        // sin las cabezas de otros PR abiertos.
+        let pr = open.iter().find(|p| p.head == key.1).cloned().map(|mut pr| {
+            let others: Vec<String> = open.iter().map(|p| p.head.clone()).filter(|h| *h != pr.head && *h != key.1).collect();
             for b in merged_into(&dir, &key.1, &pr.base, &others) {
                 if !pr.branches.contains(&b) {
                     pr.branches.push(b);
@@ -697,7 +731,7 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) 
             c.known.insert(key, (Instant::now(), pr));
             c.busy = None;
             if changed {
-                ctx.request_repaint();
+                wake();
             }
         }
     }
@@ -733,6 +767,52 @@ mod tests {
     }
 
     #[test]
+    fn publishing_keeps_unchanged_entries_shared() {
+        let mut out = HashMap::new();
+        let g = |port: u16| PaneGit { ports: vec![port], ..Default::default() };
+        assert!(publish(&mut out, HashMap::from([(1, g(3000)), (2, g(5173))])));
+        let (a, b) = (out[&1].clone(), out[&2].clone());
+        assert!(!publish(&mut out, HashMap::from([(1, g(3000)), (2, g(5173))])), "nothing changed");
+        assert!(Arc::ptr_eq(&a, &out[&1]) && Arc::ptr_eq(&b, &out[&2]));
+        assert!(publish(&mut out, HashMap::from([(1, g(3000)), (2, g(8080))])));
+        assert!(Arc::ptr_eq(&a, &out[&1]), "pane 1 did not change");
+        assert_eq!(out[&2].ports, vec![8080]);
+        assert!(publish(&mut out, HashMap::from([(2, g(8080))])), "pane 1 closed");
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn port_cache_ignores_short_lived_children() {
+        let mut cache = PortCache::default();
+        let calls = std::cell::Cell::new(0);
+        let lookup = |pids: &[u32]| {
+            calls.set(calls.get() + 1);
+            pids.iter().filter(|p| **p == 10 || **p == 30).map(|p| (*p, 3000 + *p as u16)).collect()
+        };
+        let set = |v: &[u32]| v.iter().copied().collect::<HashSet<u32>>();
+        let t0 = Instant::now();
+        assert_eq!(cache.ports(&set(&[10, 11]), t0, lookup), vec![(10, 3010)]);
+        assert_eq!(calls.get(), 1);
+        // A different short-lived child every tick: no new `lsof`.
+        for (i, child) in [12, 13, 14].into_iter().enumerate() {
+            cache.ports(&set(&[10, child]), t0 + Duration::from_secs(i as u64 + 1), lookup);
+        }
+        assert_eq!(calls.get(), 1, "churning pids reuse the answer");
+        // A server appears (30) and is still there the next tick: asked right then.
+        let t1 = t0 + Duration::from_secs(4);
+        assert_eq!(cache.ports(&set(&[10, 30]), t1, lookup), vec![(10, 3010)]);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(cache.ports(&set(&[10, 30]), t1, lookup), vec![(10, 3010), (30, 3030)]);
+        assert_eq!(calls.get(), 2);
+        // The server ends: its port goes away without asking; past the TTL it asks again.
+        assert_eq!(cache.ports(&set(&[10]), t1, lookup), vec![(10, 3010)]);
+        assert_eq!(calls.get(), 2);
+        cache.ports(&set(&[10]), t1 + PORTS_TTL, lookup);
+        assert_eq!(calls.get(), 3);
+        assert!(cache.ports(&HashSet::new(), t1, lookup).is_empty());
+    }
+
+    #[test]
     fn parses_listening_ports() {
         let lsof = "p123\nf5\nn*:8000\nf6\nn127.0.0.1:5173\np456\nf3\nn[::1]:3000\n";
         assert_eq!(parse_lsof(lsof), vec![(123, 8000), (123, 5173), (456, 3000)]);
@@ -755,8 +835,15 @@ mod tests {
         assert_eq!(names, ["feat/x", "intento/x-1", "feat/a", "feat/c"]);
         assert_eq!(tips[1], ("bbb".to_string(), "intento/x-1".to_string()));
         assert!(parse_tips("").is_empty());
-        assert_eq!(parse_pr_heads(r#"[{"headRefName":"feat/x"},{"headRefName":"feat/c"}]"#), ["feat/x", "feat/c"]);
-        assert!(parse_pr_heads("no es json").is_empty());
+        let list = parse_pr_list(
+            r#"[{"number":1,"state":"OPEN","isDraft":false,"title":"a","url":"u1","headRefName":"feat/x","baseRefName":"develop","statusCheckRollup":[]},
+                {"number":2,"state":"OPEN","isDraft":true,"title":"c","url":"u2","headRefName":"feat/c","baseRefName":"develop","statusCheckRollup":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"}]},
+                {"number":3,"state":"MERGED","title":"old","url":"u3","headRefName":"feat/old","baseRefName":"develop"}]"#,
+        );
+        let heads: Vec<&str> = list.iter().map(|p| p.head.as_str()).collect();
+        assert_eq!(heads, ["feat/x", "feat/c"], "only open PRs");
+        assert_eq!((list[1].number, list[1].draft, list[1].checks), (2, true, Checks::Fail));
+        assert!(parse_pr_list("no es json").is_empty());
         // feat/a está en la línea principal de la cabeza (la cabeza salió de ella) y feat/c es la
         // cabeza de otro PR: solo queda el intento fusionado.
         let first: HashSet<String> = ["aaa", "ddd"].map(String::from).into();

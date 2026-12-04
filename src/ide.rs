@@ -49,7 +49,7 @@ const MAX_CONNECTIONS: usize = 16;
 /// Maximum WebSocket message/frame size.
 const MAX_WS_MESSAGE: usize = 8 * 1024 * 1024;
 
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
+pub type Wake = crate::waker::Waker;
 
 /// Events sent from the IDE server to the UI.
 pub enum Event {
