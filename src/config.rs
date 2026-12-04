@@ -884,7 +884,8 @@ keep = 20                       # puntos por sesión (los más viejos se borran)
 max_files = 50000               # repos con más archivos que esto no se guardan (0 = sin tope)
 max_file_mb = 20                # archivos más grandes no se guardan ni se tocan al restaurar (0 = sin tope)
 timeout_secs = 20               # plazo de cada operación de git
-max_age_days = 14               # sesiones sin puntos nuevos en estos días se borran (0 = nunca)
+max_age_days = 14               # sesiones sin puntos nuevos en estos días se borran (0 = nunca), también al abrir la app
+                                # en los repos que dejaste de usar; a mano: nictalope checkpoints prune [--all] [--dry-run]
 
 # Terminal rápida: un atajo global (funciona aunque nictalope no tenga el foco) baja una terminal
 # desde el borde superior, encima de todo; el mismo atajo la esconde y el foco vuelve a la app de antes.

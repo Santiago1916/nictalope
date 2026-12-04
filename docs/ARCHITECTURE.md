@@ -213,7 +213,7 @@ Con `[daemon] enabled = true` (macOS y Linux), `nictalope daemon run` es dueño 
 
 ### Archivos locales
 
-- **En cada repo:** los puntos de control viven en `refs/nictalope/checkpoints/` (sin tocar el índice, la rama ni el stash).
+- **En cada repo:** los puntos de control viven en `refs/nictalope/checkpoints/<clave>/<n>` (sin tocar el índice, la rama ni el stash). **Retención:** quedan los `keep` (20) más nuevos de cada sesión y una sesión sin puntos nuevos en `max_age_days` (14) se borra entera. La poda corre al guardar cada punto y, para los repos que dejas de usar, en un barrido en segundo plano al abrir la app sobre los repos anotados en `<datos>/checkpoint-repos.json` (los 100 más recientes; un repo que ya no existe o se queda sin puntos sale de la lista). Cada ref se borra con `git update-ref --stdin` solo si todavía apunta al commit listado. A mano: `nictalope checkpoints prune [--all] [--dry-run]`.
 - **Configuración** (`~/.config/nictalope/` en macOS y Linux, `%APPDATA%\nictalope\` en Windows, o `NICTALOPE_CONFIG`):
   - `config.toml` (plantilla comentada; `⚙ Ajustes` edita claves puntuales con `toml_edit` sin borrar comentarios) y `mcp.toml`.
   - `prompts/*.md`, `workflows/*.toml` y `plugins/<nombre>/plugin.toml`.

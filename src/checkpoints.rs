@@ -34,13 +34,19 @@
 //!
 //! Todo lo que toca git se arma como una lista de comandos ([`GitCmd`], como en `attempts.rs`) para
 //! mostrarla en la confirmación. Corre en un hilo aparte, con un plazo.
+//!
+//! Retention: every session keeps its newest `keep` points, and a session with no new point in
+//! `max_age_days` is deleted whole ([`prune_repo`]). That runs after each save and, for repos you
+//! stopped using, in a sweep at startup over the repos noted in `<data>/checkpoint-repos.json`
+//! ([`sweep`]); `nictalope checkpoints prune [--all] [--dry-run]` runs it by hand ([`cli`]).
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Donde viven los puntos: un espacio de refs propio (ni ramas ni etiquetas, `git push` no los sube).
 pub const REF_ROOT: &str = "refs/nictalope/checkpoints";
@@ -461,45 +467,252 @@ fn read_points(root: &Path, key: &str, deadline: Instant) -> Result<Vec<Checkpoi
     Ok(points)
 }
 
-/// Borra refs de un golpe (`update-ref --stdin`).
-fn delete_refs(root: &Path, refs: &[String], deadline: Instant) -> Result<(), String> {
+/// One checkpoint ref as `for-each-ref` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PointRef {
+    name: String,
+    oid: String,
+    /// The session key (`refs/nictalope/checkpoints/<key>/<n>`).
+    key: String,
+    n: u32,
+    /// Committer time, Unix seconds.
+    time: i64,
+}
+
+/// Reads `for-each-ref` lines (`refname NUL objectname NUL committerdate:unix`). Refs that do not
+/// follow `<REF_ROOT>/<key>/<n>` are not ours and are left out (so nothing ever deletes them).
+fn parse_point_refs(out: &str) -> Vec<PointRef> {
+    let prefix = format!("{REF_ROOT}/");
+    out.lines()
+        .filter_map(|line| {
+            let mut it = line.splitn(3, '\0');
+            let name = it.next()?;
+            let oid = it.next()?.trim();
+            let time = it.next()?.trim().parse().unwrap_or(0);
+            let (key, n) = name.strip_prefix(&prefix)?.split_once('/')?;
+            let n = n.parse().ok()?;
+            (!key.is_empty() && !oid.is_empty()).then(|| PointRef {
+                name: name.to_string(),
+                oid: oid.to_string(),
+                key: key.to_string(),
+                n,
+                time,
+            })
+        })
+        .collect()
+}
+
+/// Every checkpoint ref of the repo.
+fn point_refs(root: &Path, deadline: Instant) -> Result<Vec<PointRef>, String> {
+    let out = git(root, &["for-each-ref", "--format=%(refname)%00%(objectname)%00%(committerdate:unix)", REF_ROOT], deadline)?;
+    Ok(parse_point_refs(&out))
+}
+
+/// The retention policy: in every session only the newest `keep` points stay, and a session whose
+/// newest point is older than `max_age_secs` goes away whole (0 = never). `current` (the session
+/// being saved right now) is never dropped for its age. Returns the refs to delete, oldest first.
+fn expired(refs: &[PointRef], current: Option<&str>, keep: usize, max_age_secs: u64, now: i64) -> Vec<PointRef> {
+    let mut sessions: HashMap<&str, Vec<&PointRef>> = HashMap::new();
+    for r in refs {
+        sessions.entry(r.key.as_str()).or_default().push(r);
+    }
+    let mut gone = Vec::new();
+    for (key, mut points) in sessions {
+        points.sort_by_key(|r| r.n);
+        let newest = points.iter().map(|r| r.time).max().unwrap_or(0);
+        let stale = max_age_secs > 0 && Some(key) != current && now - newest > max_age_secs as i64;
+        let extra = if stale { points.len() } else { points.len().saturating_sub(keep.max(1)) };
+        gone.extend(points[..extra].iter().map(|r| (*r).clone()));
+    }
+    gone.sort_by(|a, b| (a.time, &a.name).cmp(&(b.time, &b.name)));
+    gone
+}
+
+/// Deletes the refs in one `update-ref --stdin` transaction, each only if it still points where it
+/// did when it was listed: a ref that someone moved or re-created meanwhile is not touched (and
+/// the whole transaction is refused).
+fn delete_points(root: &Path, refs: &[PointRef], deadline: Instant) -> Result<(), String> {
     if refs.is_empty() {
         return Ok(());
     }
-    let input: String = refs.iter().map(|r| format!("delete {r}\n")).collect();
+    let input: String = refs.iter().map(|r| format!("delete {} {}\n", r.name, r.oid)).collect();
     GitCmd::new(root, &["update-ref", "--stdin"]).input(input.into_bytes()).run(deadline).map(|_| ())
 }
 
-/// Poda: deja los `keep` puntos más nuevos de `key` y borra las sesiones que nadie toca hace rato.
+/// Applies the retention policy to every session of the repo at `root` and returns the refs it
+/// deleted (or, with `dry_run`, the ones it would delete). If another process changed the refs in
+/// between (the transaction is refused), it lists them again and retries once.
+pub fn prune_repo(root: &Path, current: Option<&str>, lim: &Limits, dry_run: bool) -> Result<Vec<String>, String> {
+    let plan =
+        || point_refs(root, lim.deadline).map(|refs| expired(&refs, current, lim.keep, lim.max_age_secs, crate::metrics::now()));
+    let mut gone = plan()?;
+    if !dry_run && delete_points(root, &gone, lim.deadline).is_err() {
+        gone = plan()?;
+        delete_points(root, &gone, lim.deadline)?;
+    }
+    Ok(gone.into_iter().map(|r| r.name).collect())
+}
+
+/// Pruning after a save: the same policy, with `key` as the session being saved.
 fn prune(root: &Path, key: &str, lim: &Limits) -> Result<(), String> {
-    let points = read_points(root, key, lim.deadline)?;
-    let extra = points.len().saturating_sub(lim.keep);
-    let mut gone: Vec<String> = points[..extra].iter().map(|c| ref_name(key, c.n)).collect();
-    if lim.max_age_secs > 0 {
-        let out = git(root, &["for-each-ref", "--format=%(refname)%00%(committerdate:unix)", REF_ROOT], lim.deadline)?;
-        let now = crate::metrics::now();
-        let mine = format!("{REF_ROOT}/{key}/");
-        // Por sesión: se borra entera si su punto más nuevo ya es viejo.
-        let mut newest: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-        let mut all = Vec::new();
-        for line in out.lines() {
-            if let Some((r, t)) = line.split_once('\0')
-                && !r.starts_with(&mine)
-                && let Some((session, _)) = r.rsplit_once('/')
-            {
-                let t: i64 = t.trim().parse().unwrap_or(0);
-                let e = newest.entry(session.to_string()).or_insert(t);
-                *e = (*e).max(t);
-                all.push((r.to_string(), session.to_string()));
-            }
-        }
-        for (r, session) in all {
-            if newest.get(&session).is_some_and(|t| now - t > lim.max_age_secs as i64) {
-                gone.push(r);
-            }
+    prune_repo(root, Some(key), lim, false).map(|_| ())
+}
+
+/// Does the repo still have any checkpoint?
+fn has_points(root: &Path, deadline: Instant) -> Result<bool, String> {
+    point_refs(root, deadline).map(|r| !r.is_empty())
+}
+
+// ------------------------------------------------------------------ repos with checkpoints
+
+/// The registry keeps at most this many repos; the least recently saved ones are forgotten first.
+const MAX_REPOS: usize = 100;
+/// The startup sweep waits this long, so its git processes do not compete with opening the window.
+const SWEEP_DELAY: Duration = Duration::from_secs(20);
+
+/// The repos where nictalope saved checkpoints (`<data>/checkpoint-repos.json`). Pruning normally
+/// runs when a point is saved, so a repo you stop using would keep its refs (and the blobs they
+/// hold, up to `max_file_mb` each) forever; the sweep goes through these repos instead.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct Registry {
+    /// (repo root, last save in Unix seconds), most recent first.
+    repos: Vec<(PathBuf, i64)>,
+}
+
+pub fn registry_path() -> PathBuf {
+    crate::config::data_dir().join("checkpoint-repos.json")
+}
+
+impl Registry {
+    pub fn load(path: &Path) -> Self {
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) {
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            crate::state::write_private(path, &json);
         }
     }
-    delete_refs(root, &gone, lim.deadline)
+
+    /// Moves `root` to the front (or adds it) and forgets the oldest beyond [`MAX_REPOS`].
+    pub fn touch(&mut self, root: &Path, now: i64) {
+        self.repos.retain(|(p, _)| p != root);
+        self.repos.insert(0, (root.to_path_buf(), now));
+        self.repos.truncate(MAX_REPOS);
+    }
+
+    #[cfg(test)]
+    fn repos(&self) -> impl Iterator<Item = &Path> {
+        self.repos.iter().map(|(p, _)| p.as_path())
+    }
+}
+
+/// Notes in the registry at `path` that the repo at `root` just got a checkpoint.
+pub fn remember(path: &Path, root: &Path, now: i64) {
+    let mut reg = Registry::load(path);
+    reg.touch(&canonical(root), now);
+    reg.save(path);
+}
+
+/// What a prune did (or would do) in one repo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pruned {
+    pub root: PathBuf,
+    pub deleted: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Applies the retention policy to every repo of the registry at `path`. A repo that no longer
+/// exists (or is no longer a git repo) or has no checkpoints left is forgotten; one that fails (a
+/// deadline, a lock) stays for the next sweep. With `dry_run` nothing is deleted or forgotten.
+pub fn sweep(path: &Path, cfg: &CheckpointsConfig, dry_run: bool) -> Vec<Pruned> {
+    let reg = Registry::load(path);
+    let mut forget = Vec::new();
+    let mut out = Vec::new();
+    for entry in &reg.repos {
+        let root = &entry.0;
+        let lim = Limits::from_config(cfg);
+        if repo_root(root, lim.deadline).is_none() {
+            forget.push(entry.clone());
+            continue;
+        }
+        match prune_repo(root, None, &lim, dry_run) {
+            Ok(deleted) => {
+                if !dry_run && !has_points(root, lim.deadline).unwrap_or(true) {
+                    forget.push(entry.clone());
+                }
+                out.push(Pruned { root: root.clone(), deleted, error: None });
+            }
+            Err(e) => out.push(Pruned { root: root.clone(), deleted: Vec::new(), error: Some(e) }),
+        }
+    }
+    if !dry_run && !forget.is_empty() {
+        // Read it again: a repo saved while the sweep ran (same path, newer time) is not forgotten.
+        let mut current = Registry::load(path);
+        current.repos.retain(|e| !forget.contains(e));
+        current.save(path);
+    }
+    out
+}
+
+/// The startup sweep, on its own thread (after [`SWEEP_DELAY`]).
+pub fn sweep_in_background(cfg: CheckpointsConfig) {
+    let _ = std::thread::Builder::new().name("nictalope-checkpoints-sweep".into()).spawn(move || {
+        std::thread::sleep(SWEEP_DELAY);
+        sweep(&registry_path(), &cfg, false);
+    });
+}
+
+/// `nictalope checkpoints prune [--all] [--dry-run]`: applies the retention policy (`keep` per session,
+/// `max_age_days` per session) in the repo of the current folder, or with `--all` in every repo
+/// where nictalope saved checkpoints. `--dry-run` only lists what it would delete.
+pub fn cli(args: &[String]) -> i32 {
+    use crate::i18n::{t, tf};
+    let cfg = crate::config::load(None).unwrap_or_default();
+    crate::i18n::set(crate::i18n::resolve(&cfg.ui.language));
+    let flags: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    let known = flags.iter().all(|f| matches!(*f, "--all" | "--dry-run"));
+    if args.first().map(String::as_str) != Some("prune") || !known {
+        eprintln!("{}", t("checkpoints.cli_usage"));
+        return 2;
+    }
+    let (all, dry_run) = (flags.contains(&"--all"), flags.contains(&"--dry-run"));
+    let results = if all {
+        sweep(&registry_path(), &cfg.checkpoints, dry_run)
+    } else {
+        let lim = Limits::from_config(&cfg.checkpoints);
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let Some(root) = repo_root(&cwd, lim.deadline) else {
+            eprintln!("✗ {}", t("checkpoints.cli_no_repo"));
+            return 1;
+        };
+        match prune_repo(&root, None, &lim, dry_run) {
+            Ok(deleted) => vec![Pruned { root, deleted, error: None }],
+            Err(e) => vec![Pruned { root, deleted: Vec::new(), error: Some(e) }],
+        }
+    };
+    if results.is_empty() {
+        println!("{}", t("checkpoints.cli_no_repos"));
+    }
+    let mut code = 0;
+    for r in &results {
+        let path = r.root.to_string_lossy();
+        let n = r.deleted.len().to_string();
+        let vars = [("path", path.as_ref()), ("n", n.as_str())];
+        match &r.error {
+            Some(e) => {
+                eprintln!("✗ {path}: {e}");
+                code = 1;
+            }
+            None if r.deleted.is_empty() => println!("{}", tf("checkpoints.cli_nothing", &vars)),
+            None if dry_run => println!("{}", tf("checkpoints.cli_would", &vars)),
+            None => println!("{}", tf("checkpoints.cli_deleted", &vars)),
+        }
+        for name in &r.deleted {
+            println!("  {name}");
+        }
+    }
+    code
 }
 
 /// Lo que pasó al pedir un punto.
@@ -530,7 +743,9 @@ fn commit_point(root: &Path, key: &str, cap: &Capture, prompt: &str, label: &str
     // Con el valor viejo en cero: si el ref ya existiera (otro proceso), falla en vez de pisarlo.
     let zero = "0".repeat(commit.len());
     git(root, &["update-ref", "-m", SUBJECT, &ref_name(key, n), &commit, &zero], lim.deadline)?;
-    prune(root, key, lim)?;
+    // The point is already saved: a prune that fails (another process moved the refs, the deadline
+    // ran out) only leaves extra points for the next save or sweep.
+    let _ = prune(root, key, lim);
     Ok(Snap::Created(n))
 }
 
@@ -1021,6 +1236,109 @@ mod tests {
         let refs = git_ok(&dir, &["for-each-ref", "--format=%(refname)", REF_ROOT]);
         assert_eq!(refs.lines().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A checkpoint ref with a fixed committer time (Unix seconds).
+    fn point_at(dir: &Path, key: &str, n: u32, time: i64) {
+        let tree = git_ok(dir, &["write-tree"]).trim().to_string();
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["commit-tree", &tree, "-m", SUBJECT])
+            .env("GIT_COMMITTER_DATE", format!("{time} +0000"))
+            .output()
+            .unwrap();
+        let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        git_ok(dir, &["update-ref", &ref_name(key, n), &commit]);
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = point_refs(dir, lim().deadline).unwrap().into_iter().map(|r| r.name).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_policy_keeps_recent_sessions_and_drops_stale_ones() {
+        let r =
+            |key: &str, n: u32, time: i64| PointRef { name: ref_name(key, n), oid: format!("{n:040}"), key: key.into(), n, time };
+        let now = 100 * 86_400;
+        let refs = vec![r("old", 1, 10), r("old", 2, 20), r("new", 1, now - 50), r("new", 2, now - 40), r("new", 3, now - 30)];
+        let gone: Vec<String> = expired(&refs, None, 20, 14 * 86_400, now).into_iter().map(|r| r.name).collect();
+        assert_eq!(gone, vec![ref_name("old", 1), ref_name("old", 2)]);
+        // The session being saved is never dropped for its age, only trimmed to `keep`.
+        let gone: Vec<String> = expired(&refs, Some("old"), 1, 14 * 86_400, now).into_iter().map(|r| r.name).collect();
+        assert_eq!(gone, vec![ref_name("old", 1), ref_name("new", 1), ref_name("new", 2)]);
+        // max_age_days = 0: nothing goes away for its age.
+        assert!(expired(&refs, None, 20, 0, now).is_empty());
+        // Refs that are not `<root>/<key>/<n>` are not ours.
+        let out = format!(
+            "{REF_ROOT}/s/1\0abc\0{now}\n{REF_ROOT}/weird\0abc\0{now}\n{REF_ROOT}/s/x\0abc\0{now}\nrefs/heads/main\0abc\0{now}\n"
+        );
+        assert_eq!(parse_point_refs(&out).len(), 1);
+    }
+
+    #[test]
+    fn prune_deletes_old_refs_and_keeps_recent_ones() {
+        let dir = repo("prune-repo", true);
+        let now = crate::metrics::now();
+        point_at(&dir, "vieja", 1, 1_000_000_000);
+        point_at(&dir, "vieja", 2, 1_000_000_100);
+        point_at(&dir, "nueva", 1, now - 60);
+        // A ref under the root that does not look like a checkpoint is never touched.
+        let head = git_ok(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        git_ok(&dir, &["update-ref", &format!("{REF_ROOT}/ajena"), &head]);
+        let would = prune_repo(&dir, None, &lim(), true).unwrap();
+        assert_eq!(would, vec![ref_name("vieja", 1), ref_name("vieja", 2)]);
+        assert_eq!(names(&dir).len(), 3, "dry run deletes nothing");
+        let gone = prune_repo(&dir, None, &lim(), false).unwrap();
+        assert_eq!(gone, would);
+        assert_eq!(names(&dir), vec![ref_name("nueva", 1)]);
+        assert!(git_ok(&dir, &["for-each-ref", &format!("{REF_ROOT}/ajena")]).contains("ajena"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sweep_prunes_registered_repos_and_forgets_empty_ones() {
+        let (a, b) = (repo("sweep-a", true), repo("sweep-b", true));
+        let reg = std::env::temp_dir().join(format!("nictalope-cp-registry-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&reg);
+        let now = crate::metrics::now();
+        point_at(&a, "vieja", 1, 1_000_000_000);
+        point_at(&a, "nueva", 1, now - 60);
+        point_at(&b, "vieja", 1, 1_000_000_000);
+        let gone = std::env::temp_dir().join(format!("nictalope-cp-gone-{}", std::process::id()));
+        remember(&reg, &gone, now - 3);
+        remember(&reg, &b, now - 2);
+        remember(&reg, &a, now - 1);
+        let cfg = CheckpointsConfig { timeout_secs: 60, ..Default::default() };
+        // Dry run: reports, deletes and forgets nothing.
+        let dry = sweep(&reg, &cfg, true);
+        assert_eq!(dry.iter().map(|p| p.deleted.len()).sum::<usize>(), 2);
+        assert_eq!(Registry::load(&reg).repos().count(), 3);
+        assert_eq!(names(&b).len(), 1);
+        let done = sweep(&reg, &cfg, false);
+        assert!(done.iter().all(|p| p.error.is_none()));
+        assert_eq!(names(&a), vec![ref_name("nueva", 1)]);
+        assert!(names(&b).is_empty());
+        // `b` has nothing left and `gone` does not exist: only `a` stays registered.
+        let left: Vec<PathBuf> = Registry::load(&reg).repos().map(Path::to_path_buf).collect();
+        assert_eq!(left, vec![canonical(&a)]);
+        let _ = std::fs::remove_file(&reg);
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn the_registry_is_most_recent_first_and_bounded() {
+        let mut reg = Registry::default();
+        for i in 0..(MAX_REPOS + 5) {
+            reg.touch(Path::new(&format!("/r/{i}")), i as i64);
+        }
+        reg.touch(Path::new("/r/7"), 1_000);
+        let first: Vec<&Path> = reg.repos().take(2).collect();
+        assert_eq!(first, vec![Path::new("/r/7"), Path::new(&format!("/r/{}", MAX_REPOS + 4))]);
+        assert_eq!(reg.repos().count(), MAX_REPOS);
     }
 
     #[test]
