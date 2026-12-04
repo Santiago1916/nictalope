@@ -10,13 +10,21 @@
 //! Aparte se acumula el uso por (proyecto, rama git, modelo) con el `gitBranch` de cada línea: es
 //! lo que muestra el sidebar como «costo de la rama» (ver `branch_cost`) y, sumando las ramas y
 //! carpetas de un PR, como «costo del PR» (ver `spend`).
+//!
+//! Retention (the index outlives the transcripts, which Claude Code deletes after
+//! `cleanupPeriodDays`): `seen` keeps, per response key, the last day it was read, and every
+//! transcript remembers the first day it holds; keys older than the oldest transcript that still
+//! exists cannot show up again (a transcript read again from the start still exists, so its keys
+//! stay) and are dropped. Hourly rows older than [`HOURLY_DAYS`] are folded into one row per local
+//! day. A full walk of every Claude folder runs every [`FULL_SCAN`]; in between only the sessions
+//! that changed recently and the project folders whose listing changed are looked at.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -27,9 +35,23 @@ use crate::config::Config;
 pub const PRICES_DATE: &str = "2026-11-03";
 
 /// 2: suma las cubetas por rama (hay que releer los transcripts para tenerlas completas).
-const INDEX_VERSION: u32 = 2;
+/// 3: the day of each `seen` key and the first day of each transcript (a v2 index is migrated).
+const INDEX_VERSION: u32 = 3;
 const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
+/// Hourly rows older than this many days are folded into one row per local day.
+pub const HOURLY_DAYS: i64 = 90;
+/// Every Claude folder is walked at least this often; in between, only active sessions.
+pub const FULL_SCAN: Duration = Duration::from_secs(3 * 60);
+/// A session whose transcript grew this recently is checked on every quick pass.
+const HOT_FOR: Duration = Duration::from_secs(30 * 60);
+/// The index is written at most this often while indexing (and always when the thread stops).
+const SAVE_EVERY: Duration = Duration::from_secs(5 * 60);
+/// `FileState::first` of a transcript with no usage line read yet: it holds no key.
+const NO_USAGE: i64 = i64::MAX;
+/// `FileState::first` of a transcript read by an index that did not track it (v2): unknown, so
+/// nothing can be dropped from `seen` while it exists.
+const UNKNOWN_FIRST: i64 = i64::MIN;
 
 // ------------------------------------------------------------------ configuración y precios
 
@@ -422,9 +444,20 @@ pub struct Index {
     buckets: HashMap<Key, Tokens>,
     branches: HashMap<BranchKey, Tokens>,
     /// Hasta dónde se leyó cada transcript.
-    files: HashMap<PathBuf, u64>,
-    seen: HashSet<u64>,
+    files: HashMap<PathBuf, FileState>,
+    /// Response key → the last day (UTC, days since 1970) a line with it was read.
+    seen: HashMap<u64, i64>,
     dirty: bool,
+}
+
+/// What the index knows about one transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileState {
+    /// Bytes read (up to the last complete line).
+    offset: u64,
+    /// The earliest day (UTC) of a usage line read from it ([`NO_USAGE`] if none yet,
+    /// [`UNKNOWN_FIRST`] if it was read before this was tracked).
+    first: i64,
 }
 
 /// Lo que se sabe de un transcript por dónde está.
@@ -441,11 +474,29 @@ pub struct FileCtx {
 struct Saved {
     v: u32,
     strings: Vec<String>,
+    /// (path, offset, first day).
+    files: Vec<(String, u64, i64)>,
+    /// (day, keys last read that day): grouped, so a day costs one number per key.
+    seen: Vec<(i64, Vec<u64>)>,
+    rows: Vec<Row>,
+    #[serde(default)]
+    branches: Vec<BranchRow>,
+}
+
+/// The v2 layout: offsets and keys without days. Migrated on load, without reading anything again.
+#[derive(Deserialize)]
+struct SavedV2 {
+    strings: Vec<String>,
     files: Vec<(String, u64)>,
     seen: Vec<u64>,
     rows: Vec<Row>,
     #[serde(default)]
     branches: Vec<BranchRow>,
+}
+
+#[derive(Deserialize)]
+struct SavedVersion {
+    v: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -480,10 +531,21 @@ impl Index {
     }
 
     pub fn add(&mut self, u: &Usage, ctx: &FileCtx) -> bool {
-        if let Some(k) = u.key
-            && !self.seen.insert(k)
-        {
-            return false;
+        if let Some(k) = u.key {
+            let day = u.ts.div_euclid(DAY);
+            match self.seen.entry(k) {
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    // Already counted: only remember that it is still around (a later day keeps it).
+                    if *e.get() < day {
+                        e.insert(day);
+                        self.dirty = true;
+                    }
+                    return false;
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(day);
+                }
+            }
         }
         let project = u.cwd.as_deref().map(project_of).unwrap_or_else(|| ctx.project.clone());
         // Agente: el de la línea, el del .meta.json, o «subagente» / la sesión principal ("").
@@ -503,7 +565,7 @@ impl Index {
     }
 
     pub fn offset(&self, path: &Path) -> u64 {
-        self.files.get(path).copied().unwrap_or(0)
+        self.files.get(path).map(|f| f.offset).unwrap_or(0)
     }
 
     /// Lee lo nuevo de un transcript, hasta el último salto de línea completo.
@@ -519,6 +581,9 @@ impl Index {
             return;
         }
         let start_offset = offset;
+        // Read again from the start (truncated or replaced): the first day only goes down, so the
+        // keys of what was read before stay in `seen` and nothing is counted twice.
+        let mut first = self.files.get(path).map(|f| f.first).unwrap_or(NO_USAGE);
         let mut reader = BufReader::with_capacity(64 * 1024, f.by_ref().take(len - offset));
         let mut buf = Vec::new();
         loop {
@@ -532,13 +597,61 @@ impl Index {
                 continue;
             }
             if let Some(u) = parse_line(&String::from_utf8_lossy(&buf)) {
+                first = first.min(u.ts.div_euclid(DAY));
                 self.add(&u, ctx);
             }
         }
         if offset != start_offset {
-            self.files.insert(path.to_path_buf(), offset);
+            self.files.insert(path.to_path_buf(), FileState { offset, first });
             self.dirty = true;
         }
+    }
+
+    /// Drops the `seen` keys no transcript can bring back: those last read before the first day of
+    /// every transcript that still exists (`files` only holds existing ones after a full pass). A
+    /// transcript of unknown first day (read by a v2 index) keeps everything. Returns how many went.
+    pub fn prune_seen(&mut self) -> usize {
+        let Some(cutoff) = self.files.values().map(|f| f.first).min() else {
+            return 0; // No transcript at all: maybe a folder that is not mounted right now.
+        };
+        let before = self.seen.len();
+        self.seen.retain(|_, day| *day >= cutoff);
+        let gone = before - self.seen.len();
+        if gone > 0 {
+            self.dirty = true;
+        }
+        gone
+    }
+
+    /// Folds the hourly rows older than `HOURLY_DAYS` into one row per local day, at the hour the
+    /// day starts (so the report by day, which uses the local offset `tz`, does not change).
+    pub fn compact(&mut self, now: i64, tz: &dyn Fn(i64) -> i64) -> usize {
+        let limit = (now - HOURLY_DAYS * DAY).div_euclid(HOUR);
+        let day_of = |hour: i64| (hour * HOUR + tz(hour * HOUR)).div_euclid(DAY);
+        let start_of = |hour: i64| {
+            let day = day_of(hour);
+            let start = (day * DAY - tz(hour * HOUR)).div_euclid(HOUR);
+            // Around a daylight-saving change the guess can land on another day: leave it hourly.
+            if day_of(start) == day { start } else { hour }
+        };
+        let moves: Vec<(Key, Key)> = self
+            .buckets
+            .keys()
+            .filter(|k| k.0 < limit)
+            .filter_map(|&k| {
+                let start = start_of(k.0);
+                (start != k.0).then_some((k, (start, k.1, k.2, k.3, k.4)))
+            })
+            .collect();
+        for (from, to) in &moves {
+            if let Some(t) = self.buckets.remove(from) {
+                self.buckets.entry(*to).or_default().add(&t);
+            }
+        }
+        if !moves.is_empty() {
+            self.dirty = true;
+        }
+        moves.len()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -550,17 +663,30 @@ impl Index {
     }
 
     pub fn load(path: &Path) -> Index {
-        let Some(saved) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Saved>(&b).ok()) else {
-            return Index::default();
+        let Ok(bytes) = std::fs::read(path) else { return Index::default() };
+        let saved = match serde_json::from_slice::<SavedVersion>(&bytes).map(|s| s.v) {
+            Ok(INDEX_VERSION) => serde_json::from_slice::<Saved>(&bytes).ok(),
+            // v2 → v3: the keys take today as their day (they are kept until every transcript that
+            // exists now is gone) and the transcripts an unknown first day.
+            Ok(2) => serde_json::from_slice::<SavedV2>(&bytes).ok().map(|o| {
+                let today = now().div_euclid(DAY);
+                Saved {
+                    v: INDEX_VERSION,
+                    strings: o.strings,
+                    files: o.files.into_iter().map(|(p, off)| (p, off, UNKNOWN_FIRST)).collect(),
+                    seen: vec![(today, o.seen)],
+                    rows: o.rows,
+                    branches: o.branches,
+                }
+            }),
+            _ => None,
         };
-        if saved.v != INDEX_VERSION {
-            return Index::default();
-        }
+        let Some(saved) = saved else { return Index::default() };
         let mut idx = Index {
             ids: saved.strings.iter().enumerate().map(|(i, s)| (s.clone(), i as u32)).collect(),
             strings: saved.strings,
-            files: saved.files.into_iter().map(|(p, o)| (PathBuf::from(p), o)).collect(),
-            seen: saved.seen.into_iter().collect(),
+            files: saved.files.into_iter().map(|(p, offset, first)| (PathBuf::from(p), FileState { offset, first })).collect(),
+            seen: saved.seen.into_iter().flat_map(|(day, keys)| keys.into_iter().map(move |k| (k, day))).collect(),
             ..Default::default()
         };
         for Row(h, p, m, a, r, input, cache_write, cache_write_1h, cache_read, output, messages) in saved.rows {
@@ -577,8 +703,14 @@ impl Index {
         let saved = Saved {
             v: INDEX_VERSION,
             strings: self.strings.clone(),
-            files: self.files.iter().map(|(p, o)| (p.to_string_lossy().into_owned(), *o)).collect(),
-            seen: self.seen.iter().copied().collect(),
+            files: self.files.iter().map(|(p, f)| (p.to_string_lossy().into_owned(), f.offset, f.first)).collect(),
+            seen: {
+                let mut by_day: HashMap<i64, Vec<u64>> = HashMap::new();
+                for (k, d) in &self.seen {
+                    by_day.entry(*d).or_default().push(*k);
+                }
+                by_day.into_iter().collect()
+            },
             rows: self
                 .buckets
                 .iter()
@@ -595,21 +727,44 @@ impl Index {
                 .collect(),
         };
         let bytes = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, path)?;
+        write_private_atomic(path, &bytes)?;
         self.dirty = false;
         Ok(())
     }
 }
 
+/// Writes `bytes` to a temporary file readable only by you (0600 on Unix) and renames it over
+/// `path`, so a crash never leaves the index half written.
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    // A leftover temporary keeps its old mode when reopened: start from a new file.
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
+    f.write_all(bytes)?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
 /// Los transcripts de una carpeta de Claude Code y su tamaño.
 pub fn transcripts(root: &Path) -> Vec<(PathBuf, u64)> {
+    transcripts_in(&root.join("projects"), 0)
+}
+
+/// The transcripts under `dir` (which sits `depth` levels below `projects/`) and their sizes.
+fn transcripts_in(dir: &Path, depth: usize) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
-    let mut stack = vec![(root.join("projects"), 0usize)];
+    let mut stack = vec![(dir.to_path_buf(), depth)];
     while let Some((dir, depth)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
@@ -701,6 +856,109 @@ pub struct Shared {
     pub done_once: bool,
 }
 
+/// Which transcripts each pass looks at. A full pass (the first one, then every [`FULL_SCAN`])
+/// walks every Claude folder. In between, a quick pass only lists the project folders whose
+/// listing changed (a new session) and checks the sessions whose transcripts grew in the last
+/// [`HOT_FOR`] (with their subagents), instead of a `stat` of every transcript every 15 s.
+#[derive(Default)]
+struct Scan {
+    last_full: Option<Instant>,
+    /// `projects/<project>` → its modification time when it was last listed.
+    projects: HashMap<PathBuf, SystemTime>,
+    /// `projects/<project>/<session>` (the transcript without `.jsonl`, which is also the folder of
+    /// its subagents) → when one of its transcripts last grew.
+    hot: HashMap<PathBuf, Instant>,
+    /// The sessions found by the last full pass (anything else in a project folder is new).
+    sessions: HashSet<PathBuf>,
+}
+
+impl Scan {
+    fn full_due(&self) -> bool {
+        self.last_full.is_none_or(|t| t.elapsed() >= FULL_SCAN)
+    }
+
+    fn finish_full(&mut self) {
+        self.last_full = Some(Instant::now());
+        self.hot.retain(|_, t| t.elapsed() < HOT_FOR);
+    }
+
+    /// The session a transcript belongs to: `projects/<project>/<session>`.
+    fn session_of(root: &Path, path: &Path) -> Option<PathBuf> {
+        let projects = root.join("projects");
+        let mut parts = path.strip_prefix(&projects).ok()?.components();
+        let project = parts.next()?.as_os_str();
+        let session = Path::new(parts.next()?.as_os_str());
+        let name = if parts.next().is_none() { session.file_stem()? } else { session.as_os_str() };
+        Some(projects.join(project).join(name))
+    }
+
+    /// A transcript grew: its session is checked on the next quick passes.
+    fn touch(&mut self, root: &Path, path: &Path) {
+        if let Some(s) = Self::session_of(root, path) {
+            self.hot.insert(s, Instant::now());
+        }
+    }
+
+    /// A transcript found by a full pass.
+    fn note(&mut self, root: &Path, path: &Path) {
+        if let Some(s) = Self::session_of(root, path) {
+            self.sessions.insert(s);
+        }
+    }
+
+    /// Notes the modification time of every project folder (done on full passes, before walking).
+    fn list_projects(&mut self, root: &Path) {
+        let Ok(rd) = std::fs::read_dir(root.join("projects")) else { return };
+        for e in rd.flatten() {
+            if let Ok(m) = e.metadata()
+                && m.is_dir()
+                && let Ok(t) = m.modified()
+            {
+                self.projects.insert(e.path(), t);
+            }
+        }
+    }
+
+    /// The transcripts of a quick pass under `root`: those of the hot sessions, plus the new ones
+    /// in project folders whose listing changed since the last look.
+    fn quick(&mut self, root: &Path) -> Vec<(PathBuf, u64)> {
+        let projects = root.join("projects");
+        if let Ok(rd) = std::fs::read_dir(&projects) {
+            for e in rd.flatten() {
+                let Ok(m) = e.metadata() else { continue };
+                let Some(t) = m.is_dir().then(|| m.modified().ok()).flatten() else { continue };
+                let dir = e.path();
+                if self.projects.get(&dir) == Some(&t) {
+                    continue;
+                }
+                self.projects.insert(dir.clone(), t);
+                let Ok(inner) = std::fs::read_dir(&dir) else { continue };
+                for f in inner.flatten() {
+                    // A new session (its transcript, or the folder of its first subagent).
+                    if let Some(session) = Self::session_of(root, &f.path())
+                        && self.sessions.insert(session.clone())
+                    {
+                        self.hot.insert(session, Instant::now());
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for session in self.hot.iter().filter(|(s, t)| s.starts_with(&projects) && t.elapsed() < HOT_FOR).map(|(s, _)| s) {
+            let file = session.with_extension("jsonl");
+            if let Ok(m) = std::fs::metadata(&file)
+                && m.is_file()
+            {
+                out.push((file, m.len()));
+            }
+            if session.is_dir() {
+                out.extend(transcripts_in(session, 2));
+            }
+        }
+        out
+    }
+}
+
 pub struct Indexer {
     pub shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
@@ -723,8 +981,10 @@ impl Indexer {
             .spawn(move || {
                 let mut idx = Index::load(&index);
                 let publish = |idx: &Index, progress: Option<(usize, usize)>, files: usize, done: bool| {
+                    // Built before taking the lock: the UI thread never waits for the copy.
+                    let snapshot = Arc::new(idx.snapshot());
                     if let Ok(mut s) = sh.lock() {
-                        s.snapshot = Arc::new(idx.snapshot());
+                        s.snapshot = snapshot;
                         s.generation += 1;
                         s.progress = progress;
                         s.files = files;
@@ -736,30 +996,52 @@ impl Indexer {
                 let mut first = true;
                 let mut last_save = Instant::now();
                 let mut meta_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
+                let mut scan = Scan::default();
+                let mut count = 0;
                 while !st.load(Ordering::Relaxed) {
+                    let full = scan.full_due();
                     let mut todo = Vec::new();
                     let mut existing = HashSet::new();
-                    let mut count = 0;
+                    if full {
+                        scan.sessions.clear();
+                    }
                     for root in &list {
                         let id = idx.intern(&root.to_string_lossy());
-                        for (path, len) in transcripts(root) {
-                            count += 1;
-                            existing.insert(path.clone());
+                        let found = if full {
+                            scan.list_projects(root);
+                            transcripts(root)
+                        } else {
+                            scan.quick(root)
+                        };
+                        for (path, len) in found {
                             if idx.offset(&path) != len {
-                                todo.push((root.clone(), id, path));
+                                scan.touch(root, &path);
+                                todo.push((root.clone(), id, path.clone()));
+                            }
+                            if full {
+                                scan.note(root, &path);
+                                existing.insert(path);
                             }
                         }
                     }
-                    let before_files = idx.files.len();
-                    idx.files.retain(|p, _| existing.contains(p));
-                    if idx.files.len() != before_files {
-                        idx.dirty = true;
+                    if full {
+                        count = existing.len();
+                        // Only the folders being read: a profile that is gone or a volume that is
+                        // not mounted keeps its transcripts (and so their keys in `seen`).
+                        let before_files = idx.files.len();
+                        idx.files.retain(|p, _| existing.contains(p) || !list.iter().any(|r| p.starts_with(r)));
+                        if idx.files.len() != before_files {
+                            idx.dirty = true;
+                        }
+                        meta_cache.retain(|p, _| existing.contains(p));
+                        scan.finish_full();
                     }
-                    meta_cache.retain(|p, _| existing.contains(p));
                     let n = todo.len();
                     let mut last = Instant::now();
+                    let mut stopped = false;
                     for (i, (root, id, path)) in todo.into_iter().enumerate() {
                         if st.load(Ordering::Relaxed) {
+                            stopped = true;
                             break;
                         }
                         let ctx = file_ctx_cached(&root, id, &path, &mut meta_cache);
@@ -769,7 +1051,12 @@ impl Indexer {
                             publish(&idx, Some((i + 1, n)), count, false);
                         }
                     }
-                    if idx.dirty && (first || last_save.elapsed() >= Duration::from_secs(60)) {
+                    if full && !stopped {
+                        // Everything that exists has been read: safe to forget what cannot come back.
+                        idx.prune_seen();
+                        idx.compact(now(), &local_offset);
+                    }
+                    if idx.dirty && (first || last_save.elapsed() >= SAVE_EVERY) {
                         let _ = idx.save(&index);
                         last_save = Instant::now();
                     }
@@ -777,7 +1064,7 @@ impl Indexer {
                         publish(&idx, None, count, true);
                     }
                     first = false;
-                    // Cada 15 s mira si hay transcripts nuevos (solo el tamaño de cada archivo).
+                    // Every 15 s a quick pass (active sessions); a full walk every `FULL_SCAN`.
                     for _ in 0..30 {
                         if st.load(Ordering::Relaxed) {
                             if idx.dirty {
@@ -1313,6 +1600,157 @@ mod tests {
         // El día local depende de la zona: con -12 h, las 08:00 UTC del 29 son el 28.
         let west = report(&back.snapshot(), Dim::Day, Some(2), now, &HashMap::new(), &|_| -12 * HOUR);
         assert_eq!(west.lines[0].key, "2026-11-28");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn messages(idx: &Index) -> u64 {
+        idx.snapshot().rows.iter().map(|(_, t)| t.messages).sum()
+    }
+
+    /// Reads every transcript of `dir` like a full pass and keeps only the files that exist.
+    fn full_pass(idx: &mut Index, dir: &Path, root: u32) {
+        let found = transcripts(dir);
+        let existing: HashSet<PathBuf> = found.iter().map(|(p, _)| p.clone()).collect();
+        idx.files.retain(|p, _| existing.contains(p));
+        for (f, _) in &found {
+            idx.read_file(f, &file_ctx(dir, root, f));
+        }
+    }
+
+    #[test]
+    fn seen_forgets_what_no_transcript_can_bring_back_without_counting_twice() {
+        let dir = std::env::temp_dir().join(format!("nictalope-metrics-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let proj = dir.join("projects/-w-app");
+        std::fs::create_dir_all(&proj).unwrap();
+        let old = line("m1", "r1", "2026-09-01T10:00:00Z", "claude-opus-5-5", "");
+        let mid = line("m2", "r2", "2026-10-01T10:00:00Z", "claude-opus-5-5", "");
+        let new = line("m3", "r3", "2026-11-28T10:00:00Z", "claude-opus-5-5", "");
+        // `resumed` repeats an old response (as when a session is resumed into a new transcript).
+        std::fs::write(proj.join("old.jsonl"), format!("{old}\n")).unwrap();
+        std::fs::write(proj.join("mid.jsonl"), format!("{mid}\n")).unwrap();
+        std::fs::write(proj.join("resumed.jsonl"), format!("{mid}\n{new}\n")).unwrap();
+        let mut idx = Index::default();
+        let root = idx.intern(&dir.to_string_lossy());
+        full_pass(&mut idx, &dir, root);
+        assert_eq!(messages(&idx), 3, "m2 counts once");
+        assert_eq!(idx.prune_seen(), 0, "every transcript still exists");
+        // Claude deletes the old transcripts: m1 can no longer come back, m2 can (it is in `resumed`).
+        std::fs::remove_file(proj.join("old.jsonl")).unwrap();
+        std::fs::remove_file(proj.join("mid.jsonl")).unwrap();
+        full_pass(&mut idx, &dir, root);
+        assert_eq!(idx.prune_seen(), 1);
+        assert_eq!(idx.seen.len(), 2);
+        // `resumed` is rewritten and read again from the start: nothing is counted twice.
+        let resumed = proj.join("resumed.jsonl");
+        std::fs::write(&resumed, format!("{mid}\n")).unwrap();
+        full_pass(&mut idx, &dir, root);
+        std::fs::write(&resumed, format!("{mid}\n{new}\n")).unwrap();
+        full_pass(&mut idx, &dir, root);
+        assert_eq!(messages(&idx), 3, "the history stays and nothing is counted twice");
+        assert_eq!(idx.prune_seen(), 0);
+        // The day of a key moves forward when it is read again later, so it outlives older files.
+        let mut i2 = Index::default();
+        let r2 = i2.intern("/c");
+        let ctx = FileCtx { root: r2, project: "-w".into(), agent: None, subagent: false };
+        i2.add(&parse_line(&old).unwrap(), &ctx);
+        let again = line("m1", "r1", "2026-11-28T10:00:00Z", "claude-opus-5-5", "");
+        assert!(!i2.add(&parse_line(&again).unwrap(), &ctx));
+        assert_eq!(i2.seen.values().copied().collect::<Vec<_>>(), vec![parse_ts("2026-11-28T00:00:00Z").unwrap() / DAY]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_v2_index_is_migrated_and_keeps_its_keys() {
+        let dir = std::env::temp_dir().join(format!("nictalope-metrics-v2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("metrics-index.json");
+        let v2 = r#"{"v":2,"strings":["/c","/w","m",""],"files":[["/c/projects/x/a.jsonl",120]],"seen":[7,8],"rows":[[490000,1,2,3,0,1,0,0,0,2,1]],"branches":[]}"#;
+        std::fs::write(&path, v2).unwrap();
+        let mut idx = Index::load(&path);
+        assert_eq!(idx.offset(Path::new("/c/projects/x/a.jsonl")), 120);
+        assert_eq!(idx.seen.len(), 2);
+        assert_eq!(messages(&idx), 1);
+        // A transcript of unknown first day keeps every key.
+        assert_eq!(idx.prune_seen(), 0);
+        idx.save(&path).unwrap();
+        let back = Index::load(&path);
+        assert_eq!((back.seen.len(), back.offset(Path::new("/c/projects/x/a.jsonl"))), (2, 120));
+        assert_eq!(back.files.values().next().unwrap().first, UNKNOWN_FIRST);
+        // Anything else is not trusted: it starts over.
+        std::fs::write(&path, r#"{"v":1}"#).unwrap();
+        assert!(Index::load(&path).files.is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            idx.dirty = true;
+            idx.save(&path).unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn old_hourly_rows_fold_into_local_days() {
+        let mut idx = Index::default();
+        let root = idx.intern("/c");
+        let ctx = FileCtx { root, project: "-w-app".into(), agent: None, subagent: false };
+        let now = parse_ts("2026-12-01T12:00:00Z").unwrap();
+        let mut n = 0;
+        for ts in [
+            "2026-06-10T01:00:00Z",
+            "2026-06-10T09:00:00Z",
+            "2026-06-10T23:00:00Z",
+            "2026-06-11T03:00:00Z",
+            "2026-11-30T09:00:00Z",
+        ] {
+            n += 1;
+            idx.add(&parse_line(&line(&format!("c{n}"), "r", ts, "claude-opus-5-5", "")).unwrap(), &ctx);
+        }
+        let west = |_: i64| -5 * HOUR;
+        let before = report(&idx.snapshot(), Dim::Day, None, now, &HashMap::new(), &west);
+        assert_eq!(idx.buckets.len(), 5);
+        assert_eq!(idx.compact(now, &west), 4);
+        // In UTC-5: 06-10 01:00 UTC is still 06-09; the next three are 06-10; November stays hourly.
+        assert_eq!(idx.buckets.len(), 3);
+        let after = report(&idx.snapshot(), Dim::Day, None, now, &HashMap::new(), &west);
+        let days = |r: &Report| r.lines.iter().map(|l| (l.key.clone(), l.tokens.messages)).collect::<Vec<_>>();
+        assert_eq!(days(&before), days(&after));
+        assert_eq!(after.total.messages, 5);
+        assert_eq!(idx.compact(now, &west), 0, "already folded");
+    }
+
+    #[test]
+    fn quick_passes_only_look_at_active_sessions_and_new_ones() {
+        let dir = std::env::temp_dir().join(format!("nictalope-metrics-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let proj = dir.join("projects/-w-app");
+        std::fs::create_dir_all(proj.join("s1/subagents")).unwrap();
+        for f in ["s1.jsonl", "s2.jsonl", "s1/subagents/agent-a.jsonl"] {
+            std::fs::write(proj.join(f), "{}\n").unwrap();
+        }
+        assert_eq!(Scan::session_of(&dir, &proj.join("s1/subagents/agent-a.jsonl")), Some(proj.join("s1")));
+        assert_eq!(Scan::session_of(&dir, &proj.join("s2.jsonl")), Some(proj.join("s2")));
+        let mut scan = Scan::default();
+        scan.list_projects(&dir);
+        for (p, _) in transcripts(&dir) {
+            scan.note(&dir, &p);
+        }
+        scan.finish_full();
+        assert!(!scan.full_due());
+        // Nothing grew and no folder changed: nothing to look at.
+        assert!(scan.quick(&dir).is_empty());
+        // s1 grew: its transcript and its subagents are checked; s2 is not.
+        scan.touch(&dir, &proj.join("s1.jsonl"));
+        let mut found: Vec<PathBuf> = scan.quick(&dir).into_iter().map(|(p, _)| p).collect();
+        found.sort();
+        assert_eq!(found, vec![proj.join("s1/subagents/agent-a.jsonl"), proj.join("s1.jsonl")]);
+        // A new session in a project folder whose listing changed is found too.
+        std::fs::write(proj.join("s3.jsonl"), "{}\n").unwrap();
+        scan.projects.insert(proj.clone(), SystemTime::UNIX_EPOCH);
+        let found: Vec<PathBuf> = scan.quick(&dir).into_iter().map(|(p, _)| p).collect();
+        assert!(found.contains(&proj.join("s3.jsonl")) && !found.contains(&proj.join("s2.jsonl")));
         std::fs::remove_dir_all(&dir).ok();
     }
 
