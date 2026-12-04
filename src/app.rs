@@ -302,10 +302,9 @@ pub struct App {
     browser: browser_view::BrowserSide,
     /// The tab in front when docked panels share a slot (see `crate::dock`).
     inspector_tab: crate::dock::Panel,
-    /// Self-contained parts of the window (system metrics so far); see `feature.rs`.
+    /// Self-contained parts of the window (metrics, notes, voice, remote, the close dialog); see
+    /// `feature.rs`.
     features: feature::Features,
-    /// Terminal web remota local (LAN / Tailscale) para controlar sesiones desde el celular.
-    remote: remote_view::RemoteSide,
 }
 
 struct Approval {
@@ -481,7 +480,6 @@ impl App {
             browser: Default::default(),
             inspector_tab: crate::dock::Panel::Browser,
             features: Default::default(),
-            remote: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(wake.clone()) {
             app.bridge = Some(b);
@@ -501,7 +499,7 @@ impl App {
         app.rebuild_pets();
         app.quick_apply_config();
         app.unattended_apply_config();
-        app.remote_init();
+        app.with_features(|fs, cx| fs.remote.init(cx));
         app.features.voice.init(&app.cfg);
         // El daemon arranca en segundo plano (y retira uno ajeno): la interfaz no lo espera.
         app.daemon_start(saved.as_ref());
@@ -1376,7 +1374,7 @@ impl App {
             Action::Awake => self.awake_cycle(),
             Action::Browser => self.toggle_browser(),
             Action::Notes => self.toggle_notes(),
-            Action::Remote => self.toggle_remote_modal(),
+            Action::Remote => self.features.remote.toggle_modal(),
             Action::Voice => self.features.voice.toggle_modal(),
             Action::CheckUpdates => self.check_updates_now(),
             Action::GotoTab(i) => {
@@ -1414,22 +1412,7 @@ impl App {
     // ---------------------------------------------------------------- vistas
 
     fn display_name(&self, id: PaneId) -> String {
-        // Un cuadro o aviso puede seguir mostrando un panel que ya se cerró: nunca debe tumbar la app.
-        let Some(p) = self.panes.get(&id) else { return tf("pane.closed", &[("n", &id.to_string())]) };
-        let proc = self.procs.get(&id);
-        let title = clean_title(&p.title);
-        if proc.and_then(|x| x.agent).is_some() && !title.is_empty() {
-            return title;
-        }
-        if let Some(fg) = proc.and_then(|x| x.foreground.clone())
-            && !is_shell(&fg)
-        {
-            return fg;
-        }
-        if !title.is_empty() {
-            return title;
-        }
-        proc.and_then(|x| x.cwd.as_ref()).map(|c| short_path(c)).unwrap_or_else(|| "shell".into())
+        self.panes_view().display_name(id)
     }
 
     /// Intensidad del pulso para el estado Working (1.0 = sin animación).
@@ -1711,7 +1694,6 @@ impl eframe::App for App {
         self.unattended_tick();
         self.browser_tick();
         self.features_tick();
-        self.remote_tick();
 
         self.measure_cell();
         self.sync_targets();
@@ -1752,7 +1734,6 @@ impl eframe::App for App {
         self.attempts_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
-        self.remote_modal(ui);
         self.features_overlay(ui);
         self.stuck_ui(ui);
         self.workflow_modals(ui);
@@ -1769,7 +1750,6 @@ impl eframe::App for App {
         self.stop_recordings();
         self.browser_shutdown();
         self.features_shutdown();
-        self.remote_shutdown();
         let keep = self.features.close.keep_on_exit(&self.cfg);
         self.save_exit_state(keep);
         // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.

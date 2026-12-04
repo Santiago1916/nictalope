@@ -48,14 +48,22 @@ pub(super) struct Features {
     pub(super) close: close_view::Close,
     /// Notes and checklists (docked panel).
     pub(super) notes: notes_view::Notes,
+    /// The remote terminal: the phone sees the panes and the pending approvals and acts on them.
+    pub(super) remote: remote_view::Remote,
     /// Voice mode: dictation and reading replies and permission requests aloud.
     pub(super) voice: voice_view::Voice,
 }
 
 impl Features {
     /// In tick and overlay order.
-    fn all(&mut self) -> [&mut dyn Feature; 4] {
-        [&mut self.sysmetrics, &mut self.close, &mut self.notes, &mut self.voice]
+    fn all(&mut self) -> [&mut dyn Feature; 5] {
+        [&mut self.sysmetrics, &mut self.close, &mut self.notes, &mut self.remote, &mut self.voice]
+    }
+
+    fn tick(&mut self, cx: &mut Services) {
+        // The phone shows the voice setting next to its dictation button.
+        self.remote.voice_auto_send = self.voice.auto_send();
+        self.all().into_iter().for_each(|f| f.tick(cx));
     }
 }
 
@@ -102,6 +110,12 @@ pub(super) enum Request {
     Submit { pane: PaneId, text: String },
     /// Paste text into a pane as is, without Enter or the secrets guard.
     PasteRaw { pane: PaneId, text: String },
+    /// Write raw bytes to a pane's terminal (keystrokes).
+    Write { pane: PaneId, bytes: Vec<u8> },
+    /// Split the focused pane side by side.
+    Split,
+    /// Open a tab in `cwd` (the focused pane's folder when `None`), running `command` if given.
+    NewTab { cwd: Option<PathBuf>, command: Option<String> },
 }
 
 impl Services<'_> {
@@ -130,6 +144,7 @@ pub(super) struct Panes<'a> {
     tabs: &'a [Tab],
     panes: &'a HashMap<PaneId, Pane>,
     procs: &'a HashMap<PaneId, PaneProc>,
+    git: &'a git_info_view::GitSide,
 }
 
 impl<'a> Panes<'a> {
@@ -140,6 +155,11 @@ impl<'a> Panes<'a> {
     /// Pane ids in tab order, then layout order.
     pub(super) fn ordered(&self) -> Vec<PaneId> {
         self.tabs.iter().flat_map(|t| leaves(&t.root)).collect()
+    }
+
+    /// Each tab's index with its pane ids in layout order.
+    pub(super) fn by_tab(&self) -> impl Iterator<Item = (usize, Vec<PaneId>)> + 'a {
+        self.tabs.iter().enumerate().map(|(i, t)| (i, leaves(&t.root)))
     }
 
     pub(super) fn get(&self, id: PaneId) -> Option<&'a Pane> {
@@ -153,6 +173,32 @@ impl<'a> Panes<'a> {
     pub(super) fn any_working(&self) -> bool {
         self.panes.values().any(|p| p.status == Status::Working)
     }
+
+    /// The git branch of the pane's folder, if it is a repository.
+    pub(super) fn branch(&self, id: PaneId) -> Option<String> {
+        self.git.branch(id)
+    }
+
+    /// The name a pane goes by: the agent's title, the foreground program, the terminal title or
+    /// the folder, in that order.
+    pub(super) fn display_name(&self, id: PaneId) -> String {
+        // Un cuadro o aviso puede seguir mostrando un panel que ya se cerró: nunca debe tumbar la app.
+        let Some(p) = self.panes.get(&id) else { return tf("pane.closed", &[("n", &id.to_string())]) };
+        let proc = self.procs.get(&id);
+        let title = clean_title(&p.title);
+        if proc.and_then(|x| x.agent).is_some() && !title.is_empty() {
+            return title;
+        }
+        if let Some(fg) = proc.and_then(|x| x.foreground.clone())
+            && !is_shell(&fg)
+        {
+            return fg;
+        }
+        if !title.is_empty() {
+            return title;
+        }
+        proc.and_then(|x| x.cwd.as_ref()).map(|c| short_path(c)).unwrap_or_else(|| "shell".into())
+    }
 }
 
 impl App {
@@ -160,7 +206,8 @@ impl App {
     pub(super) fn with_features<R>(&mut self, f: impl FnOnce(&mut Features, &mut Services) -> R) -> R {
         let mut requests = Vec::new();
         let out = {
-            let App { cfg, wake, ui, theme, tabs, active, panes, procs, approvals, lang_override, toast, features, .. } = self;
+            let App { cfg, wake, ui, theme, tabs, active, panes, procs, git, approvals, lang_override, toast, features, .. } =
+                self;
             let focused = tabs.get(*active).map(|t| t.focused);
             let lang = i18n::resolve(lang_override.as_deref().unwrap_or(&cfg.ui.language));
             let mut cx = Services {
@@ -168,7 +215,7 @@ impl App {
                 wake,
                 look: ui,
                 theme,
-                panes: Panes { tabs, panes, procs },
+                panes: Panes { tabs, panes, procs, git },
                 focused,
                 lang,
                 approvals,
@@ -204,13 +251,28 @@ impl App {
                         p.paste(&text);
                     }
                 }
+                Request::Write { pane, bytes } => {
+                    if let Some(p) = self.panes.get_mut(&pane) {
+                        p.write(bytes);
+                    }
+                }
+                Request::Split => self.split(Dir::Row),
+                Request::NewTab { cwd, command } => {
+                    let cwd = cwd.or_else(|| self.focused_cwd());
+                    self.new_tab_in(cwd, command.as_deref(), None);
+                }
             }
         }
         out
     }
 
+    /// The same read-only view of the panes the features get.
+    pub(super) fn panes_view(&self) -> Panes<'_> {
+        Panes { tabs: &self.tabs, panes: &self.panes, procs: &self.procs, git: &self.git }
+    }
+
     pub(super) fn features_tick(&mut self) {
-        self.with_features(|fs, cx| fs.all().into_iter().for_each(|f| f.tick(cx)));
+        self.with_features(|fs, cx| fs.tick(cx));
     }
 
     pub(super) fn features_overlay(&mut self, ui: &mut egui::Ui) {

@@ -258,8 +258,8 @@ impl App {
                         }
                     }
                     {
-                        let on = self.remote_active();
-                        let clients = self.remote_clients();
+                        let on = self.features.remote.active();
+                        let clients = self.features.remote.clients();
                         let col = if on { self.ui.accent } else { self.ui.text };
                         let fill = if on { self.ui.accent.gamma_multiply(0.18) } else { lift(self.ui.surface, 0.04) };
                         let stroke = if on {
@@ -394,7 +394,7 @@ impl App {
             self.toggle_browser();
         }
         if toggle_remote {
-            self.toggle_remote_modal();
+            self.features.remote.toggle_modal();
         }
         if toggle_voice {
             self.features.voice.toggle_modal();

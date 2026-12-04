@@ -2,9 +2,15 @@
 //! - ciclo de vida del servidor (`remote_init`, `remote_tick`, `remote_shutdown`);
 //! - ejecución de comandos que llegan desde el celular (entrada, prompts, aprobaciones, abrir paneles);
 //! - modal con código QR, enlace de emparejamiento, selector Tailscale/LAN/local y rotación de token.
+//!
+//! Es un `Feature`: lee los paneles y las decisiones pendientes a través de `Services`, y lo que
+//! llega del celular (escribir, mandar un prompt, aprobar, abrir un panel, enfocar) vuelve a la
+//! ventana como `Request`s.
 
+use super::feature::{Feature, Request, Services};
 use super::*;
 use crate::remote::{NetAddrs, RemoteCommand, RemoteServer, capture_screen, detect_net_addrs, qr};
+use crate::waker::Waker;
 use serde_json::json;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -15,7 +21,7 @@ pub(super) enum BindMode {
     Local,
 }
 
-pub(super) struct RemoteSide {
+pub(super) struct Remote {
     server: Option<RemoteServer>,
     modal_open: bool,
     net: NetAddrs,
@@ -25,10 +31,14 @@ pub(super) struct RemoteSide {
     allow_spawn: bool,
     last_state_push: Instant,
     last_screen_push: Instant,
+    /// Commands from the phone ran since the last state it got: send it the new one on the next frame.
+    state_dirty: bool,
     error: Option<String>,
+    /// Whether dictated text is sent right away (the voice setting, mirrored for the phone).
+    pub(super) voice_auto_send: bool,
 }
 
-impl Default for RemoteSide {
+impl Default for Remote {
     fn default() -> Self {
         Self {
             server: None,
@@ -40,109 +50,28 @@ impl Default for RemoteSide {
             allow_spawn: true,
             last_state_push: Instant::now() - Duration::from_secs(10),
             last_screen_push: Instant::now() - Duration::from_secs(10),
+            state_dirty: false,
             error: None,
+            voice_auto_send: true,
         }
     }
 }
 
-impl App {
-    /// Arranca el servidor remoto al iniciar la app si `[remote] enabled = true`.
-    pub(super) fn remote_init(&mut self) {
-        self.remote.read_only = self.cfg.remote.read_only;
-        self.remote.allow_spawn = self.cfg.remote.allow_spawn;
-        if self.cfg.remote.enabled {
-            self.remote_start_with(&self.cfg.remote.bind.clone(), self.cfg.remote.port);
-        }
-    }
-
-    pub(super) fn remote_active(&self) -> bool {
-        self.remote.server.is_some()
-    }
-
-    pub(super) fn remote_clients(&self) -> usize {
-        self.remote.server.as_ref().map(|s| s.client_count()).unwrap_or(0)
-    }
-
-    pub(super) fn remote_broadcast_voice(&self, payload: String) {
-        if let Some(srv) = &self.remote.server {
-            srv.publish_voice(payload);
-        }
-    }
-
-    pub(super) fn toggle_remote_modal(&mut self) {
-        self.remote.modal_open = !self.remote.modal_open;
-        if self.remote.modal_open {
-            self.remote_ensure_net();
-        }
-    }
-
-    fn remote_ensure_net(&mut self) {
-        if self.remote.net_loaded {
-            return;
-        }
-        self.remote.net = detect_net_addrs();
-        self.remote.net_loaded = true;
-        // Por defecto al abrir el modal: Tailscale si está disponible, si no LAN, si no loopback.
-        if self.remote.server.is_none() {
-            self.remote.bind_mode = if self.remote.net.tailscale.is_some() {
-                BindMode::Tailscale
-            } else if self.remote.net.lan.is_some() {
-                BindMode::Lan
-            } else {
-                BindMode::Local
-            };
-        }
-    }
-
-    fn remote_bind_and_display(&self) -> (String, String) {
-        match self.remote.bind_mode {
-            BindMode::Tailscale => {
-                if let Some(ip) = &self.remote.net.tailscale {
-                    (ip.clone(), ip.clone())
-                } else {
-                    ("127.0.0.1".into(), "127.0.0.1".into())
-                }
-            }
-            BindMode::Lan => {
-                let display = self.remote.net.lan.clone().unwrap_or_else(|| "127.0.0.1".into());
-                ("0.0.0.0".into(), display)
-            }
-            BindMode::Local => ("127.0.0.1".into(), "127.0.0.1".into()),
-        }
-    }
-
-    fn remote_start_with(&mut self, bind: &str, port: u16) {
-        self.remote.error = None;
-        let wake = self.wake.clone();
-        match RemoteServer::start(bind, port, self.remote.read_only, self.remote.allow_spawn, wake) {
-            Ok(srv) => {
-                self.remote.server = Some(srv);
-                self.remote.last_state_push = Instant::now() - Duration::from_secs(10);
-                self.remote.last_screen_push = Instant::now() - Duration::from_secs(10);
-            }
-            Err(e) => {
-                self.remote.error = Some(e.to_string());
-            }
-        }
-    }
-
-    pub(super) fn remote_shutdown(&mut self) {
-        if let Some(srv) = self.remote.server.take() {
-            srv.stop();
-        }
-    }
-
+impl Feature for Remote {
     /// Atiende comandos entrantes del celular y publica estado/pantalla a los clientes conectados.
-    pub(super) fn remote_tick(&mut self) {
-        let cmds = match &self.remote.server {
+    fn tick(&mut self, cx: &mut Services) {
+        let cmds = match &self.server {
             Some(srv) => srv.take_commands(),
             None => return,
         };
+        let ran = !cmds.is_empty();
         for cmd in cmds {
-            self.run_remote_command(cmd);
+            if let Some(request) = request_for(cmd, |id| cx.panes.get(id).is_some()) {
+                cx.request(request);
+            }
         }
 
-        let (clients, subs) = match &self.remote.server {
+        let (clients, subs) = match &self.server {
             Some(srv) => (srv.client_count(), srv.subscribed_panes()),
             None => return,
         };
@@ -150,85 +79,147 @@ impl App {
             return;
         }
 
-        if self.remote.last_state_push.elapsed() >= Duration::from_millis(250) {
-            let state_json = self.build_remote_state();
-            if let Some(srv) = &self.remote.server {
+        let due = self.last_state_push.elapsed() >= Duration::from_millis(250);
+        if publish_state_now(due, self.state_dirty, ran) {
+            let state_json = self.state_json(cx);
+            if let Some(srv) = &self.server {
                 srv.publish_state(state_json);
             }
-            self.remote.last_state_push = Instant::now();
+            self.last_state_push = Instant::now();
+            self.state_dirty = false;
+        }
+        if ran {
+            // The commands run when this tick returns: publish the state they leave on the next frame.
+            self.state_dirty = true;
+            (cx.wake)();
         }
 
-        if !subs.is_empty() && self.remote.last_screen_push.elapsed() >= Duration::from_millis(80) {
-            let mask = self.cfg.secrets.mask;
+        if !subs.is_empty() && self.last_screen_push.elapsed() >= Duration::from_millis(80) {
+            let mask = cx.cfg.secrets.mask;
             let mut updates = Vec::with_capacity(subs.len());
             for (pid, hist) in subs {
-                if let Some(p) = self.panes.get(&pid) {
+                if let Some(p) = cx.panes.get(pid) {
                     let payload = capture_screen(pid, &p.term.lock(), hist, mask);
                     if let Ok(text) = serde_json::to_string(&payload) {
                         updates.push((pid, text));
                     }
                 }
             }
-            if let Some(srv) = &self.remote.server {
+            if let Some(srv) = &self.server {
                 for (pid, text) in updates {
                     srv.publish_screen(pid, text);
                 }
             }
-            self.remote.last_screen_push = Instant::now();
+            self.last_screen_push = Instant::now();
         }
     }
 
-    fn run_remote_command(&mut self, cmd: RemoteCommand) {
-        match cmd {
-            RemoteCommand::Input { pane, data } => {
-                if let Some(p) = self.panes.get_mut(&pane) {
-                    p.write(data.into_bytes());
-                }
-            }
-            RemoteCommand::Send { pane, text, enter } => {
-                if !self.panes.contains_key(&pane) {
-                    return;
-                }
-                if enter {
-                    let now = Instant::now();
-                    if text.is_empty() {
-                        self.orch.outbox.enter_at(pane, now);
-                    } else {
-                        self.orch.outbox.paste_at(pane, text, now);
-                    }
-                    self.tick_outbox();
-                } else if let Some(p) = self.panes.get_mut(&pane) {
-                    p.paste(&text);
-                }
-            }
-            RemoteCommand::Approval { index, decision } => {
-                self.answer_approval(index, &decision);
-            }
-            RemoteCommand::Spawn { cwd, command, split } => {
-                let target_cwd = cwd.filter(|c| c.is_dir()).or_else(|| self.focused_cwd());
-                if split && command.is_none() {
-                    self.split(Dir::Row);
+    fn overlay(&mut self, ui: &mut egui::Ui, cx: &mut Services) {
+        self.modal(ui, cx);
+    }
+
+    fn shutdown(&mut self) {
+        self.stop();
+    }
+}
+
+impl Remote {
+    /// Arranca el servidor remoto al iniciar la app si `[remote] enabled = true`.
+    pub(super) fn init(&mut self, cx: &Services) {
+        self.read_only = cx.cfg.remote.read_only;
+        self.allow_spawn = cx.cfg.remote.allow_spawn;
+        if cx.cfg.remote.enabled {
+            self.start_with(cx.wake, &cx.cfg.remote.bind, cx.cfg.remote.port);
+        }
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.server.is_some()
+    }
+
+    pub(super) fn clients(&self) -> usize {
+        self.server.as_ref().map(|s| s.client_count()).unwrap_or(0)
+    }
+
+    pub(super) fn broadcast_voice(&self, payload: String) {
+        if let Some(srv) = &self.server {
+            srv.publish_voice(payload);
+        }
+    }
+
+    pub(super) fn toggle_modal(&mut self) {
+        self.modal_open = !self.modal_open;
+        if self.modal_open {
+            self.ensure_net();
+        }
+    }
+
+    fn ensure_net(&mut self) {
+        if self.net_loaded {
+            return;
+        }
+        self.net = detect_net_addrs();
+        self.net_loaded = true;
+        // Por defecto al abrir el modal: Tailscale si está disponible, si no LAN, si no loopback.
+        if self.server.is_none() {
+            self.bind_mode = if self.net.tailscale.is_some() {
+                BindMode::Tailscale
+            } else if self.net.lan.is_some() {
+                BindMode::Lan
+            } else {
+                BindMode::Local
+            };
+        }
+    }
+
+    fn bind_and_display(&self) -> (String, String) {
+        match self.bind_mode {
+            BindMode::Tailscale => {
+                if let Some(ip) = &self.net.tailscale {
+                    (ip.clone(), ip.clone())
                 } else {
-                    self.new_tab_in(target_cwd, command.as_deref(), None);
+                    ("127.0.0.1".into(), "127.0.0.1".into())
                 }
             }
-            RemoteCommand::Focus { pane } => {
-                self.focus_pane(pane);
+            BindMode::Lan => {
+                let display = self.net.lan.clone().unwrap_or_else(|| "127.0.0.1".into());
+                ("0.0.0.0".into(), display)
+            }
+            BindMode::Local => ("127.0.0.1".into(), "127.0.0.1".into()),
+        }
+    }
+
+    fn start_with(&mut self, wake: &Waker, bind: &str, port: u16) {
+        self.error = None;
+        match RemoteServer::start(bind, port, self.read_only, self.allow_spawn, wake.clone()) {
+            Ok(srv) => {
+                self.server = Some(srv);
+                self.last_state_push = Instant::now() - Duration::from_secs(10);
+                self.last_screen_push = Instant::now() - Duration::from_secs(10);
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
             }
         }
     }
 
-    fn build_remote_state(&self) -> String {
-        let focused = self.focused_id();
+    fn stop(&mut self) {
+        if let Some(srv) = self.server.take() {
+            srv.stop();
+        }
+    }
+
+    fn state_json(&self, cx: &Services) -> String {
+        let focused = cx.focused;
         let mut panes_json = Vec::new();
-        for (ti, tab) in self.tabs.iter().enumerate() {
-            for id in leaves(&tab.root) {
-                let Some(p) = self.panes.get(&id) else { continue };
-                let proc = self.procs.get(&id);
+        for (ti, ids) in cx.panes.by_tab() {
+            for id in ids {
+                let Some(p) = cx.panes.get(id) else { continue };
+                let proc = cx.panes.proc(id);
                 let h = p.hook.as_ref();
                 let claude = proc.and_then(|x| x.claude.as_ref());
                 let cwd = proc.and_then(|x| x.cwd.as_ref()).map(|c| short_path(c));
-                let branch = self.git.branch(id);
+                let branch = cx.panes.branch(id);
                 let status = match p.status {
                     Status::Idle => "idle",
                     Status::Working => "working",
@@ -243,7 +234,7 @@ impl App {
                 panes_json.push(json!({
                     "id": id,
                     "tab": ti,
-                    "title": self.display_name(id),
+                    "title": cx.panes.display_name(id),
                     "focused": Some(id) == focused,
                     "cwd": cwd,
                     "branch": branch,
@@ -260,17 +251,17 @@ impl App {
             }
         }
 
-        let approvals_json: Vec<_> = self
+        let approvals_json: Vec<_> = cx
             .approvals
             .iter()
             .enumerate()
             .map(|(i, a)| {
                 let has_sugg = a.suggestions.as_array().is_some_and(|s| !s.is_empty());
-                let summary = if self.cfg.secrets.mask { crate::secrets_guard::redact(&a.summary) } else { a.summary.clone() };
+                let summary = if cx.cfg.secrets.mask { crate::secrets_guard::redact(&a.summary) } else { a.summary.clone() };
                 json!({
                     "index": i,
                     "pane": a.pane,
-                    "pane_name": self.display_name(a.pane),
+                    "pane_name": cx.panes.display_name(a.pane),
                     "tool": a.tool,
                     "summary": summary,
                     "has_suggestions": has_sugg,
@@ -278,18 +269,18 @@ impl App {
             })
             .collect();
 
-        let launchers_json: Vec<_> = self.cfg.launchers.iter().map(|l| json!({"name": l.name, "command": l.command})).collect();
+        let launchers_json: Vec<_> = cx.cfg.launchers.iter().map(|l| json!({"name": l.name, "command": l.command})).collect();
 
-        let (ro, spawn) = match &self.remote.server {
+        let (ro, spawn) = match &self.server {
             Some(s) => (s.read_only(), s.allow_spawn()),
-            None => (self.remote.read_only, self.remote.allow_spawn),
+            None => (self.read_only, self.allow_spawn),
         };
         json!({
             "type": "state",
             "read_only": ro,
             "allow_spawn": spawn,
-            "voice_locale": self.voice_locale(),
-            "voice_auto_send": self.voice_auto_send(),
+            "voice_locale": voice_view::locale(cx.cfg, cx.lang),
+            "voice_auto_send": self.voice_auto_send,
             "panes": panes_json,
             "approvals": approvals_json,
             "launchers": launchers_json,
@@ -298,20 +289,21 @@ impl App {
     }
 
     /// Modal de configuración y código QR para emparejar el celular.
-    pub(super) fn remote_modal(&mut self, ui: &mut egui::Ui) {
-        if !self.remote.modal_open {
+    fn modal(&mut self, ui: &mut egui::Ui, cx: &mut Services) {
+        if !self.modal_open {
             return;
         }
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.remote.modal_open = false;
+            self.modal_open = false;
             return;
         }
-        let mut open = self.remote.modal_open;
+        let mut open = self.modal_open;
         let mut do_start = false;
         let mut do_stop = false;
         let mut do_rotate = false;
         let mut copy_url: Option<String> = None;
+        let (look, kit) = (cx.look, cx.kit());
 
         egui::Window::new(t("remote.modal_title"))
             .id(Id::unique("remote_modal"))
@@ -322,70 +314,70 @@ impl App {
             .max_width(420.0)
             .show(&ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let active = self.remote.server.is_some();
+                let active = self.server.is_some();
 
                 // Selector de red (solo editable cuando está apagado; al cambiar se reinicia).
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(t("remote.bind_label")).size(12.5).color(self.ui.muted));
+                    ui.label(RichText::new(t("remote.bind_label")).size(12.5).color(look.muted));
                     ui.add_enabled_ui(!active, |ui| {
-                        if let Some(ip) = &self.remote.net.tailscale {
+                        if let Some(ip) = &self.net.tailscale {
                             ui.selectable_value(
-                                &mut self.remote.bind_mode,
+                                &mut self.bind_mode,
                                 BindMode::Tailscale,
                                 tf("remote.bind_tailscale", &[("ip", ip)]),
                             );
                         }
-                        if let Some(ip) = &self.remote.net.lan {
-                            ui.selectable_value(&mut self.remote.bind_mode, BindMode::Lan, tf("remote.bind_lan", &[("ip", ip)]));
+                        if let Some(ip) = &self.net.lan {
+                            ui.selectable_value(&mut self.bind_mode, BindMode::Lan, tf("remote.bind_lan", &[("ip", ip)]));
                         }
-                        ui.selectable_value(&mut self.remote.bind_mode, BindMode::Local, t("remote.bind_local"));
+                        ui.selectable_value(&mut self.bind_mode, BindMode::Local, t("remote.bind_local"));
                     });
                 });
 
                 // Nota de seguridad según la red elegida.
-                match self.remote.bind_mode {
+                match self.bind_mode {
                     BindMode::Tailscale => {
-                        ui.label(RichText::new(t("remote.tailscale_ok")).size(11.5).color(self.ui.accent));
+                        ui.label(RichText::new(t("remote.tailscale_ok")).size(11.5).color(look.accent));
                     }
                     BindMode::Lan => {
-                        ui.label(RichText::new(t("remote.lan_warn")).size(11.5).color(self.kit().warn));
+                        ui.label(RichText::new(t("remote.lan_warn")).size(11.5).color(kit.warn));
                     }
                     BindMode::Local => {}
                 }
 
                 // Opciones de permisos (aplican en vivo si ya está prendido).
-                if ui.checkbox(&mut self.remote.read_only, t("remote.read_only")).changed()
-                    && let Some(srv) = &self.remote.server
+                if ui.checkbox(&mut self.read_only, t("remote.read_only")).changed()
+                    && let Some(srv) = &self.server
                 {
-                    srv.set_read_only(self.remote.read_only);
-                    self.remote.last_state_push = Instant::now() - Duration::from_secs(10);
+                    srv.set_read_only(self.read_only);
+                    self.last_state_push = Instant::now() - Duration::from_secs(10);
                 }
-                if ui.checkbox(&mut self.remote.allow_spawn, t("remote.allow_spawn")).changed()
-                    && let Some(srv) = &self.remote.server
+                if ui.checkbox(&mut self.allow_spawn, t("remote.allow_spawn")).changed()
+                    && let Some(srv) = &self.server
                 {
-                    srv.set_allow_spawn(self.remote.allow_spawn);
-                    self.remote.last_state_push = Instant::now() - Duration::from_secs(10);
+                    srv.set_allow_spawn(self.allow_spawn);
+                    self.last_state_push = Instant::now() - Duration::from_secs(10);
                 }
 
-                if let Some(err) = &self.remote.error {
-                    ui.label(RichText::new(err).size(12.0).color(self.kit().danger));
+                if let Some(err) = &self.error {
+                    ui.label(RichText::new(err).size(12.0).color(kit.danger));
                 }
 
                 ui.separator();
 
-                if let Some(srv) = &self.remote.server {
-                    let (_, display_host) = self.remote_bind_and_display();
+                if let Some(srv) = &self.server {
+                    let (_, display_host) = self.bind_and_display();
                     let url = srv.pairing_url(&display_host);
                     let clients = srv.client_count();
 
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("● {}", t("remote.on"))).size(12.5).color(self.ui.accent));
+                        ui.label(RichText::new(format!("● {}", t("remote.on"))).size(12.5).color(look.accent));
                         ui.label(
-                            RichText::new(tf("remote.clients", &[("n", &clients.to_string())])).size(12.0).color(self.ui.muted),
+                            RichText::new(tf("remote.clients", &[("n", &clients.to_string())])).size(12.0).color(look.muted),
                         );
                     });
 
-                    ui.label(RichText::new(t("remote.scan_qr")).size(12.0).color(self.ui.muted));
+                    ui.label(RichText::new(t("remote.scan_qr")).size(12.0).color(look.muted));
 
                     // Dibuja el código QR centrado con margen blanco (quiet zone de 4 módulos).
                     if let Some(matrix) = qr::encode(url.as_bytes()) {
@@ -406,18 +398,18 @@ impl App {
                             do_rotate = true;
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button(RichText::new(t("remote.stop")).color(self.kit().danger)).clicked() {
+                            if ui.button(RichText::new(t("remote.stop")).color(kit.danger)).clicked() {
                                 do_stop = true;
                             }
                         });
                     });
                 } else {
-                    ui.label(RichText::new(t("remote.off_desc")).size(12.5).color(self.ui.muted));
+                    ui.label(RichText::new(t("remote.off_desc")).size(12.5).color(look.muted));
                     ui.add_space(4.0);
                     if ui
                         .add(
                             egui::Button::new(RichText::new(t("remote.start")).color(Color32::from_rgb(5, 46, 22)))
-                                .fill(self.ui.accent)
+                                .fill(look.accent)
                                 .min_size(vec2(140.0, 32.0)),
                         )
                         .clicked()
@@ -427,24 +419,53 @@ impl App {
                 }
             });
 
-        self.remote.modal_open = open;
+        self.modal_open = open;
 
         if do_start {
-            let (bind, _) = self.remote_bind_and_display();
-            self.remote_start_with(&bind, self.cfg.remote.port);
+            let (bind, _) = self.bind_and_display();
+            self.start_with(cx.wake, &bind, cx.cfg.remote.port);
         }
         if do_stop {
-            self.remote_shutdown();
+            self.stop();
         }
-        if do_rotate && let Some(srv) = &self.remote.server {
+        if do_rotate && let Some(srv) = &self.server {
             srv.rotate_token();
-            self.toast(t("remote.rotated"));
+            cx.toast(t("remote.rotated"));
         }
         if let Some(url) = copy_url {
             ui.ctx().copy_text(url);
-            self.toast(t("remote.copied"));
+            cx.toast(t("remote.copied"));
         }
     }
+}
+
+/// What the phone asked for, as a request to the window (it runs when the tick returns). A prompt
+/// for a pane that no longer exists is dropped.
+fn request_for(cmd: RemoteCommand, pane_exists: impl Fn(PaneId) -> bool) -> Option<Request> {
+    Some(match cmd {
+        RemoteCommand::Input { pane, data } => Request::Write { pane, bytes: data.into_bytes() },
+        RemoteCommand::Send { pane, text, enter } => {
+            if !pane_exists(pane) {
+                return None;
+            }
+            if enter { Request::Submit { pane, text } } else { Request::PasteRaw { pane, text } }
+        }
+        RemoteCommand::Approval { index, decision } => Request::AnswerApproval { index, decision },
+        RemoteCommand::Spawn { cwd, command, split } => {
+            if split && command.is_none() {
+                Request::Split
+            } else {
+                Request::NewTab { cwd: cwd.filter(|c| c.is_dir()), command }
+            }
+        }
+        RemoteCommand::Focus { pane } => Request::FocusPane(pane),
+    })
+}
+
+/// Whether to send the phone the window state this frame: every 250 ms, and on the first frame
+/// without commands after some ran (so it sees what they did without waiting for the next beat).
+fn publish_state_now(due: bool, dirty: bool, ran: bool) -> bool {
+    due || (dirty && !ran)
 }
 
 fn paint_qr(ui: &mut egui::Ui, qr: &qr::QrMatrix, side_px: f32) {
@@ -463,5 +484,74 @@ fn paint_qr(ui: &mut egui::Ui, qr: &qr::QrMatrix, side_px: f32) {
                 painter.rect_filled(Rect::from_min_size(egui::pos2(x, y), vec2(cell, cell)), 0.0, Color32::BLACK);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(id: PaneId) -> bool {
+        id == 1
+    }
+
+    #[test]
+    fn keystrokes_are_written_to_the_pane() {
+        let cmd = RemoteCommand::Input { pane: 1, data: "ls\r".into() };
+        assert_eq!(request_for(cmd, open), Some(Request::Write { pane: 1, bytes: b"ls\r".to_vec() }));
+    }
+
+    #[test]
+    fn a_prompt_with_enter_goes_through_the_outbox_and_one_without_is_pasted() {
+        let send = |enter| RemoteCommand::Send { pane: 1, text: "hola".into(), enter };
+        assert_eq!(request_for(send(true), open), Some(Request::Submit { pane: 1, text: "hola".into() }));
+        assert_eq!(request_for(send(false), open), Some(Request::PasteRaw { pane: 1, text: "hola".into() }));
+    }
+
+    #[test]
+    fn a_prompt_for_a_closed_pane_is_dropped() {
+        let cmd = RemoteCommand::Send { pane: 7, text: "hola".into(), enter: true };
+        assert_eq!(request_for(cmd, open), None);
+    }
+
+    #[test]
+    fn approvals_and_focus_pass_through() {
+        let cmd = RemoteCommand::Approval { index: 2, decision: "deny".into() };
+        assert_eq!(request_for(cmd, open), Some(Request::AnswerApproval { index: 2, decision: "deny".into() }));
+        assert_eq!(request_for(RemoteCommand::Focus { pane: 7 }, open), Some(Request::FocusPane(7)));
+    }
+
+    #[test]
+    fn a_bare_split_splits_and_anything_else_opens_a_tab() {
+        let spawn = |split, command: Option<&str>| RemoteCommand::Spawn { cwd: None, command: command.map(String::from), split };
+        assert_eq!(request_for(spawn(true, None), open), Some(Request::Split));
+        assert_eq!(
+            request_for(spawn(true, Some("claude")), open),
+            Some(Request::NewTab { cwd: None, command: Some("claude".into()) })
+        );
+        assert_eq!(request_for(spawn(false, None), open), Some(Request::NewTab { cwd: None, command: None }));
+    }
+
+    #[test]
+    fn a_tab_keeps_only_a_folder_that_exists() {
+        let dir = std::env::temp_dir();
+        let spawn = |cwd: PathBuf| RemoteCommand::Spawn { cwd: Some(cwd), command: None, split: false };
+        assert_eq!(request_for(spawn(dir.clone()), open), Some(Request::NewTab { cwd: Some(dir.clone()), command: None }));
+        let missing = dir.join("nictalope-no-existe-esta-carpeta");
+        assert_eq!(request_for(spawn(missing), open), Some(Request::NewTab { cwd: None, command: None }));
+    }
+
+    #[test]
+    fn the_state_goes_out_on_the_beat_and_right_after_commands_stop() {
+        // Every 250 ms, with or without commands.
+        assert!(publish_state_now(true, false, false));
+        assert!(publish_state_now(true, true, true));
+        // Commands this frame: wait for the next one, when they have run.
+        assert!(!publish_state_now(false, true, true));
+        assert!(!publish_state_now(false, false, true));
+        // The first frame after they ran.
+        assert!(publish_state_now(false, true, false));
+        // Nothing new.
+        assert!(!publish_state_now(false, false, false));
     }
 }

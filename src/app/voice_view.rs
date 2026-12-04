@@ -1,12 +1,12 @@
 //! Integración del modo voz (`[voice]`) en la app de escritorio y puente hacia el celular:
-//! - dictado por micrófono directo al panel activo (`voice_toggle_dictation`, `voice_tick`),
+//! - dictado por micrófono directo al panel activo (`toggle_dictation`, `tick`),
 //!   con resolución por voz de permisos pendientes («permitir», «en la sesión», «denegar»);
 //! - lectura en voz alta de respuestas (`Stop`) y pedidos de decisión (`PermissionRequest`);
 //! - modal inmersivo con círculo animado (orb) que transiciona según el estado del agente.
 //!
 //! Es un `Feature`: responde decisiones, manda el dictado al panel y lee las decisiones pendientes
-//! a través de `Services`. Lo que se anuncia vuelve como texto para el celular; el puente con la
-//! terminal remota (`voice_on_agent_reply`, `voice_on_approval`) queda en `App`.
+//! a través de `Services`. Lo que se anuncia vuelve como texto, y `voice_on_agent_reply` /
+//! `voice_on_approval` (lo que llama el puente de hooks) se lo pasan a `Remote` para el celular.
 
 use super::feature::{Feature, Request, Services};
 use super::*;
@@ -351,27 +351,23 @@ impl Voice {
     }
 }
 
-/// El puente entre la voz y la terminal remota, que todavía vive en `App`.
+/// Lo que el puente de hooks le avisa a la voz, que también lo reenvía al celular remoto.
 impl App {
-    pub(super) fn voice_locale(&self) -> String {
-        locale(&self.cfg, i18n::resolve(self.lang_override.as_deref().unwrap_or(&self.cfg.ui.language)))
-    }
-
-    pub(super) fn voice_auto_send(&self) -> bool {
-        self.features.voice.auto_send()
-    }
-
     /// Anuncia en voz alta (escritorio y celular remoto) la respuesta de un agente al terminar turno.
     pub(super) fn voice_on_agent_reply(&mut self, pane: PaneId, raw: &str) {
-        if let Some(payload) = self.with_features(|fs, cx| fs.voice.on_agent_reply(cx, pane, raw)) {
-            self.remote_broadcast_voice(payload);
-        }
+        self.with_features(|fs, cx| {
+            if let Some(payload) = fs.voice.on_agent_reply(cx, pane, raw) {
+                fs.remote.broadcast_voice(payload);
+            }
+        });
     }
 
     /// Anuncia en voz alta (escritorio y celular remoto) un pedido de permiso/decisión («Te necesitan»).
     pub(super) fn voice_on_approval(&mut self, pane: PaneId, agent_name: &str, tool: &str, summary: &str) {
-        let payload = self.with_features(|fs, cx| fs.voice.on_approval(cx, pane, agent_name, tool, summary));
-        self.remote_broadcast_voice(payload);
+        self.with_features(|fs, cx| {
+            let payload = fs.voice.on_approval(cx, pane, agent_name, tool, summary);
+            fs.remote.broadcast_voice(payload);
+        });
     }
 }
 
