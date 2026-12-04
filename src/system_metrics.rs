@@ -11,7 +11,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use crate::waker::Waker;
 use serde::Deserialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -132,7 +132,7 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn start(ctx: egui::Context, initial_inputs: Vec<PaneInput>) -> Self {
+    pub fn start(wake: Waker, initial_inputs: Vec<PaneInput>) -> Self {
         let data_dir = crate::config::data_dir();
         let inputs = Arc::new(Mutex::new(initial_inputs));
         let snapshot =
@@ -176,7 +176,7 @@ impl Monitor {
                     s.volume = cached_volume;
                     s.updated_at = Some(Instant::now());
                 }
-                ctx.request_repaint();
+                wake();
 
                 // 2. Periodically scan disk: fast data_dir + volume first, then open projects.
                 let do_disk =
@@ -186,7 +186,7 @@ impl Monitor {
                     if let Ok(mut s) = snap_t.lock() {
                         s.scanning_disk = true;
                     }
-                    ctx.request_repaint();
+                    wake();
 
                     let (dt, de) = scan_data_dir(&data_dir);
                     cached_data_total = dt;
@@ -197,7 +197,7 @@ impl Monitor {
                         s.data_entries = cached_data_entries.clone();
                         s.volume = cached_volume;
                     }
-                    ctx.request_repaint();
+                    wake();
 
                     cached_projects = scan_open_projects(&pane_inputs);
                     last_disk = Some(Instant::now());
@@ -206,7 +206,7 @@ impl Monitor {
                         s.scanning_disk = false;
                         s.updated_at = Some(Instant::now());
                     }
-                    ctx.request_repaint();
+                    wake();
                 }
 
                 // Sleep up to 4 seconds in small increments so stop/refresh reacts immediately.

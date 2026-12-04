@@ -4,12 +4,13 @@
 //! [`Features::all`]. The frame loop ticks it, draws its overlays, asks whether it owns the
 //! keyboard and shuts it down on exit, so a new feature does not touch the `App` struct, `new()`,
 //! the tick list, the overlay list, the keyboard chain or `on_exit`. Instead of `&mut App` it gets
-//! [`Services`]: the config, the egui context (to start workers), toasts, a read-only view of the
+//! [`Services`]: the config, a waker for the workers it starts, toasts, a read-only view of the
 //! panes and [`Request`]s for what only the window can do.
 
 use super::ui_kit_view::kit_for;
 use super::*;
 use crate::ui_kit::Kit;
+use crate::waker::Waker;
 
 /// One self-contained part of the window. Every method has a default, so a feature implements
 /// only what it uses.
@@ -43,8 +44,8 @@ impl Features {
 /// What a feature may use of the window.
 pub(super) struct Services<'a> {
     pub(super) cfg: &'a Config,
-    /// To start workers that repaint when they have news.
-    pub(super) ctx: &'a egui::Context,
+    /// For workers to ask for a frame when they have news.
+    pub(super) wake: &'a Waker,
     /// The window's colors.
     pub(super) look: &'a Ui,
     theme: &'a Theme,
@@ -113,9 +114,9 @@ impl App {
     pub(super) fn with_features<R>(&mut self, f: impl FnOnce(&mut Features, &mut Services) -> R) -> R {
         let mut requests = Vec::new();
         let out = {
-            let App { cfg, ctx, ui, theme, tabs, panes, procs, toast, features, .. } = self;
+            let App { cfg, wake, ui, theme, tabs, panes, procs, toast, features, .. } = self;
             let mut cx =
-                Services { cfg, ctx, look: ui, theme, panes: Panes { tabs, panes, procs }, toast, requests: &mut requests };
+                Services { cfg, wake, look: ui, theme, panes: Panes { tabs, panes, procs }, toast, requests: &mut requests };
             f(features, &mut cx)
         };
         for r in requests {

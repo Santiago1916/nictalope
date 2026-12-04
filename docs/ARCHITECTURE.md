@@ -15,6 +15,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/layout.rs` | Árbol binario de splits (`Node::Leaf` / `Node::Split`), geometría y divisores arrastrables. |
 | `src/distribution.rs` | Esquemas predefinidos de ventana (lado/ancho del sidebar y disposición de paneles por pestaña). |
 | `src/dock.rs` | Paneles acoplados alrededor de los terminales (Navegador, Notas, Métricas de sistema): en qué panel de egui va cada uno, cuáles comparten como pestañas, en qué orden se dibujan y cuánto pueden crecer sin aplastar los terminales. Lo dibuja `app/workspace_view.rs`. |
+| `src/waker.rs` | `Waker`: el aviso de "hay novedades, dibuja" que reciben los hilos en segundo plano en vez del contexto de egui. |
 | `src/keys.rs` | Atajos configurables, soporte para teclado español (`option_as_alt`) y traducción de teclas a secuencias VT/kitty. |
 | `src/finder.rs` | Búsqueda regex sobre la grilla y el historial, detección de URLs/`archivo:línea`/hashes y etiquetas rápidas (`⌘E`). |
 | `src/cursor.rs` | Cursor estable: histéresis para que esconderlo o cambiarle la forma solo se vea si dura, y parpadeo opcional (`[terminal] cursor_blink`, cada 530 ms, fijo mientras escribes). |
@@ -99,7 +100,7 @@ Cada vista o integración tiene su archivo bajo `src/app/`:
 - **Vistas de sesión y orquestación:** `attempts_view.rs`, `budget_view.rs`, `checkpoints_view.rs`, `composer_view.rs`, `flight_view.rs`, `metrics_view.rs`, `orchestrate_view.rs`, `project_view.rs`, `reader_view.rs`, `review_view.rs`, `share_view.rs`, `unattended_view.rs`, `verify_view.rs`, `workflow_view.rs`.
 - **Ajustes y plugins:** `plugin_agent_view.rs`, `plugins_view.rs`, `settings_plugins.rs`, `settings_view.rs`, `vault_view.rs`, `welcome_view.rs`.
 
-Las vistas nuevas no deberían tocar `App`: una parte autocontenida de la ventana implementa `Feature` (`feature.rs`) con `tick`, `overlay`, `owns_keyboard` y `shutdown`, todos opcionales, y es un campo de `Features` listado una vez en `Features::all`. El bucle del frame la recorre sin que haya que sumarla a la lista de ticks, de overlays, a la cadena del teclado ni a `on_exit`. En vez de `&mut App` recibe `Services`: la configuración, el contexto de egui (para arrancar hilos), los colores, una vista de solo lectura de los paneles, avisos (`toast`) y `Request`s para lo que solo la ventana puede hacer (enfocar un panel, abrir la vista de costos). `system_metrics_view.rs` es el primero; notas, voz, remoto y cierre son los candidatos siguientes.
+Las vistas nuevas no deberían tocar `App`: una parte autocontenida de la ventana implementa `Feature` (`feature.rs`) con `tick`, `overlay`, `owns_keyboard` y `shutdown`, todos opcionales, y es un campo de `Features` listado una vez en `Features::all`. El bucle del frame la recorre sin que haya que sumarla a la lista de ticks, de overlays, a la cadena del teclado ni a `on_exit`. En vez de `&mut App` recibe `Services`: la configuración, un `Waker` para los hilos que arranque, los colores, una vista de solo lectura de los paneles, avisos (`toast`) y `Request`s para lo que solo la ventana puede hacer (enfocar un panel, abrir la vista de costos). `system_metrics_view.rs` es el primero; notas, voz, remoto y cierre son los candidatos siguientes.
 
 ## Flujo de la terminal
 
@@ -195,7 +196,7 @@ UI (hilo principal: única dueña de App)
                                    y nictalope-wayland-hotkey (portal GlobalShortcuts)
 ```
 
-- **Propiedad única:** solo el hilo de `egui` lee y muta `App`. Los hilos en segundo plano reciben objetivos por `Arc<Mutex<…>>` o canales y despiertan el repintado con `egui::Context::request_repaint()`.
+- **Propiedad única:** solo el hilo de `egui` lee y muta `App`. Los hilos en segundo plano reciben objetivos por `Arc<Mutex<…>>` o canales y despiertan el repintado con un `waker::Waker` (`Arc<dyn Fn() + Send + Sync>`), sin depender de egui: `App` arma uno con `waker::repaint(&ctx)` y lo reparte a sesiones, git, métricas, bloqueos, plugins, actualizaciones, canal local, navegador, métricas de sistema, IDE y remoto. Las pruebas pasan `waker::noop()`.
 - **Indexador compartido:** `metrics::shared_indexer` mantiene un único hilo `nictalope-metrics` compartido entre la vista de métricas (`⌘⇧U`) y el cálculo de costo por rama del sidebar (`git_info.rs`), evitando leer o escribir dos veces el mismo índice.
 - **Repintado bajo demanda:** `egui` solo dibuja cuando llegan eventos del PTY, de los hilos o del usuario. Mientras algún agente está en *Working*, repinta a ~20 fps para animar el estado (o cada 0,5 s si `[ui] animations = false`).
 

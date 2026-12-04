@@ -92,8 +92,7 @@ impl App {
         self.voice.error = None;
         self.voice.partial.clear();
         let locale = self.voice_locale();
-        let ctx = self.ctx.clone();
-        let wake = Arc::new(move || ctx.request_repaint());
+        let wake = self.wake.clone();
         match Dictation::start(&locale, &self.cfg.voice.stt_cmd, wake) {
             Ok(d) => {
                 self.voice.dictation = Some(d);

@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tungstenite::Message;
 
 use crate::layout::PaneId;
+use crate::waker::Waker;
 
 /// Tope de píxeles por cuadro recibido del screencast (defensa ante respuestas corruptas).
 const MAX_FRAME_PIXELS: u64 = 4_096 * 4_096;
@@ -169,13 +170,14 @@ impl Drop for Session {
 }
 
 impl Session {
-    pub fn spawn(source: Source, ctx: egui::Context) -> Self {
+    pub fn spawn(source: Source, wake: Waker) -> Self {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (stop2, shared2) = (stop.clone(), shared.clone());
-        let _ =
-            std::thread::Builder::new().name("nictalope-cdp".into()).spawn(move || session_loop(source, rx, stop2, shared2, ctx));
+        let _ = std::thread::Builder::new()
+            .name("nictalope-cdp".into())
+            .spawn(move || session_loop(source, rx, stop2, shared2, wake));
         Self { tx, stop, shared }
     }
 
@@ -205,12 +207,12 @@ impl Drop for PortProbe {
 }
 
 impl PortProbe {
-    pub fn spawn(ctx: egui::Context) -> Self {
+    pub fn spawn(wake: Waker) -> Self {
         let inbox = Arc::new(Mutex::new(ProbeInbox::default()));
         let found = Arc::new(Mutex::new(HashMap::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (i2, f2, s2) = (inbox.clone(), found.clone(), stop.clone());
-        let _ = std::thread::Builder::new().name("nictalope-cdp-probe".into()).spawn(move || probe_loop(i2, f2, s2, ctx));
+        let _ = std::thread::Builder::new().name("nictalope-cdp-probe".into()).spawn(move || probe_loop(i2, f2, s2, wake));
         Self { inbox, found, stop }
     }
 
@@ -225,7 +227,7 @@ impl PortProbe {
     }
 }
 
-fn probe_loop(inbox: Arc<Mutex<ProbeInbox>>, found: Arc<Mutex<HashMap<PaneId, u16>>>, stop: Arc<AtomicBool>, ctx: egui::Context) {
+fn probe_loop(inbox: Arc<Mutex<ProbeInbox>>, found: Arc<Mutex<HashMap<PaneId, u16>>>, stop: Arc<AtomicBool>, wake: Waker) {
     let mut known: HashMap<u16, bool> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         let panes = inbox.lock().map(|g| g.panes.clone()).unwrap_or_default();
@@ -254,7 +256,7 @@ fn probe_loop(inbox: Arc<Mutex<ProbeInbox>>, found: Arc<Mutex<HashMap<PaneId, u1
             diff
         });
         if changed.unwrap_or(false) {
-            ctx.request_repaint();
+            wake();
         }
         for _ in 0..8 {
             if stop.load(Ordering::Relaxed) {
@@ -425,7 +427,7 @@ fn spawn_managed_browser(initial_url: &str, stop: &AtomicBool) -> Result<(Manage
 
 // ------------------------------------------------------------------ bucle CDP
 
-fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
+fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared: Arc<Mutex<Shared>>, wake: Waker) {
     let mut managed_proc: Option<ManagedProc> = None;
     let port: u16 = match source {
         Source::Attach(p) => p,
@@ -440,7 +442,7 @@ fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared
                     s.status.managed = true;
                     s.status.error = Some(e);
                 }
-                ctx.request_repaint();
+                wake();
                 return;
             }
         },
@@ -450,7 +452,7 @@ fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared
         s.status.port = Some(port);
         s.status.managed = is_managed;
     }
-    ctx.request_repaint();
+    wake();
 
     let mut ws: Option<tungstenite::WebSocket<TcpStream>> = None;
     let mut connected_tab: Option<String> = None;
@@ -652,7 +654,7 @@ fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared
                         }
                         s.status.tabs = tabs;
                     }
-                    ctx.request_repaint();
+                    wake();
                 }
                 None => {
                     ws = None;
@@ -701,7 +703,7 @@ fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared
                                             s.frame =
                                                 Some(Frame { seq: frame_seq, w: w as usize, h: h as usize, css_w, css_h, rgba });
                                         }
-                                        ctx.request_repaint();
+                                        wake();
                                     }
                                 }
                                 Some("Page.frameNavigated") => {
@@ -711,7 +713,7 @@ fn session_loop(source: Source, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, shared
                                         if let Ok(mut s) = shared.lock() {
                                             s.status.current_url = u.to_string();
                                         }
-                                        ctx.request_repaint();
+                                        wake();
                                     }
                                 }
                                 _ => {}

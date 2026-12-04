@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use crate::waker::Waker;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -714,7 +714,7 @@ impl Drop for Indexer {
 }
 
 impl Indexer {
-    pub fn spawn(roots: Vec<PathBuf>, index: PathBuf, ctx: egui::Context) -> Indexer {
+    pub fn spawn(roots: Vec<PathBuf>, index: PathBuf, wake: Waker) -> Indexer {
         let shared: Arc<Mutex<Shared>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let (sh, st, list) = (shared.clone(), stop.clone(), roots.clone());
@@ -730,7 +730,7 @@ impl Indexer {
                         s.files = files;
                         s.done_once |= done;
                     }
-                    ctx.request_repaint();
+                    wake();
                 };
                 publish(&idx, Some((0, 0)), 0, false);
                 let mut first = true;
@@ -800,14 +800,14 @@ impl Indexer {
 /// El indexador compartido: el panel de métricas y el sidebar (costo por rama) usan el mismo hilo,
 /// así no hay dos leyendo los mismos transcripts ni escribiendo el mismo índice. Vive mientras
 /// alguien lo tenga; si cambiaron las carpetas que se leen, arranca uno nuevo.
-pub fn shared_indexer(cfg: &Config, ctx: &egui::Context) -> Arc<Indexer> {
+pub fn shared_indexer(cfg: &Config, wake: &Waker) -> Arc<Indexer> {
     static CURRENT: Mutex<Weak<Indexer>> = Mutex::new(Weak::new());
     let roots = roots(cfg);
     let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(i) = cur.upgrade().filter(|i| i.roots == roots) {
         return i;
     }
-    let i = Arc::new(Indexer::spawn(roots, index_path(), ctx.clone()));
+    let i = Arc::new(Indexer::spawn(roots, index_path(), wake.clone()));
     *cur = Arc::downgrade(&i);
     i
 }
@@ -1063,8 +1063,8 @@ pub struct Panel {
 type CacheKey = (u64, Dim, Option<u32>, i64);
 
 impl Panel {
-    pub fn new(cfg: &Config, ctx: egui::Context) -> Panel {
-        Panel { indexer: shared_indexer(cfg, &ctx), dim: Dim::Day, days: Some(30), by_cost: true, cache: None }
+    pub fn new(cfg: &Config, wake: Waker) -> Panel {
+        Panel { indexer: shared_indexer(cfg, &wake), dim: Dim::Day, days: Some(30), by_cost: true, cache: None }
     }
 
     /// El informe para lo elegido (se recalcula con datos nuevos o cada minuto).

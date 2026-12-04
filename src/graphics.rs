@@ -486,7 +486,7 @@ impl Store {
 }
 
 /// Avisa a la interfaz que hay píxeles nuevos para pintar.
-pub type Repaint = Arc<dyn Fn() + Send + Sync>;
+pub type Repaint = crate::waker::Waker;
 
 /// Las imágenes de un panel: el almacén, el tamaño de celda y la configuración.
 #[derive(Clone)]

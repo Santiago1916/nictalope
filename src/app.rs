@@ -160,6 +160,8 @@ impl Ui {
 
 pub struct App {
     ctx: egui::Context,
+    /// Asks for a frame; what background threads get instead of the egui context.
+    wake: crate::waker::Waker,
     cfg: Config,
     theme: Theme,
     ui: Ui,
@@ -371,6 +373,7 @@ const TERM_ID: &str = "nictalope-term";
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        let wake = crate::waker::repaint(&ctx);
         let saved = state::load();
         let (cfg, error) = match config::load(None) {
             Ok(c) => (c, None),
@@ -382,7 +385,7 @@ impl App {
             .cauce
             .enabled
             .then(|| crate::cauce::Watcher::spawn(Duration::from_secs(cfg.integrations.cauce.interval_secs.max(5))));
-        let (targets, mon_rx) = sessions::spawn(ctx.clone(), cauce_watcher);
+        let (targets, mon_rx) = sessions::spawn(wake.clone(), cauce_watcher);
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             theme: Theme::from_config(&cfg),
@@ -394,6 +397,7 @@ impl App {
             cfg,
             error,
             ctx: ctx.clone(),
+            wake: wake.clone(),
             panes: HashMap::new(),
             tabs: Vec::new(),
             active: 0,
@@ -466,11 +470,8 @@ impl App {
             approvals: Vec::new(),
             quota_warned: Vec::new(),
             bg_sessions: Arc::default(),
-            plugins: crate::plugins::Runtime::new(ctx.clone()),
-            ide: crate::ide::Hub::new({
-                let ctx = ctx.clone();
-                Arc::new(move || ctx.request_repaint())
-            }),
+            plugins: crate::plugins::Runtime::new(wake.clone()),
+            ide: crate::ide::Hub::new(wake.clone()),
             share: None,
             cauce_done: None,
             checkpoints: Default::default(),
@@ -491,7 +492,7 @@ impl App {
             voice: Default::default(),
             close: Default::default(),
         };
-        if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
+        if let Some((b, rx)) = crate::bridge::start(wake.clone()) {
             app.bridge = Some(b);
             app.bridge_rx = Some(rx);
         }
@@ -501,7 +502,7 @@ impl App {
         app.load_mcp();
         i18n::set(i18n::resolve(app.lang_override.as_deref().unwrap_or(&app.cfg.ui.language)));
         if app.cfg.updates.check && std::env::var_os("NICTALOPE_SCREENSHOT").is_none() {
-            app.update_rx = Some(updates::spawn_check(ctx.clone()));
+            app.update_rx = Some(updates::spawn_check(wake.clone()));
         }
         if app.error.is_none() {
             app.error = config::insecure_permissions();

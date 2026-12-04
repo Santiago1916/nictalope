@@ -76,6 +76,7 @@ mod updates;
 mod vault;
 mod verify;
 mod voice;
+mod waker;
 mod welcome;
 mod workflows;
 

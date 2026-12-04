@@ -20,6 +20,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::waker::Waker;
+
 pub const REPO: &str = "Santiago1916/nictalope";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -221,7 +223,7 @@ pub fn detect_app_bundle(exe: &Path) -> Result<PathBuf, String> {
 
 /// Checks in the background (at most once per day). If a newer, non-skipped release is available,
 /// sends it over the channel. Never downloads or installs anything on its own.
-pub fn spawn_check(ctx: eframe::egui::Context) -> Receiver<Release> {
+pub fn spawn_check(wake: Waker) -> Receiver<Release> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("nictalope-updates".into())
@@ -243,7 +245,7 @@ pub fn spawn_check(ctx: eframe::egui::Context) -> Receiver<Release> {
             {
                 let url = cache.url.clone().unwrap_or_else(|| format!("https://github.com/{REPO}/releases"));
                 let _ = tx.send(Release { version: v, url, notes: cache.notes.clone().unwrap_or_default() });
-                ctx.request_repaint();
+                wake();
             }
         })
         .ok();
@@ -252,7 +254,7 @@ pub fn spawn_check(ctx: eframe::egui::Context) -> Receiver<Release> {
 
 /// Manual on-demand check: bypasses the 24h cache and reports whether an update is available,
 /// already up to date, or an error occurred.
-pub fn spawn_check_now(ctx: eframe::egui::Context) -> Receiver<CheckResult> {
+pub fn spawn_check_now(wake: Waker) -> Receiver<CheckResult> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("nictalope-updates-manual".into())
@@ -276,7 +278,7 @@ pub fn spawn_check_now(ctx: eframe::egui::Context) -> Receiver<CheckResult> {
                 Err(e) => CheckResult::Error(e),
             };
             let _ = tx.send(result);
-            ctx.request_repaint();
+            wake();
         })
         .ok();
     rx
@@ -343,9 +345,9 @@ impl Drop for StageDir {
     }
 }
 
-fn send_progress(tx: &Sender<InstallProgress>, ctx: &eframe::egui::Context, p: InstallProgress) {
+fn send_progress(tx: &Sender<InstallProgress>, wake: &Waker, p: InstallProgress) {
     let _ = tx.send(p);
-    ctx.request_repaint();
+    wake();
 }
 
 fn curl_download(url: &str, dest: &Path, max_time_secs: u64) -> Result<(), String> {
@@ -380,20 +382,20 @@ fn verify_binary_version(bin: &Path, expected_version: &str) -> Result<(), Strin
 
 /// Downloads, SHA-256 verifies, and installs the release in the background. Must only be called
 /// after explicit user action.
-pub fn spawn_install(release: Release, ctx: eframe::egui::Context) -> Receiver<InstallProgress> {
+pub fn spawn_install(release: Release, wake: Waker) -> Receiver<InstallProgress> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("nictalope-updater".into())
         .spawn(move || {
-            if let Err(err) = run_install(&release, &tx, &ctx) {
-                send_progress(&tx, &ctx, InstallProgress::Failed(err));
+            if let Err(err) = run_install(&release, &tx, &wake) {
+                send_progress(&tx, &wake, InstallProgress::Failed(err));
             }
         })
         .ok();
     rx
 }
 
-fn run_install(release: &Release, tx: &Sender<InstallProgress>, ctx: &eframe::egui::Context) -> Result<(), String> {
+fn run_install(release: &Release, tx: &Sender<InstallProgress>, wake: &Waker) -> Result<(), String> {
     let current_exe = std::env::current_exe().map_err(|e| format!("no se pudo ubicar el ejecutable actual: {e}"))?;
     if is_dev_build(&current_exe) {
         return Err(dev_build_error());
@@ -415,21 +417,21 @@ fn run_install(release: &Release, tx: &Sender<InstallProgress>, ctx: &eframe::eg
     let archive_path = stage.path().join(&archive_name);
     let sha_path = stage.path().join(&sha_name);
 
-    send_progress(tx, ctx, InstallProgress::Downloading);
+    send_progress(tx, wake, InstallProgress::Downloading);
     curl_download(&sha_url, &sha_path, 15)?;
     curl_download(&archive_url, &archive_path, 120)?;
 
-    send_progress(tx, ctx, InstallProgress::Verifying);
+    send_progress(tx, wake, InstallProgress::Verifying);
     let sha_contents = fs::read_to_string(&sha_path).map_err(|e| format!("no se pudo leer el checksum: {e}"))?;
     let expected_hex = parse_sha256_file(&sha_contents).ok_or_else(|| "archivo .sha256 inválido".to_string())?;
     verify_sha256(&archive_path, &expected_hex)?;
 
-    send_progress(tx, ctx, InstallProgress::Installing);
+    send_progress(tx, wake, InstallProgress::Installing);
     let extract_dir = stage.path().join("extracted");
     fs::create_dir_all(&extract_dir).map_err(|e| format!("no se pudo crear la carpeta de extracción: {e}"))?;
 
     let relaunch_target = install_archive(&archive_path, &extract_dir, v, &target_check)?;
-    send_progress(tx, ctx, InstallProgress::ReadyToRestart { version: v.to_string(), relaunch_target });
+    send_progress(tx, wake, InstallProgress::ReadyToRestart { version: v.to_string(), relaunch_target });
     Ok(())
 }
 

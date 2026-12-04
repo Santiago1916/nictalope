@@ -62,7 +62,7 @@ impl Feature for SystemMetrics {
             if let Some(m) = &self.monitor {
                 m.update_inputs(inputs);
             } else {
-                self.monitor = Some(Monitor::start(cx.ctx.clone(), inputs));
+                self.monitor = Some(Monitor::start(cx.wake.clone(), inputs));
             }
         }
     }
@@ -113,7 +113,7 @@ impl SystemMetrics {
             return;
         }
         self.visible = true;
-        self.monitor = Some(Monitor::start(cx.ctx.clone(), inputs(cx.panes)));
+        self.monitor = Some(Monitor::start(cx.wake.clone(), inputs(cx.panes)));
     }
 
     /// Body of the System & Storage metrics panel.

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::layout::PaneId;
+use crate::waker::Waker;
 
 /// How long a permission request waits for a sidebar decision before letting Claude prompt.
 pub const PERMISSION_WAIT: Duration = Duration::from_secs(240);
@@ -111,7 +112,7 @@ impl Drop for Slot {
 }
 
 /// Starts the local bridge server. Incoming events are delivered over the `Receiver`.
-pub fn start(ctx: eframe::egui::Context) -> Option<(Bridge, Receiver<BridgeEvent>)> {
+pub fn start(wake: Waker) -> Option<(Bridge, Receiver<BridgeEvent>)> {
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
     let addr = listener.local_addr().ok()?.to_string();
     let tokens = Tokens::default();
@@ -124,10 +125,10 @@ pub fn start(ctx: eframe::egui::Context) -> Option<(Bridge, Receiver<BridgeEvent
             for stream in listener.incoming().flatten() {
                 // When full, drop the connection immediately to prevent thread exhaustion.
                 let Some(slot) = Slot::take(&active) else { continue };
-                let (tx, ctx, known) = (tx.clone(), ctx.clone(), known.clone());
+                let (tx, wake, known) = (tx.clone(), wake.clone(), known.clone());
                 let _ = std::thread::Builder::new().name("nictalope-bridge-conn".into()).spawn(move || {
                     let _slot = slot;
-                    handle(stream, &known, &tx, &ctx);
+                    handle(stream, &known, &tx, &wake);
                 });
             }
         })
@@ -163,7 +164,7 @@ fn read_request(stream: &mut TcpStream) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-fn handle(mut stream: TcpStream, tokens: &Tokens, tx: &Sender<BridgeEvent>, ctx: &eframe::egui::Context) {
+fn handle(mut stream: TcpStream, tokens: &Tokens, tx: &Sender<BridgeEvent>, wake: &Waker) {
     let Some(line) = read_request(&mut stream) else { return };
     let at = crate::flight::now_ms();
     let Ok(msg) = serde_json::from_str::<Value>(&line) else { return };
@@ -172,7 +173,7 @@ fn handle(mut stream: TcpStream, tokens: &Tokens, tx: &Sender<BridgeEvent>, ctx:
     let Some(pane) = msg["token"].as_str().and_then(|t| tokens.pane_of(t)) else { return };
     // API requests (`nictalope split|send|read-screen|notify|list`): always return a reply.
     if msg.get("cmd").is_some() {
-        let answer = crate::api::dispatch(&msg, pane, tx, ctx);
+        let answer = crate::api::dispatch(&msg, pane, tx, wake);
         let _ = stream.write_all(answer.as_bytes());
         let _ = stream.write_all(b"\n");
         return;
@@ -182,7 +183,7 @@ fn handle(mut stream: TcpStream, tokens: &Tokens, tx: &Sender<BridgeEvent>, ctx:
     let wants_reply = event == "PermissionRequest";
     let (reply_tx, reply_rx) = mpsc::channel();
     let _ = tx.send(BridgeEvent { pane, event, payload, reply: wants_reply.then_some(reply_tx), at });
-    ctx.request_repaint();
+    wake();
     if wants_reply {
         let answer = reply_rx.recv_timeout(PERMISSION_WAIT).unwrap_or_default();
         let _ = stream.write_all(answer.as_bytes());
@@ -425,7 +426,7 @@ mod tests {
 
     #[test]
     fn events_carry_the_time_they_arrived() {
-        let (bridge, rx) = start(eframe::egui::Context::default()).expect("canal local");
+        let (bridge, rx) = start(crate::waker::noop()).expect("canal local");
         let token = bridge.tokens.issue(7);
         let sent = crate::flight::now_ms();
         let mut s = TcpStream::connect(&bridge.addr).unwrap();
@@ -447,7 +448,7 @@ mod tests {
 
     #[test]
     fn the_pane_comes_from_the_token_not_the_request() {
-        let (bridge, rx) = start(eframe::egui::Context::default()).expect("canal local");
+        let (bridge, rx) = start(crate::waker::noop()).expect("canal local");
         let three = bridge.tokens.issue(3);
         bridge.tokens.issue(5);
         // Pane 3 claims to be pane 5 (e.g. via `NICTALOPE_PANE_ID=5`): the token wins.
@@ -479,7 +480,7 @@ mod tests {
 
     #[test]
     fn oversized_requests_are_cut_without_reading_them() {
-        let (bridge, rx) = start(eframe::egui::Context::default()).expect("canal local");
+        let (bridge, rx) = start(crate::waker::noop()).expect("canal local");
         let token = bridge.tokens.issue(1);
         // An oversized line (no newline) with a valid token at the end: cut off before reaching it.
         let mut s = TcpStream::connect(&bridge.addr).unwrap();
@@ -499,7 +500,7 @@ mod tests {
 
     #[test]
     fn too_many_connections_are_turned_away() {
-        let (bridge, _rx) = start(eframe::egui::Context::default()).expect("canal local");
+        let (bridge, _rx) = start(crate::waker::noop()).expect("canal local");
         // The first batch stays silent (holding their slots until the deadline).
         let idle: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| TcpStream::connect(&bridge.addr).unwrap()).collect();
         std::thread::sleep(Duration::from_millis(300));

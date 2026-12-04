@@ -111,7 +111,7 @@ impl App {
         }
         self.browser.tex = None;
         self.browser.last_sent_viewport = (0, 0);
-        self.browser.session = Some(Session::spawn(Source::Attach(port), self.ctx.clone()));
+        self.browser.session = Some(Session::spawn(Source::Attach(port), self.wake.clone()));
     }
 
     pub(super) fn open_browser_url(&mut self, url: &str) {
@@ -135,7 +135,7 @@ impl App {
         }
         self.browser.tex = None;
         self.browser.last_sent_viewport = (0, 0);
-        self.browser.session = Some(Session::spawn(Source::Managed { initial_url: norm }, self.ctx.clone()));
+        self.browser.session = Some(Session::spawn(Source::Managed { initial_url: norm }, self.wake.clone()));
     }
 
     /// Vigila un panel recién abierto (p. ej. `playwright test --ui` o `show-report`) y, en cuanto
@@ -171,7 +171,7 @@ impl App {
             }
         }
         if !pane_ports.is_empty() || self.browser.probe.is_some() {
-            let probe = self.browser.probe.get_or_insert_with(|| PortProbe::spawn(self.ctx.clone()));
+            let probe = self.browser.probe.get_or_insert_with(|| PortProbe::spawn(self.wake.clone()));
             probe.update(pane_ports);
             self.browser.cdp_ports = probe.cdp_ports();
         }

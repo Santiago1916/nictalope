@@ -113,8 +113,7 @@ impl App {
 
     fn remote_start_with(&mut self, bind: &str, port: u16) {
         self.remote.error = None;
-        let ctx = self.ctx.clone();
-        let wake: crate::remote::Wake = Arc::new(move || ctx.request_repaint());
+        let wake = self.wake.clone();
         match RemoteServer::start(bind, port, self.remote.read_only, self.remote.allow_spawn, wake) {
             Ok(srv) => {
                 self.remote.server = Some(srv);

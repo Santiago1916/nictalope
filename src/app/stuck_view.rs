@@ -73,7 +73,7 @@ impl App {
             self.stuck.found.clear();
             return;
         }
-        let monitor = self.stuck.monitor.get_or_insert_with(|| Monitor::spawn(self.ctx.clone()));
+        let monitor = self.stuck.monitor.get_or_insert_with(|| Monitor::spawn(self.wake.clone()));
         let found = monitor.sync(targets, &cfg);
         // Los avisos ignorados se olvidan cuando el episodio termina.
         let live: HashSet<u64> = found.values().map(|s| s.key).collect();

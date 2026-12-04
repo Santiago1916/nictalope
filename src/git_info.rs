@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use crate::waker::Waker;
 use serde::Deserialize;
 
 use crate::layout::PaneId;
@@ -465,18 +465,19 @@ impl Drop for Watcher {
 }
 
 impl Watcher {
-    pub fn spawn(ctx: egui::Context) -> Watcher {
+    pub fn spawn(wake: Waker) -> Watcher {
         let inbox: Arc<Mutex<Inbox>> = Arc::default();
         let out: Arc<Mutex<HashMap<PaneId, PaneGit>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let prs: Arc<Mutex<PrCache>> = Arc::default();
         {
-            let (inbox, out, stop, prs, ctx) = (inbox.clone(), out.clone(), stop.clone(), prs.clone(), ctx.clone());
-            let _ = std::thread::Builder::new().name("nictalope-git".into()).spawn(move || scan_loop(inbox, out, stop, prs, ctx));
+            let (inbox, out, stop, prs, wake) = (inbox.clone(), out.clone(), stop.clone(), prs.clone(), wake.clone());
+            let _ =
+                std::thread::Builder::new().name("nictalope-git".into()).spawn(move || scan_loop(inbox, out, stop, prs, wake));
         }
         {
             let (stop, prs) = (stop.clone(), prs.clone());
-            let _ = std::thread::Builder::new().name("nictalope-gh".into()).spawn(move || pr_loop(stop, prs, ctx));
+            let _ = std::thread::Builder::new().name("nictalope-gh".into()).spawn(move || pr_loop(stop, prs, wake));
         }
         Watcher { inbox, out, stop }
     }
@@ -514,7 +515,7 @@ fn scan_loop(
     out: Arc<Mutex<HashMap<PaneId, PaneGit>>>,
     stop: Arc<AtomicBool>,
     prs: Arc<Mutex<PrCache>>,
-    ctx: egui::Context,
+    wake: Waker,
 ) {
     type PortCache = (Vec<u32>, Instant, Vec<(u32, u16)>);
     let mut cached_ports: Option<PortCache> = None;
@@ -621,7 +622,7 @@ fn scan_loop(
             Err(_) => return,
         };
         if changed {
-            ctx.request_repaint();
+            wake();
         }
         let wait = Duration::from_secs(cfg.interval_secs.clamp(1, 120));
         let start = Instant::now();
@@ -637,7 +638,7 @@ fn scan_loop(
     }
 }
 
-fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) {
+fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, wake: Waker) {
     let mut gh: Option<Option<&'static str>> = None;
     // Cabezas de los PR abiertos por repo principal, con la misma duración que la caché de PR.
     let mut heads: HashMap<PathBuf, (Instant, Vec<String>)> = HashMap::new();
@@ -697,7 +698,7 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, ctx: egui::Context) 
             c.known.insert(key, (Instant::now(), pr));
             c.busy = None;
             if changed {
-                ctx.request_repaint();
+                wake();
             }
         }
     }
