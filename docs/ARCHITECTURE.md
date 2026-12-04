@@ -223,6 +223,7 @@ Con `[daemon] enabled = true` (macOS y Linux), `nictalope daemon run` es dueño 
   - `metrics-index.json` (`0600`, se escribe como mucho cada 5 min y al cerrar): offsets por transcript, cubetas por hora y por rama, y las claves de respuestas ya contadas (`seen`). **Retención:** cada clave guarda el último día en que se leyó y cada transcript el primer día que contiene; las claves anteriores al transcript más antiguo que sigue existiendo se descartan (un transcript que se relee desde el inicio sigue existiendo, así que no cuenta dos veces), y las filas por hora de más de 90 días se juntan en una por día local. La historia de costo se conserva aunque Claude Code borre los transcripts.
   - `secrets.json` (solo nombres y notas; los secretos viven en el llavero del sistema vía `keyring`).
   - `metrics-index.json`, `flight/<sesión>.jsonl`, `schedule-log.jsonl` (y su candado de líder), copias temporales de imágenes pegadas y archivos generados por sesión en `hooks/` y `mcp/`.
+  - **Retención de `flight/`** (carpeta `0700`, archivos `0600`): cada registro se recorta a su último MiB al pasar de 2 MiB (a un temporal que después se renombra, así nunca queda a medias); al abrir la app se borran los que no se escriben hace 60 días y después los más viejos hasta que la carpeta quede bajo 64 MiB.
 
 ## Decisiones
 
