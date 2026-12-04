@@ -46,12 +46,14 @@ pub(super) struct Features {
     pub(super) sysmetrics: system_metrics_view::SystemMetrics,
     /// The confirmation when closing the window (keep or discard the session).
     pub(super) close: close_view::Close,
+    /// Notes and checklists (docked panel).
+    pub(super) notes: notes_view::Notes,
 }
 
 impl Features {
     /// In tick and overlay order.
-    fn all(&mut self) -> [&mut dyn Feature; 2] {
-        [&mut self.sysmetrics, &mut self.close]
+    fn all(&mut self) -> [&mut dyn Feature; 3] {
+        [&mut self.sysmetrics, &mut self.close, &mut self.notes]
     }
 }
 
@@ -62,8 +64,11 @@ pub(super) struct Services<'a> {
     pub(super) wake: &'a Waker,
     /// The window's colors.
     pub(super) look: &'a Ui,
-    theme: &'a Theme,
+    /// The terminal theme (background and ANSI colors).
+    pub(super) theme: &'a Theme,
     pub(super) panes: Panes<'a>,
+    /// The focused pane of the active tab.
+    pub(super) focused: Option<PaneId>,
     toast: &'a mut Option<(String, Instant)>,
     requests: &'a mut Vec<Request>,
 }
@@ -75,6 +80,15 @@ pub(super) enum Request {
     FocusPane(PaneId),
     /// Open or close the usage and cost view (`⌘⇧U`).
     ToggleUsageMetrics,
+    /// Give the keyboard back to the terminal.
+    FocusTerminal,
+    /// Show this docked panel's tab in front when it shares a slot.
+    DockFront(crate::dock::Panel),
+    /// Paste into a pane through the secrets guard (`shell_lines`: confirm a multi-line paste
+    /// into a shell first).
+    Paste { pane: PaneId, text: String, shell_lines: bool },
+    /// Copy through the secrets guard; a "copied" toast when it went straight to the clipboard.
+    Copy(String),
 }
 
 impl Services<'_> {
@@ -84,6 +98,11 @@ impl Services<'_> {
 
     pub(super) fn request(&mut self, r: Request) {
         self.requests.push(r);
+    }
+
+    /// The working folder of the focused pane.
+    pub(super) fn focused_cwd(&self) -> Option<PathBuf> {
+        self.focused.and_then(|id| self.panes.proc(id)).and_then(|p| p.cwd.clone())
     }
 
     /// The UI kit with the window's colors (the same one `App::kit` gives).
@@ -128,15 +147,32 @@ impl App {
     pub(super) fn with_features<R>(&mut self, f: impl FnOnce(&mut Features, &mut Services) -> R) -> R {
         let mut requests = Vec::new();
         let out = {
-            let App { cfg, wake, ui, theme, tabs, panes, procs, toast, features, .. } = self;
-            let mut cx =
-                Services { cfg, wake, look: ui, theme, panes: Panes { tabs, panes, procs }, toast, requests: &mut requests };
+            let App { cfg, wake, ui, theme, tabs, active, panes, procs, toast, features, .. } = self;
+            let focused = tabs.get(*active).map(|t| t.focused);
+            let mut cx = Services {
+                cfg,
+                wake,
+                look: ui,
+                theme,
+                panes: Panes { tabs, panes, procs },
+                focused,
+                toast,
+                requests: &mut requests,
+            };
             f(features, &mut cx)
         };
         for r in requests {
             match r {
                 Request::FocusPane(id) => self.focus_pane(id),
                 Request::ToggleUsageMetrics => self.toggle_metrics(),
+                Request::FocusTerminal => self.ctx.memory_mut(|m| m.request_focus(Id::unique(TERM_ID))),
+                Request::DockFront(panel) => self.inspector_tab = panel,
+                Request::Paste { pane, text, shell_lines } => self.paste_guarded(pane, text, shell_lines),
+                Request::Copy(text) => {
+                    if self.copy_guarded(text) {
+                        self.toast(t("reader.copied"));
+                    }
+                }
             }
         }
         out

@@ -300,8 +300,6 @@ pub struct App {
     daemon: daemon_view::DaemonSide,
     /// Visor de navegador headless por CDP (Playwright MCP y localhost).
     browser: browser_view::BrowserSide,
-    /// Panel lateral de notas y checklists de procesos.
-    notes: notes_view::NotesSide,
     /// The tab in front when docked panels share a slot (see `crate::dock`).
     inspector_tab: crate::dock::Panel,
     /// Self-contained parts of the window (system metrics so far); see `feature.rs`.
@@ -483,7 +481,6 @@ impl App {
             unattended: Default::default(),
             daemon: Default::default(),
             browser: Default::default(),
-            notes: Default::default(),
             inspector_tab: crate::dock::Panel::Browser,
             features: Default::default(),
             remote: Default::default(),
@@ -1775,7 +1772,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_recordings();
-        self.notes_shutdown();
         self.browser_shutdown();
         self.features_shutdown();
         self.remote_shutdown();

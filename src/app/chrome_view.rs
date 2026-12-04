@@ -305,7 +305,7 @@ impl App {
                         }
                     }
                     if self.cfg.notes.enabled {
-                        let on = self.notes_visible();
+                        let on = self.features.notes.shown(&self.cfg);
                         let col = if on { self.ui.accent } else { self.ui.text };
                         let fill = if on { self.ui.accent.gamma_multiply(0.18) } else { lift(self.ui.surface, 0.04) };
                         let stroke = if on {

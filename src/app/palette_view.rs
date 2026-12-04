@@ -70,7 +70,7 @@ impl App {
         ] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
-        items.extend(self.note_palette_items());
+        items.extend(notes_view::palette_items(&self.cfg, self.focused_cwd().as_deref()));
         items.push(Item {
             choice: Choice::Welcome,
             title: t("act.show_welcome").into(),
@@ -211,10 +211,10 @@ impl App {
                 if alt {
                     platform::open_text(&path);
                 } else {
-                    self.open_notes(Some(path));
+                    self.with_features(|fs, cx| fs.notes.open(cx, Some(path)));
                 }
             }
-            Choice::NoteNew(project) => self.start_new_note(project),
+            Choice::NoteNew(project) => self.with_features(|fs, cx| fs.notes.start_new(cx, project)),
             Choice::Cauce(cmd) => {
                 let repo =
                     self.focused_id().and_then(|id| self.procs.get(&id)).and_then(|p| p.cauce.as_ref()).map(|c| c.repo.clone());

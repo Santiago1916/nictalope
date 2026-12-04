@@ -70,7 +70,7 @@ impl App {
             };
             open.push(dock::Open { panel: Panel::Browser, edge, size });
         }
-        if self.notes_visible() {
+        if self.features.notes.shown(&self.cfg) {
             open.push(dock::Open { panel: Panel::Notes, edge: Edge::Right, size: self.cfg.notes.width });
         }
         open
@@ -79,6 +79,16 @@ impl App {
     /// Whether `panel` is a tab next to other open panels (toggling it then brings it to the front).
     pub(super) fn dock_shared(&self, panel: Panel) -> bool {
         dock::plan(&self.docked()).iter().any(|s| s.shared_with_others(panel))
+    }
+
+    /// Toggles notes; when they are a tab behind another docked panel, brings them to the front
+    /// instead of closing them.
+    pub(super) fn toggle_notes(&mut self) {
+        if self.features.notes.shown(&self.cfg) && self.dock_shared(Panel::Notes) && self.inspector_tab != Panel::Notes {
+            self.inspector_tab = Panel::Notes;
+            return;
+        }
+        self.with_features(|fs, cx| fs.notes.toggle(cx));
     }
 
     /// Draws the docked panels, sharing the room so they never squash the terminals.
@@ -142,7 +152,7 @@ impl App {
         match panel {
             Panel::SystemMetrics => self.with_features(|fs, cx| fs.sysmetrics.body(ui, cx)),
             Panel::Browser => self.browser_body(ui, if edge == Edge::Bottom { Dock::Bottom } else { Dock::Right }),
-            Panel::Notes => self.notes_body(ui),
+            Panel::Notes => self.with_features(|fs, cx| fs.notes.body(ui, cx)),
         }
     }
 }

@@ -1,13 +1,20 @@
 //! Panel lateral de Notas: procesos, checklists interactivos (`- [ ]`) y bloques de comandos listos
 //! para pegar en el panel activo, guardados como archivos `.md` locales (por proyecto o generales).
+//!
+//! Es un `Feature`: no toca `App`. Pega, copia, devuelve el foco al terminal y trae su pestaña al
+//! frente con `Request`s; si comparte el panel con otro, `App::toggle_notes` (en
+//! `workspace_view.rs`) decide si traerla al frente o cerrarla.
 
+use std::path::Path;
+
+use super::feature::{Feature, Request, Services};
 use super::*;
 use crate::dock::Panel;
 use crate::notes::{self, NoteMeta, NoteScope};
 
 #[derive(Default)]
-pub(super) struct NotesSide {
-    pub(super) open: bool,
+pub(super) struct Notes {
+    open: bool,
     list: Vec<NoteMeta>,
     selected: Option<PathBuf>,
     content: String,
@@ -22,148 +29,147 @@ pub(super) struct NotesSide {
     cache: egui_commonmark::CommonMarkCache,
 }
 
-impl App {
-    pub(super) fn notes_visible(&self) -> bool {
-        self.cfg.notes.enabled && self.notes.open
+impl Feature for Notes {
+    fn shutdown(&mut self) {
+        self.flush();
+    }
+}
+
+/// Las entradas de notas de la paleta (`⌘P`): crear una de proyecto o general, y abrir cada nota.
+pub(super) fn palette_items(cfg: &Config, cwd: Option<&Path>) -> Vec<Item> {
+    if !cfg.notes.enabled {
+        return Vec::new();
+    }
+    let mut items = vec![
+        Item {
+            choice: Choice::NoteNew(true),
+            title: t("notes.new_project").into(),
+            detail: cwd.map(short_path).unwrap_or_default(),
+            cat: "cat.notes",
+        },
+        Item {
+            choice: Choice::NoteNew(false),
+            title: t("notes.new_global").into(),
+            detail: short_path(&notes::global_notes_dir()),
+            cat: "cat.notes",
+        },
+    ];
+    for n in notes::list_notes(cwd) {
+        let scope = match n.scope {
+            NoteScope::Project => t("notes.scope_project"),
+            NoteScope::RepoShared => t("notes.scope_repo"),
+            NoteScope::Global => t("notes.scope_global"),
+        };
+        items.push(Item {
+            choice: Choice::NoteOpen(n.path),
+            title: n.title,
+            detail: if n.preview.is_empty() { scope.into() } else { format!("{scope} · {}", n.preview) },
+            cat: "cat.notes",
+        });
+    }
+    items
+}
+
+impl Notes {
+    pub(super) fn shown(&self, cfg: &Config) -> bool {
+        cfg.notes.enabled && self.open
     }
 
-    pub(super) fn toggle_notes(&mut self) {
-        if !self.cfg.notes.enabled {
+    pub(super) fn toggle(&mut self, cx: &mut Services) {
+        if !cx.cfg.notes.enabled {
             return;
         }
-        if self.notes.open {
-            // Si comparte el panel derecho con otro inspector y no estaba activo, pasa a Notas.
-            if self.dock_shared(Panel::Notes) && self.inspector_tab != Panel::Notes {
-                self.inspector_tab = Panel::Notes;
-                return;
-            }
-            self.flush_note();
-            self.notes.open = false;
-            self.notes.creating = None;
-            self.ctx.memory_mut(|m| m.request_focus(Id::unique(TERM_ID)));
+        if self.open {
+            self.flush();
+            self.open = false;
+            self.creating = None;
+            cx.request(Request::FocusTerminal);
         } else {
-            self.open_notes(None);
+            self.open(cx, None);
         }
     }
 
-    pub(super) fn open_notes(&mut self, target: Option<PathBuf>) {
-        if !self.cfg.notes.enabled {
+    pub(super) fn open(&mut self, cx: &mut Services, target: Option<PathBuf>) {
+        if !cx.cfg.notes.enabled {
             return;
         }
-        self.notes.open = true;
-        self.inspector_tab = Panel::Notes;
-        self.refresh_notes_list(true);
+        self.open = true;
+        cx.request(Request::DockFront(Panel::Notes));
+        self.refresh_list(cx.focused_cwd().as_deref(), true);
         if let Some(p) = target {
-            self.select_note(&p);
-        } else if self.notes.selected.is_none()
-            && let Some(first) = self.notes.list.first().map(|n| n.path.clone())
+            self.select(&p);
+        } else if self.selected.is_none()
+            && let Some(first) = self.list.first().map(|n| n.path.clone())
         {
-            self.select_note(&first);
+            self.select(&first);
         }
     }
 
-    pub(super) fn notes_shutdown(&mut self) {
-        self.flush_note();
-    }
-
-    pub(super) fn note_palette_items(&self) -> Vec<Item> {
-        if !self.cfg.notes.enabled {
-            return Vec::new();
-        }
-        let cwd = self.focused_cwd();
-        let mut items = vec![
-            Item {
-                choice: Choice::NoteNew(true),
-                title: t("notes.new_project").into(),
-                detail: cwd.as_deref().map(short_path).unwrap_or_default(),
-                cat: "cat.notes",
-            },
-            Item {
-                choice: Choice::NoteNew(false),
-                title: t("notes.new_global").into(),
-                detail: short_path(&notes::global_notes_dir()),
-                cat: "cat.notes",
-            },
-        ];
-        for n in notes::list_notes(cwd.as_deref()) {
-            let scope = match n.scope {
-                NoteScope::Project => t("notes.scope_project"),
-                NoteScope::RepoShared => t("notes.scope_repo"),
-                NoteScope::Global => t("notes.scope_global"),
-            };
-            items.push(Item {
-                choice: Choice::NoteOpen(n.path),
-                title: n.title,
-                detail: if n.preview.is_empty() { scope.into() } else { format!("{scope} · {}", n.preview) },
-                cat: "cat.notes",
-            });
-        }
-        items
-    }
-
-    pub(super) fn start_new_note(&mut self, project: bool) {
-        if !self.cfg.notes.enabled {
+    pub(super) fn start_new(&mut self, cx: &mut Services, project: bool) {
+        if !cx.cfg.notes.enabled {
             return;
         }
-        self.notes.open = true;
-        self.inspector_tab = Panel::Notes;
-        self.refresh_notes_list(true);
-        self.notes.creating = Some((if project { NoteScope::Project } else { NoteScope::Global }, String::new(), true));
+        self.open = true;
+        cx.request(Request::DockFront(Panel::Notes));
+        self.refresh_list(cx.focused_cwd().as_deref(), true);
+        self.creating = Some((if project { NoteScope::Project } else { NoteScope::Global }, String::new(), true));
     }
 
-    pub(super) fn flush_note(&mut self) {
-        if self.notes.dirty_since.take().is_some()
-            && let Some(path) = &self.notes.selected
+    fn flush(&mut self) {
+        if self.dirty_since.take().is_some()
+            && let Some(path) = &self.selected
         {
-            let _ = notes::save_note(path, &self.notes.content);
+            let _ = notes::save_note(path, &self.content);
         }
     }
 
-    fn select_note(&mut self, path: &std::path::Path) {
-        if self.notes.selected.as_deref() != Some(path) {
-            self.flush_note();
+    fn select(&mut self, path: &Path) {
+        if self.selected.as_deref() != Some(path) {
+            self.flush();
         }
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        self.notes.selected = Some(path.to_path_buf());
-        self.notes.content = text;
-        self.notes.dirty_since = None;
-        self.notes.confirm_delete = false;
+        self.selected = Some(path.to_path_buf());
+        self.content = text;
+        self.dirty_since = None;
+        self.confirm_delete = false;
     }
 
-    pub(super) fn refresh_notes_list(&mut self, force: bool) {
-        let cwd = self.focused_cwd();
-        let cwd_changed = cwd != self.notes.last_cwd;
-        let due = force || cwd_changed || self.notes.last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
+    fn refresh_list(&mut self, cwd: Option<&Path>, force: bool) {
+        let cwd_changed = cwd != self.last_cwd.as_deref();
+        let due = force || cwd_changed || self.last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
         if !due {
             return;
         }
-        self.notes.last_cwd = cwd.clone();
-        self.notes.last_scan = Some(Instant::now());
-        self.notes.list = notes::list_notes(cwd.as_deref());
-        if let Some(sel) = &self.notes.selected
+        self.last_cwd = cwd.map(Path::to_path_buf);
+        self.last_scan = Some(Instant::now());
+        self.list = notes::list_notes(cwd);
+        if let Some(sel) = &self.selected
             && !sel.is_file()
         {
-            self.notes.selected = self.notes.list.first().map(|n| n.path.clone());
-            if let Some(first) = self.notes.selected.clone() {
-                self.notes.content = std::fs::read_to_string(first).unwrap_or_default();
+            self.selected = self.list.first().map(|n| n.path.clone());
+            if let Some(first) = self.selected.clone() {
+                self.content = std::fs::read_to_string(first).unwrap_or_default();
             } else {
-                self.notes.content.clear();
+                self.content.clear();
             }
         }
     }
 
-    pub(super) fn notes_body(&mut self, ui: &mut egui::Ui) {
-        self.refresh_notes_list(false);
-        if self.notes.dirty_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(400)) {
-            self.flush_note();
-            self.refresh_notes_list(true);
-        } else if self.notes.dirty_since.is_some() {
+    pub(super) fn body(&mut self, ui: &mut egui::Ui, cx: &mut Services) {
+        let cwd = cx.focused_cwd();
+        let cwd = cwd.as_deref();
+        self.refresh_list(cwd, false);
+        if self.dirty_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(400)) {
+            self.flush();
+            self.refresh_list(cwd, true);
+        } else if self.dirty_since.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(420));
         }
 
-        let (text_col, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
-        let danger = self.kit().danger;
-        let radius = CornerRadius::same(self.cfg.ui.corner_radius);
+        let (text_col, muted, accent, surface) = (cx.look.text, cx.look.muted, cx.look.accent, cx.look.surface);
+        let danger = cx.kit().danger;
+        let radius = CornerRadius::same(cx.cfg.ui.corner_radius);
+        let (chrome, page_bg) = (cx.look.chrome, cx.theme.bg);
 
         let mut close_panel = false;
         let mut pick_path: Option<PathBuf> = None;
@@ -174,32 +180,32 @@ impl App {
         let mut toggle_line: Option<usize> = None;
 
         // Cabecera del panel de Notas.
-        egui::Frame::new().fill(self.ui.chrome).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+        egui::Frame::new().fill(chrome).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(ui_kit::bold(t("notes.title"), 13.0).color(text_col));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button(RichText::new("×").size(13.0).color(muted)).on_hover_text(t("review.close")).clicked() {
                         close_panel = true;
                     }
-                    let mode_label = if self.notes.editing { t("notes.view_mode") } else { t("notes.edit_mode") };
-                    if self.notes.selected.is_some() && ui.button(RichText::new(mode_label).size(11.5)).clicked() {
-                        self.notes.editing = !self.notes.editing;
-                        if !self.notes.editing {
-                            self.flush_note();
-                            self.refresh_notes_list(true);
+                    let mode_label = if self.editing { t("notes.view_mode") } else { t("notes.edit_mode") };
+                    if self.selected.is_some() && ui.button(RichText::new(mode_label).size(11.5)).clicked() {
+                        self.editing = !self.editing;
+                        if !self.editing {
+                            self.flush();
+                            self.refresh_list(cwd, true);
                         }
                     }
                     if ui.button(RichText::new(t("notes.add_global")).size(11.5)).clicked() {
-                        self.notes.creating = Some((NoteScope::Global, String::new(), true));
+                        self.creating = Some((NoteScope::Global, String::new(), true));
                     }
                     if ui.button(RichText::new(t("notes.add_project")).size(11.5)).clicked() {
-                        self.notes.creating = Some((NoteScope::Project, String::new(), true));
+                        self.creating = Some((NoteScope::Project, String::new(), true));
                     }
                 });
             });
 
             // Cuadro rápido para crear una nota nueva (pide el foco una única vez al abrirse).
-            if let Some((scope, mut name, mut focus_once)) = self.notes.creating.clone() {
+            if let Some((scope, mut name, mut focus_once)) = self.creating.clone() {
                 ui.add_space(6.0);
                 let hint = match scope {
                     NoteScope::Project | NoteScope::RepoShared => t("notes.name_project_hint"),
@@ -233,35 +239,35 @@ impl App {
                     }
                 });
                 if cancel {
-                    self.notes.creating = None;
+                    self.creating = None;
                 } else if submit {
-                    self.notes.creating = None;
+                    self.creating = None;
                     create_req = Some((scope, name));
                 } else {
-                    self.notes.creating = Some((scope, name, focus_once));
+                    self.creating = Some((scope, name, focus_once));
                 }
             }
 
             // Filtro y pestañas de notas disponibles.
-            if self.notes.list.len() > 3 || !self.notes.filter.is_empty() {
+            if self.list.len() > 3 || !self.filter.is_empty() {
                 ui.add_space(5.0);
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.notes.filter)
+                    egui::TextEdit::singleline(&mut self.filter)
                         .desired_width(ui.available_width())
                         .font(FontId::proportional(11.5))
                         .hint_text(t("notes.search_hint")),
                 );
             }
-            if !self.notes.list.is_empty() {
+            if !self.list.is_empty() {
                 ui.add_space(5.0);
-                let q = self.notes.filter.trim().to_lowercase();
+                let q = self.filter.trim().to_lowercase();
                 egui::ScrollArea::horizontal().id_salt("notes-chips").show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for n in &self.notes.list {
+                        for n in &self.list {
                             if !q.is_empty() && !n.title.to_lowercase().contains(&q) && !n.preview.to_lowercase().contains(&q) {
                                 continue;
                             }
-                            let active = self.notes.selected.as_ref() == Some(&n.path);
+                            let active = self.selected.as_ref() == Some(&n.path);
                             let tag = match n.scope {
                                 NoteScope::Project => "P",
                                 NoteScope::RepoShared => "⎇",
@@ -286,10 +292,10 @@ impl App {
         ui.separator();
 
         // Cuerpo de la nota seleccionada.
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg).inner_margin(Margin::symmetric(12, 10))).show(
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(page_bg).inner_margin(Margin::symmetric(12, 10))).show(
             ui,
             |ui| {
-                let Some(sel_path) = self.notes.selected.clone() else {
+                let Some(sel_path) = self.selected.clone() else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(36.0);
                         ui.label(RichText::new(t("notes.empty")).size(12.5).color(muted));
@@ -297,21 +303,21 @@ impl App {
                     return;
                 };
 
-                if self.notes.editing {
+                if self.editing {
                     egui::ScrollArea::vertical().id_salt("notes-editor").auto_shrink([false, false]).show(ui, |ui| {
-                        let edit = egui::TextEdit::multiline(&mut self.notes.content)
+                        let edit = egui::TextEdit::multiline(&mut self.content)
                             .id(Id::unique("notes-body-editor"))
                             .font(FontId::monospace(12.0))
                             .desired_width(ui.available_width())
                             .desired_rows(22)
                             .frame(egui::Frame::NONE);
                         if ui.add(edit).changed() {
-                            self.notes.dirty_since = Some(Instant::now());
+                            self.dirty_since = Some(Instant::now());
                         }
                     });
                 } else {
-                    let tasks = notes::extract_tasks(&self.notes.content);
-                    let blocks = notes::extract_code_blocks(&self.notes.content);
+                    let tasks = notes::extract_tasks(&self.content);
+                    let blocks = notes::extract_code_blocks(&self.content);
                     egui::ScrollArea::vertical().id_salt("notes-reader").auto_shrink([false, false]).show(ui, |ui| {
                         // Checklist rápido arriba cuando la nota tiene pasos `- [ ]`.
                         if !tasks.is_empty() {
@@ -350,8 +356,8 @@ impl App {
                         ui.visuals_mut().override_text_color = Some(text_col);
                         egui_commonmark::CommonMarkViewer::new().default_implicit_uri_scheme("https://").show(
                             ui,
-                            &mut self.notes.cache,
-                            &self.notes.content,
+                            &mut self.cache,
+                            &self.content,
                         );
 
                         // Bloques de comandos listos para pegar en el terminal o copiar.
@@ -391,16 +397,16 @@ impl App {
                             if ui.button(RichText::new(t("notes.open_file")).size(11.0).color(muted)).clicked() {
                                 platform::open(&sel_path.to_string_lossy());
                             }
-                            if !self.notes.confirm_delete {
+                            if !self.confirm_delete {
                                 if ui.button(RichText::new(t("notes.delete")).size(11.0).color(muted)).clicked() {
-                                    self.notes.confirm_delete = true;
+                                    self.confirm_delete = true;
                                 }
                             } else {
                                 if ui.button(RichText::new(t("notes.delete_confirm")).size(11.0).color(danger)).clicked() {
                                     delete_selected = true;
                                 }
                                 if ui.button(RichText::new(t("common.cancel")).size(11.0)).clicked() {
-                                    self.notes.confirm_delete = false;
+                                    self.confirm_delete = false;
                                 }
                             }
                         });
@@ -410,54 +416,51 @@ impl App {
         );
 
         if let Some(line_idx) = toggle_line
-            && let Some(updated) = notes::toggle_task_line(&self.notes.content, line_idx)
+            && let Some(updated) = notes::toggle_task_line(&self.content, line_idx)
         {
-            self.notes.content = updated;
-            self.notes.dirty_since = Some(Instant::now());
-            self.flush_note();
+            self.content = updated;
+            self.dirty_since = Some(Instant::now());
+            self.flush();
         }
         if let Some((scope, title)) = create_req {
-            let cwd = self.focused_cwd();
-            match notes::create_note(&title, scope, cwd.as_deref()) {
+            match notes::create_note(&title, scope, cwd) {
                 Ok(path) => {
-                    self.refresh_notes_list(true);
-                    self.select_note(&path);
-                    self.notes.editing = true;
+                    self.refresh_list(cwd, true);
+                    self.select(&path);
+                    self.editing = true;
                 }
-                Err(e) => self.toast(e),
+                Err(e) => cx.toast(e),
             }
         }
         if let Some(p) = pick_path {
-            self.select_note(&p);
+            self.select(&p);
         }
-        if delete_selected && let Some(p) = self.notes.selected.take() {
+        if delete_selected && let Some(p) = self.selected.take() {
             let _ = std::fs::remove_file(p);
-            self.notes.confirm_delete = false;
-            self.refresh_notes_list(true);
-            if let Some(next) = self.notes.list.first().map(|n| n.path.clone()) {
-                self.select_note(&next);
+            self.confirm_delete = false;
+            self.refresh_list(cwd, true);
+            if let Some(next) = self.list.first().map(|n| n.path.clone()) {
+                self.select(&next);
             } else {
-                self.notes.content.clear();
+                self.content.clear();
             }
         }
         if let Some(code) = paste_cmd
-            && let Some(id) = self.focused_id()
+            && let Some(id) = cx.focused
         {
-            let is_shell = self.panes.get(&id).is_some_and(|p| !p.mode().contains(TermMode::BRACKETED_PASTE));
-            let shell_lines = self.cfg.security.confirm_multiline_paste && is_shell && code.contains('\n');
-            self.paste_guarded(id, code, shell_lines);
-            self.ctx.memory_mut(|m| m.request_focus(Id::unique(TERM_ID)));
+            let is_shell = cx.panes.get(id).is_some_and(|p| !p.mode().contains(TermMode::BRACKETED_PASTE));
+            let shell_lines = cx.cfg.security.confirm_multiline_paste && is_shell && code.contains('\n');
+            cx.request(Request::Paste { pane: id, text: code, shell_lines });
+            cx.request(Request::FocusTerminal);
         }
-        if let Some(code) = copy_cmd
-            && self.copy_guarded(code)
-        {
-            self.toast(t("reader.copied"));
+        if let Some(code) = copy_cmd {
+            cx.request(Request::Copy(code));
         }
         if close_panel {
-            self.flush_note();
-            self.notes.open = false;
-            self.notes.creating = None;
-            self.ctx.memory_mut(|m| m.request_focus(Id::unique(TERM_ID)));
+            self.flush();
+            self.open = false;
+            self.creating = None;
+            cx.request(Request::FocusTerminal);
         }
     }
 }
