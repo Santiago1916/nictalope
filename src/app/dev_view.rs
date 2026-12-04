@@ -313,7 +313,12 @@ impl App {
             self.send_review(&mut r);
         }
         if self.dev.shot.is_some() {
-            if t > ms("NICTALOPE_SHOT_DELAY_MS", 4500) {
+            // Two frames after it comes due: what a hook opened in the frame before (drawn on the
+            // next one, and a new Area is invisible on its first, sizing pass) is on screen even
+            // when a loaded machine skipped every frame between the hook and the capture.
+            let frame = self.ctx.cumulative_frame_nr();
+            let due = (t > ms("NICTALOPE_SHOT_DELAY_MS", 4500)).then(|| *self.dev.shot_due.get_or_insert(frame));
+            if due.is_some_and(|d| frame >= d + 2) {
                 let path = self.dev.shot.take().unwrap_or_default();
                 let ctx = self.ctx.clone();
                 self.ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {

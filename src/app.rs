@@ -372,6 +372,8 @@ struct DevHooks {
     injected: bool,
     review_sent: bool,
     shot: Option<PathBuf>,
+    /// The frame the capture came due on: it is taken two frames later (see `dev_hooks`).
+    shot_due: Option<u64>,
     /// Eventos de `hover:`/`at:` para la entrada cruda del cuadro siguiente (así los ven los widgets).
     raw: Vec<egui::Event>,
     /// NICTALOPE_DEMO_SETTINGS (ver settings_view.rs).
