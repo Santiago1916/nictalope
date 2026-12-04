@@ -4,6 +4,7 @@ use super::*;
 
 impl App {
     pub(super) fn drain_bridge(&mut self, window_focused: bool) {
+        self.poll_review_bases();
         let Some(rx) = &self.bridge_rx else { return };
         let events: Vec<_> = rx.try_iter().collect();
         for ev in events {
@@ -65,11 +66,18 @@ impl App {
             "SessionStart" => {
                 h.working = false;
                 // La base de la revisión: el commit que había cuando arrancó (no cambia al retomar).
+                // Two `git` calls per session run off the UI thread: restoring 20+ sessions used to
+                // freeze the window (see `poll_review_bases`).
                 if h.base.is_none()
-                    && let Some(root) = pay["cwd"].as_str().and_then(|c| crate::review::repo_root(std::path::Path::new(c)))
+                    && let Some(cwd) = pay["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from)
+                    && !self.review_bases.iter().any(|(id, _)| *id == ev.pane)
                 {
-                    let sha = crate::review::head(&root);
-                    h.base = Some((root, sha));
+                    let job = Job::spawn("nictalope-review-base", &self.ctx, move || {
+                        let root = crate::review::repo_root(&cwd)?;
+                        let sha = crate::review::head(&root);
+                        Some((root, sha))
+                    });
+                    self.review_bases.push((ev.pane, job));
                 }
             }
             "UserPromptSubmit" => {
@@ -439,5 +447,22 @@ impl App {
             let cwd = Some(PathBuf::from(&s.cwd)).filter(|p| p.is_dir());
             self.new_tab_in(cwd, Some(&format!("claude attach {}", s.id)), None);
         }
+    }
+
+    /// The review bases found off the UI thread for a `SessionStart` (the first one wins).
+    fn poll_review_bases(&mut self) {
+        let panes = &mut self.panes;
+        self.review_bases.retain(|(id, job)| match job.poll() {
+            Poll::Running => true,
+            Poll::Done(base) => {
+                if let Some(h) = panes.get_mut(id).and_then(|p| p.hook.as_mut())
+                    && h.base.is_none()
+                {
+                    h.base = base;
+                }
+                false
+            }
+            Poll::Lost => false,
+        });
     }
 }

@@ -5,10 +5,12 @@
 use super::*;
 use crate::attempts::{self, Attempt, AttemptSet, GitCmd, SavedSet, Totals};
 use crate::composer;
+use crate::job;
 use crate::project::PaneSpec;
 use crate::review::{self, FileDiff, FileStatus, LineKind};
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
+use std::path::Path;
 
 const TEXT_ID: &str = "attempts-text";
 /// Sin hooks no se sabe cuándo el agente está listo: se espera esto antes de pegar el prompt.
@@ -37,6 +39,64 @@ pub(super) struct Attempts {
     saved: Vec<SavedSet>,
     /// (próxima búsqueda, fin) de los paneles restaurados de los intentos.
     relink: Option<(Instant, Instant)>,
+    /// The git checks (or worktree creation) behind opening the dialog, launching or a keep/discard
+    /// confirmation, running off the UI thread; `tick_attempts` picks up the answer. One at a time.
+    check: Option<Job<Check>>,
+    /// The worktrees of the open dialog are being created: it cannot be closed until they are.
+    launching: bool,
+}
+
+/// What a git check off the UI thread found (see `Attempts::check`).
+enum Check {
+    Open(Result<Prep, &'static str>),
+    /// The worktrees for the dialog that is still open (with the slug they got).
+    Launch(Result<Vec<(PathBuf, String)>, String>),
+    Keep {
+        set: u64,
+        i: usize,
+        dirty: bool,
+        commits: usize,
+        branch: Option<String>,
+        repo_dirty: bool,
+    },
+    Discard {
+        set: u64,
+        keep: usize,
+        dirty: Vec<bool>,
+    },
+}
+
+/// What the dialog needs from the repo of the focused pane.
+struct Prep {
+    repo: PathBuf,
+    base: String,
+    branch: Option<String>,
+    dirty: bool,
+    installed: Vec<&'static str>,
+}
+
+/// The repo of `cwd` with its HEAD, branch and state (several `git` calls: off the UI thread).
+fn prep(cwd: Option<PathBuf>) -> Result<Prep, &'static str> {
+    let repo = cwd.as_deref().and_then(review::repo_root).ok_or("attempts.no_repo")?;
+    if review::git(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return Err("attempts.no_commits");
+    }
+    let installed: Vec<&'static str> = attempts::AGENTS.iter().copied().filter(|a| platform::which(a).is_some()).collect();
+    Ok(Prep {
+        base: review::head(&repo),
+        branch: attempts::current_branch(&repo),
+        dirty: attempts::is_dirty(&repo),
+        installed: if installed.is_empty() { vec!["claude"] } else { installed },
+        repo,
+    })
+}
+
+/// Picks a free slug and creates its worktrees (`git worktree add` per attempt).
+fn create_worktrees(repo: &Path, base: &str, text: &str, count: usize) -> Result<Vec<(PathBuf, String)>, String> {
+    let slug = attempts::free_slug(&attempts::slug(text), count, |s, n| {
+        attempts::folder(repo, s, n).exists() || attempts::branch_exists(repo, &attempts::branch(s, n))
+    });
+    attempts::create(repo, base, &slug, count)
 }
 
 /// Agente y perfil de un intento.
@@ -109,37 +169,75 @@ fn agent_label(command: &str) -> String {
 }
 
 impl App {
-    /// Abre el cuadro para el repo del panel enfocado.
+    /// Abre el cuadro para el repo del panel enfocado (once its git checks come back).
     pub(super) fn open_attempts(&mut self) {
-        let Some(repo) = self.focused_cwd().as_deref().and_then(review::repo_root) else {
-            self.toast(t("attempts.no_repo"));
-            return;
-        };
-        if review::git(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
-            self.toast(t("attempts.no_commits"));
+        if self.attempts.check.is_some() {
             return;
         }
-        let installed: Vec<&'static str> = attempts::AGENTS.iter().copied().filter(|a| platform::which(a).is_some()).collect();
-        let installed = if installed.is_empty() { vec!["claude"] } else { installed };
+        let cwd = self.focused_cwd();
+        self.attempts.check = Some(Job::spawn("nictalope-attempts", &self.ctx, move || Check::Open(prep(cwd))));
+    }
+
+    /// The same, waiting for git here (only for the demo hooks, which script the dialog right after).
+    fn open_attempts_now(&mut self) {
+        let p = prep(self.focused_cwd());
+        self.show_attempts_dialog(p);
+    }
+
+    fn show_attempts_dialog(&mut self, prep: Result<Prep, &'static str>) {
+        let prep = match prep {
+            Ok(p) => p,
+            Err(key) => {
+                self.toast(t(key));
+                return;
+            }
+        };
         // El perfil del panel enfocado es el punto de partida de todos.
         let profile = self.focused_id().and_then(|id| self.panes.get(&id)).and_then(|p| p.profile.clone());
-        let rows = (0..attempts::MAX).map(|_| Row { command: installed[0].to_string(), profile: profile.clone() }).collect();
+        let rows = (0..attempts::MAX).map(|_| Row { command: prep.installed[0].to_string(), profile: profile.clone() }).collect();
         let text = self.attempts.dialog.take().map(|d| d.text).unwrap_or_default();
         self.hints = None;
         self.term_search.close();
         self.attempts.dialog = Some(Dialog {
-            base: review::head(&repo),
-            branch: attempts::current_branch(&repo),
-            dirty: attempts::is_dirty(&repo),
-            repo,
+            base: prep.base,
+            branch: prep.branch,
+            dirty: prep.dirty,
+            repo: prep.repo,
             text,
             count: attempts::MIN,
             rows,
-            installed,
+            installed: prep.installed,
             pick: 0,
             focus: true,
             error: None,
         });
+    }
+
+    /// What the git check off the UI thread found: the dialog, the launch or a confirmation.
+    fn poll_attempts_check(&mut self) {
+        let done = job::take(&mut self.attempts.check);
+        if self.attempts.check.is_none() {
+            // Finished or lost (the thread died): the dialog can be closed again.
+            self.attempts.launching = false;
+        }
+        let Some(c) = done else { return };
+        match c {
+            Check::Open(p) => self.show_attempts_dialog(p),
+            Check::Launch(made) => {
+                let Some(mut d) = self.attempts.dialog.take() else { return };
+                match made.and_then(|made| self.finish_launch(&d, made)) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        d.error = Some(tf("attempts.error", &[("e", &e)]));
+                        self.attempts.dialog = Some(d);
+                    }
+                }
+            }
+            Check::Keep { set, i, dirty, commits, branch, repo_dirty } => {
+                self.confirm_keep(set, i, dirty, commits, branch, repo_dirty)
+            }
+            Check::Discard { set, keep, dirty } => self.confirm_discard(set, keep, &dirty),
+        }
     }
 
     /// Con el cuadro, la comparación o una confirmación abiertos, el teclado no va al terminal.
@@ -153,7 +251,9 @@ impl App {
             if a.confirm.is_some() {
                 a.confirm = None;
             } else if a.dialog.is_some() {
-                a.dialog = None;
+                if !a.launching {
+                    a.dialog = None;
+                }
             } else {
                 a.compare = None;
             }
@@ -166,14 +266,22 @@ impl App {
         true
     }
 
-    /// Crea los worktrees, abre una pestaña con un panel por intento y deja el prompt para cuando
-    /// cada agente esté listo.
-    fn launch_attempts(&mut self, d: &Dialog) -> Result<(), String> {
+    /// Crea los worktrees off the UI thread; the dialog stays open until they are there.
+    fn launch_attempts(&mut self, d: &Dialog) {
+        if self.attempts.check.is_some() {
+            return;
+        }
+        let (repo, base, text, count) = (d.repo.clone(), d.base.clone(), d.text.clone(), d.count);
+        self.attempts.launching = true;
+        self.attempts.check = Some(Job::spawn("nictalope-attempts", &self.ctx, move || {
+            Check::Launch(create_worktrees(&repo, &base, &text, count))
+        }));
+    }
+
+    /// Con los worktrees creados, abre una pestaña con un panel por intento y deja el prompt para
+    /// cuando cada agente esté listo.
+    fn finish_launch(&mut self, d: &Dialog, made: Vec<(PathBuf, String)>) -> Result<(), String> {
         let repo = d.repo.clone();
-        let slug = attempts::free_slug(&attempts::slug(&d.text), d.count, |s, n| {
-            attempts::folder(&repo, s, n).exists() || attempts::branch_exists(&repo, &attempts::branch(s, n))
-        });
-        let made = attempts::create(&repo, &d.base, &slug, d.count)?;
         let specs: Vec<PaneSpec> = made
             .iter()
             .zip(&d.rows)
@@ -236,6 +344,7 @@ impl App {
     /// Pega el prompt en cada agente cuando está listo: con hooks, tras su `SessionStart` (que llega
     /// después de que confíes en la carpeta); sin hooks, unos segundos después de abrirlo.
     pub(super) fn tick_attempts(&mut self) {
+        self.poll_attempts_check();
         self.restore_attempts();
         self.relink_attempts();
         self.persist_attempts();
@@ -602,22 +711,20 @@ impl App {
             d.pick = 0;
             d.focus = true;
         }
-        if cancel {
+        if cancel && !self.attempts.launching {
             if let Some(id) = self.focused_id() {
                 self.focus_pane(id);
             }
             return;
         }
         if go {
-            match self.launch_attempts(&d) {
-                Ok(()) => return,
-                Err(e) => d.error = Some(tf("attempts.error", &[("e", &e)])),
-            }
+            d.error = None;
+            self.launch_attempts(&d);
         }
         self.attempts.dialog = Some(d);
     }
 
-    /// Prepara la confirmación de quedarse con el intento `i`.
+    /// Prepara la confirmación de quedarse con el intento `i` (its git state is read off the UI thread).
     fn ask_keep(&mut self, set_id: u64, i: usize) {
         let Some(si) = self.set_index(set_id) else { return };
         let set = &self.attempts.sets[si];
@@ -626,17 +733,38 @@ impl App {
             self.toast(tf("attempts.keep_missing", &[("n", &a.n.to_string())]));
             return;
         }
-        let dirty = attempts::is_dirty(&a.path);
-        if !dirty && attempts::commits_since(&a.path, &set.base) == 0 {
+        if self.attempts.check.is_some() {
+            return;
+        }
+        let (path, base, repo) = (a.path.clone(), set.base.clone(), set.repo.clone());
+        self.attempts.check = Some(Job::spawn("nictalope-attempts", &self.ctx, move || {
+            let dirty = attempts::is_dirty(&path);
+            let commits = if dirty { 1 } else { attempts::commits_since(&path, &base) };
+            Check::Keep {
+                set: set_id,
+                i,
+                dirty,
+                commits,
+                branch: attempts::current_branch(&repo),
+                repo_dirty: attempts::is_dirty(&repo),
+            }
+        }));
+    }
+
+    fn confirm_keep(&mut self, set_id: u64, i: usize, dirty: bool, commits: usize, branch: Option<String>, repo_dirty: bool) {
+        let Some(si) = self.set_index(set_id) else { return };
+        let set = &self.attempts.sets[si];
+        let Some(a) = set.attempts.get(i) else { return };
+        if !dirty && commits == 0 {
             self.toast(tf("attempts.nothing", &[("n", &a.n.to_string())]));
             return;
         }
         let mut warnings = Vec::new();
-        match attempts::current_branch(&set.repo) {
+        match branch {
             Some(b) => warnings.push(tf("attempts.keep_into", &[("branch", &b)])),
             None => warnings.push(t("attempts.keep_detached").to_string()),
         }
-        if attempts::is_dirty(&set.repo) {
+        if repo_dirty {
             warnings.push(t("attempts.keep_repo_dirty").to_string());
         }
         if a.pane.is_some_and(|id| self.is_busy(id)) {
@@ -646,8 +774,22 @@ impl App {
         self.attempts.confirm = Some(Pending::Keep { set: set_id, i, cmds, warnings, error: None });
     }
 
-    /// Prepara la confirmación de descartar todos menos `keep`.
+    /// Prepara la confirmación de descartar todos menos `keep` (`git status` of each worktree off
+    /// the UI thread).
     fn ask_discard(&mut self, set_id: u64, keep: usize) {
+        let Some(si) = self.set_index(set_id) else { return };
+        if self.attempts.check.is_some() {
+            return;
+        }
+        let paths: Vec<Option<PathBuf>> =
+            self.attempts.sets[si].attempts.iter().map(|a| (!a.removed && !a.missing).then(|| a.path.clone())).collect();
+        self.attempts.check = Some(Job::spawn("nictalope-attempts", &self.ctx, move || {
+            let dirty = paths.iter().map(|p| p.as_deref().is_some_and(attempts::is_dirty)).collect();
+            Check::Discard { set: set_id, keep, dirty }
+        }));
+    }
+
+    fn confirm_discard(&mut self, set_id: u64, keep: usize, dirty: &[bool]) {
         let Some(si) = self.set_index(set_id) else { return };
         let set = &self.attempts.sets[si];
         let items: Vec<DiscardItem> = set
@@ -665,7 +807,7 @@ impl App {
                 if a.missing {
                     label.push_str(&format!("  ·  {}", t("attempts.st_missing")));
                 }
-                let dirty = !a.missing && attempts::is_dirty(&a.path);
+                let dirty = !a.missing && dirty.get(i).copied().unwrap_or(false);
                 DiscardItem { i, label, dirty, on: i != keep, force: false }
             })
             .collect();
@@ -1195,9 +1337,9 @@ impl App {
         match s {
             "go" => {
                 if let Some(d) = self.attempts.dialog.take() {
-                    match self.launch_attempts(&d) {
-                        Ok(()) => {}
-                        Err(e) => eprintln!("demo attempts: {e}"),
+                    let made = create_worktrees(&d.repo, &d.base, &d.text, d.count);
+                    if let Err(e) = made.and_then(|made| self.finish_launch(&d, made)) {
+                        eprintln!("demo attempts: {e}");
                     }
                 }
             }
@@ -1232,7 +1374,7 @@ impl App {
                 }
             }
             _ if s.starts_with("open:") => {
-                self.open_attempts();
+                self.open_attempts_now();
                 if let Some(d) = self.attempts.dialog.as_mut() {
                     d.text = s["open:".len()..].replace("\\n", "\n");
                     let n = d.text.chars().count();

@@ -32,6 +32,7 @@ mod graphics;
 mod i18n;
 mod ide;
 mod image;
+mod job;
 mod keys;
 mod layout;
 mod mcp;

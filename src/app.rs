@@ -18,6 +18,7 @@ use egui::{
 use crate::config::{self, Config, hex};
 use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
+use crate::job::{Job, Poll};
 use crate::keys::{Action, Combo, parse_list};
 use crate::layout::{
     Dir, Divider, Node, PaneId, Tab, Zone, attach_node_to_active, attach_tab, detach_pane_from_tabs, reorder_tabs,
@@ -258,6 +259,10 @@ pub struct App {
     /// Servidores de mcp.toml.
     mcp: Vec<crate::mcp::McpServer>,
     confirm: Option<Confirm>,
+    /// Confirmed cauce and agy actions running off the UI thread.
+    confirm_jobs: Vec<Job<palette_view::ConfirmDone>>,
+    /// Review base (repo root, HEAD) of a `SessionStart`, found off the UI thread.
+    review_bases: Vec<(PaneId, Job<ReviewBase>)>,
     /// Canal local con los hooks de los agentes.
     bridge: Option<crate::bridge::Bridge>,
     bridge_rx: Option<Receiver<crate::bridge::BridgeEvent>>,
@@ -374,6 +379,8 @@ struct DevHooks {
 }
 
 const TERM_ID: &str = "nictalope-term";
+/// Repo root and HEAD when an agent session started (the base of its review).
+type ReviewBase = Option<(PathBuf, String)>;
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -468,6 +475,8 @@ impl App {
             lang_override: saved.as_ref().and_then(|s| s.language.clone()),
             mcp: Vec::new(),
             confirm: None,
+            confirm_jobs: Vec::new(),
+            review_bases: Vec::new(),
             bridge: None,
             bridge_rx: None,
             approvals: Vec::new(),
@@ -1804,6 +1813,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_recordings();
+        // The flight log is written by its own thread: let it finish before the process ends.
+        self.flight_rec.flush();
         self.notes_shutdown();
         self.browser_shutdown();
         self.sysmetrics_shutdown();
