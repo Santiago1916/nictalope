@@ -151,71 +151,6 @@ pub enum Status {
     Waiting,
 }
 
-/// Estado exacto de una sesión de agente, según sus hooks y su uso reportado.
-#[derive(Clone, Debug, Default)]
-pub struct HookState {
-    /// Entre `UserPromptSubmit` y `Stop`.
-    pub working: bool,
-    pub needs_permission: bool,
-    /// (id, título, terminada).
-    pub tasks: Vec<(String, String, bool)>,
-    /// Subagentes corriendo (su tipo).
-    pub subagents: Vec<String>,
-    /// Archivos que editó en esta sesión.
-    pub files: Vec<String>,
-    /// Repo y commit al arrancar la sesión: la base de la revisión de cambios.
-    pub base: Option<(std::path::PathBuf, String)>,
-    /// Transcript de la conversación (para el lector en markdown).
-    pub transcript: Option<std::path::PathBuf>,
-    pub last_message: Option<String>,
-    pub compacting: bool,
-    pub quota: Quota,
-    pub usage: AgentUsageState,
-}
-
-/// Acumulador de tokens de la sesión activa fuera de Claude (`AgentUsage`).
-#[derive(Clone, Debug, Default)]
-pub struct AgentUsageState {
-    pub session_id: Option<String>,
-    /// Última foto acumulada leída del transcript o del plugin (`snapshot`).
-    pub snapshot: crate::metrics::Tokens,
-    /// Foto inicial antes del primer delta en vivo (sesión retomada).
-    pub base: crate::metrics::Tokens,
-    /// Respuestas ya sumadas por delta en vivo (`response_id` / `request_id`).
-    pub seen: std::collections::HashSet<String>,
-    pub deltas: crate::metrics::Tokens,
-}
-
-impl AgentUsageState {
-    /// Reinicia el acumulador cuando empieza otra sesión en el mismo panel.
-    pub fn ensure_session(&mut self, sid: Option<&str>) -> bool {
-        let Some(s) = sid.filter(|s| !s.is_empty()) else { return false };
-        if self.session_id.as_deref() == Some(s) {
-            return false;
-        }
-        *self = Self { session_id: Some(s.to_string()), ..Default::default() };
-        true
-    }
-
-    pub fn effective(&self) -> crate::metrics::Tokens {
-        let mut live = self.base;
-        live.add(&self.deltas);
-        if live.total() > self.snapshot.total() { live } else { self.snapshot }
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Quota {
-    pub model: Option<String>,
-    pub cost_usd: Option<f64>,
-    pub total_tokens: Option<u64>,
-    pub context_tokens: Option<u64>,
-    pub context_pct: Option<f64>,
-    /// (porcentaje usado, reinicio en segundos Unix).
-    pub five_hour: Option<(f64, i64)>,
-    pub seven_day: Option<(f64, i64)>,
-}
-
 /// Resaltado extra sobre la grilla: coincidencias de búsqueda, links bajo el ratón, etiquetas.
 pub struct Mark {
     pub range: Match,
@@ -361,7 +296,7 @@ pub struct Pane {
     pub status: Status,
     pub bell: bool,
     /// Lo que avisan los hooks del agente (gana sobre la heurística de salida).
-    pub hook: Option<HookState>,
+    pub hook: Option<crate::bridge::HookState>,
     pub cols: usize,
     pub rows: usize,
     selecting: bool,

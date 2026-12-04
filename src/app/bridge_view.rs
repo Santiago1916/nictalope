@@ -1,6 +1,9 @@
 //! Eventos del bridge de Claude, cuotas, aprobaciones y sesiones en segundo plano.
 
 use super::*;
+use std::path::Path;
+
+use crate::bridge::{BridgeEvent, Effect, Hook, HookEvent};
 
 impl App {
     pub(super) fn drain_bridge(&mut self, window_focused: bool) {
@@ -17,9 +20,10 @@ impl App {
                 self.handle_api(ev);
                 continue;
             }
-            self.flight_event(&ev);
+            let hook = Hook::parse(&ev.event, &ev.payload);
             let (pane, at) = (ev.pane, ev.at);
-            self.handle_bridge(ev, window_focused);
+            self.flight_event(pane, &hook, at);
+            self.handle_hook(ev, &hook, window_focused);
             self.flight_sample(pane, at);
         }
         // Los pedidos que Claude ya dejó de esperar se quitan (Claude muestra su propio prompt).
@@ -29,269 +33,142 @@ impl App {
         });
     }
 
-    pub(super) fn handle_bridge(&mut self, ev: crate::bridge::BridgeEvent, window_focused: bool) {
+    /// Handles one bridge event that has not been parsed yet (demos and tests build them by hand).
+    pub(super) fn handle_bridge(&mut self, ev: BridgeEvent, window_focused: bool) {
+        let hook = Hook::parse(&ev.event, &ev.payload);
+        self.handle_hook(ev, &hook, window_focused);
+    }
+
+    /// One hook event: plugins, the pane's state machine (`HookState::apply`, which decides) and
+    /// the effects it returns (run here, in order).
+    fn handle_hook(&mut self, ev: BridgeEvent, hook: &Hook, window_focused: bool) {
         self.plugins.on_event(&ev.event, &ev.payload);
-        let pay = &ev.payload;
-        if ev.event == "SessionStart" {
-            self.images_session(ev.pane, pay["session_id"].as_str(), pay["source"].as_str());
-        } else if ev.event == "UserPromptSubmit" {
-            self.images_submitted(ev.pane);
+        match &hook.event {
+            HookEvent::SessionStart { source } => self.images_session(ev.pane, hook.session_id.as_deref(), source.as_deref()),
+            HookEvent::UserPromptSubmit => self.images_submitted(ev.pane),
+            _ => {}
         }
-        let name = if self.panes.contains_key(&ev.pane) { self.display_name(ev.pane) } else { String::new() };
-        let Some(p) = self.panes.get_mut(&ev.pane) else {
+        let pane = ev.pane;
+        // The name as it was before this event (toasts and notifications use it).
+        let name = if self.panes.contains_key(&pane) { self.display_name(pane) } else { String::new() };
+        let Some(p) = self.panes.get_mut(&pane) else {
             if let Some(r) = ev.reply {
                 let _ = r.send(String::new());
             }
             return;
         };
-        let stopped = ev.event == "Stop";
-        let stop_cwd = pay["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from);
-        let h = p.hook.get_or_insert_with(Default::default);
-        if let Some(tp) = pay["transcript_path"].as_str().filter(|s| !s.is_empty()) {
-            let tp_path = PathBuf::from(tp);
-            if p.claude_dir.is_none()
-                && let Some(dir) = crate::sessions::claude_dir_from_transcript(&tp_path)
-            {
-                p.claude_dir = Some(dir);
-            }
-            h.transcript = Some(tp_path);
-        }
-        // Cualquier evento de Claude trae el `session_id` vigente (también tras `/resume` o `/clear`):
-        // mantenerlo al día en el panel y en `procs` evita guardar una conversación vieja al cerrar.
-        if ev.event != "AgentUsage"
-            && let Some(sid) = pay["session_id"].as_str().filter(|s| !s.is_empty())
+        if let Some(tp) = &hook.transcript
+            && p.claude_dir.is_none()
+            && let Some(dir) = crate::sessions::claude_dir_from_transcript(tp)
         {
+            p.claude_dir = Some(dir);
+        }
+        // Keep the current session id in the pane and in `procs`, so closing never saves an old one.
+        if let Some(sid) = hook.live_session() {
             p.session_id = Some(sid.to_string());
-            if let Some(c) = self.procs.get_mut(&ev.pane).and_then(|pr| pr.claude.as_mut()) {
+            if let Some(c) = self.procs.get_mut(&pane).and_then(|pr| pr.claude.as_mut()) {
                 c.session_id = Some(sid.to_string());
             }
         }
-        match ev.event.as_str() {
-            "SessionStart" => {
-                h.working = false;
-                // La base de la revisión: el commit que había cuando arrancó (no cambia al retomar).
-                // Two `git` calls per session run off the UI thread: restoring 20+ sessions used to
-                // freeze the window (see `poll_review_bases`).
-                if h.base.is_none()
-                    && let Some(cwd) = pay["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from)
-                    && !self.review_bases.iter().any(|(id, _)| *id == ev.pane)
-                {
-                    let job = Job::spawn("nictalope-review-base", &self.ctx, move || {
-                        let root = crate::review::repo_root(&cwd)?;
-                        let sha = crate::review::head(&root);
-                        Some((root, sha))
-                    });
-                    self.review_bases.push((ev.pane, job));
-                }
-            }
-            "UserPromptSubmit" => {
-                h.working = true;
-                h.needs_permission = false;
-            }
-            "Stop" => {
-                h.working = false;
-                h.needs_permission = false;
-                h.subagents.clear();
-                h.last_message = pay["last_assistant_message"].as_str().map(str::to_string);
-            }
-            "Notification" => match pay["notification_type"].as_str() {
-                Some("permission_prompt") => h.needs_permission = true,
-                Some("idle_prompt") | Some("agent_completed") => h.working = false,
-                _ => {}
-            },
-            "SubagentStart" => h.subagents.push(pay["agent_type"].as_str().unwrap_or("subagente").to_string()),
-            "SubagentStop" => {
-                let kind = pay["agent_type"].as_str().unwrap_or("");
-                if let Some(i) =
-                    h.subagents.iter().position(|a| a == kind).or(if h.subagents.is_empty() { None } else { Some(0) })
-                {
-                    h.subagents.remove(i);
-                }
-            }
-            "TaskCreated" => {
-                let id = pay["task_id"].as_str().unwrap_or("").to_string();
-                let subject = pay["task_subject"].as_str().unwrap_or("").to_string();
-                h.tasks.retain(|(t, _, _)| *t != id);
-                h.tasks.push((id, subject, false));
-            }
-            "TaskCompleted" => {
-                let id = pay["task_id"].as_str().unwrap_or("");
-                if let Some(t) = h.tasks.iter_mut().find(|(t, _, _)| t == id) {
-                    t.2 = true;
-                }
-            }
-            "PreCompact" => h.compacting = true,
-            "PostCompact" => h.compacting = false,
-            "PostToolUse" => {
-                let file =
-                    pay["tool_input"]["file_path"].as_str().or(pay["tool_input"]["notebook_path"].as_str()).map(str::to_string);
-                if let Some(f) = file {
-                    if !h.files.contains(&f) {
-                        h.files.push(f.clone());
-                        if h.files.len() > 300 {
-                            h.files.remove(0);
-                        }
-                    }
-                    // Choque: otro agente ya editó ese mismo archivo en esta ejecución.
-                    let me = ev.pane;
-                    let other = self
-                        .panes
-                        .iter()
-                        .find(|(id, o)| **id != me && o.hook.as_ref().is_some_and(|oh| oh.files.contains(&f)))
-                        .map(|(id, _)| *id);
-                    if let Some(o) = other {
-                        let other_name = self.display_name(o);
-                        let short =
-                            std::path::Path::new(&f).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(f.clone());
-                        self.toast(tf("clash.toast", &[("a", &name), ("b", &other_name), ("file", &short)]));
-                    }
-                }
-            }
-            "PermissionRequest" => {
-                h.needs_permission = true;
-                let tool = pay["tool_name"].as_str().unwrap_or("?").to_string();
-                let input = &pay["tool_input"];
-                let summary = input["command"]
-                    .as_str()
-                    .or(input["file_path"].as_str())
-                    .or(input["url"].as_str())
-                    .or(input["pattern"].as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| input.to_string());
-                // Rutas cortas: relativas a la carpeta del agente o con ~ (más fáciles de leer).
-                let cwd = pay["cwd"].as_str().map(str::to_string);
-                let summary = match &cwd {
-                    Some(c) if summary.starts_with(&format!("{c}/")) => summary[c.len() + 1..].to_string(),
-                    _ => short_path(std::path::Path::new(&summary)),
-                };
-                let approvals_on = self.cfg.integrations.claude.approvals;
-                // Sin presupuesto, el pedido espera en la bandeja aunque la bandeja o el IDE lo soltarían.
-                let held = self.budget_holds(ev.pane);
-                match ev.reply {
-                    Some(reply) if held || (approvals_on && !self.ide_takes_edit(ev.pane, &tool)) => {
-                        if !window_focused {
-                            let key = if held { "budget.held_notify" } else { "approvals.notify" };
-                            let msg = tf(key, &[("agent", &name), ("tool", &tool)]);
-                            platform::notify("nictalope", &msg);
-                            if self.cfg.integrations.push.enabled {
-                                platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
-                            }
-                        }
-                        self.voice_on_approval(ev.pane, &name, &tool, &summary);
-                        self.approvals.push(Approval {
-                            pane: ev.pane,
-                            tool,
-                            summary: summary.chars().take(300).collect(),
-                            suggestions: pay["permission_suggestions"].clone(),
-                            reply: Some(reply),
-                            at: Instant::now(),
+        let effects = p.hook.get_or_insert_with(Default::default).apply(hook, &self.cfg.metrics.prices);
+        let mut reply = ev.reply;
+        for effect in effects {
+            match effect {
+                Effect::CaptureReviewBase { cwd } => {
+                    // Two `git` calls per session run off the UI thread: restoring 20+ sessions used
+                    // to freeze the window (see `poll_review_bases`).
+                    if !cwd.is_empty() && !self.review_bases.iter().any(|(id, _)| *id == pane) {
+                        let cwd = PathBuf::from(cwd);
+                        let job = Job::spawn("nictalope-review-base", &self.ctx, move || {
+                            let root = crate::review::repo_root(&cwd)?;
+                            let sha = crate::review::head(&root);
+                            Some((root, sha))
                         });
+                        self.review_bases.push((pane, job));
                     }
-                    Some(reply) => {
-                        let _ = reply.send(String::new());
+                }
+                Effect::AdoptSession(sid) => {
+                    if let Some(p) = self.panes.get_mut(&pane) {
+                        p.session_id = Some(sid);
                     }
-                    None => {}
+                }
+                Effect::FileEdited(file) => self.warn_file_clash(pane, &name, &file),
+                Effect::PermissionRequested(req) => {
+                    let summary = hook
+                        .relative_to_cwd(&req.summary)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| short_path(Path::new(&req.summary)));
+                    self.request_permission(pane, &name, req, summary, reply.take(), window_focused);
+                }
+                Effect::QuotaObserved { session, cost, five_hour, seven_day } => {
+                    self.warn_rate_limits(window_focused, five_hour, seven_day);
+                    self.budget_observe(pane, session.as_deref(), cost, window_focused);
+                }
+                // A turn started: checkpoint of the worktree (in a thread).
+                Effect::TurnStarted => self.checkpoint_turn(pane, &ev.payload),
+                Effect::AgentReplied(msg) => self.voice_on_agent_reply(pane, &msg),
+                // The "when you finish, do X" queue goes on, then attempts and verification.
+                Effect::AgentStopped { cwd } => {
+                    self.on_agent_stop(pane);
+                    self.attempts_on_stop(pane);
+                    self.verify_on_stop(pane, cwd);
                 }
             }
-            "StatusLine" => {
-                let q = &mut h.quota;
-                q.model = pay["model"]["display_name"].as_str().map(str::to_string);
-                q.cost_usd = pay["cost"]["total_cost_usd"].as_f64();
-                let cost = q.cost_usd;
-                q.context_pct = pay["context_window"]["used_percentage"].as_f64();
-                let window = |w: &str| -> Option<(f64, i64)> {
-                    let r = &pay["rate_limits"][w];
-                    Some((r["used_percentage"].as_f64()?, r["resets_at"].as_i64().unwrap_or(0)))
-                };
-                q.five_hour = window("five_hour");
-                q.seven_day = window("seven_day");
-                let (five, seven) = (q.five_hour, q.seven_day);
-                self.warn_rate_limits(window_focused, five, seven);
-                self.budget_observe(ev.pane, pay["session_id"].as_str(), cost, window_focused);
-            }
-            "AgentUsage" => {
-                let sid = pay["session_id"].as_str();
-                if h.usage.ensure_session(sid) {
-                    h.quota = crate::pane::Quota::default();
-                    if let Some(s) = sid {
-                        p.session_id = Some(s.to_string());
-                    }
-                }
-                let parse_tok = |v: &serde_json::Value| crate::metrics::Tokens {
-                    input: v["input"].as_u64().unwrap_or(0),
-                    cache_read: v["cache_read"].as_u64().unwrap_or(0),
-                    cache_write: v["cache_write"].as_u64().unwrap_or(0),
-                    cache_write_1h: 0,
-                    output: v["output"].as_u64().unwrap_or(0),
-                    messages: 1,
-                };
-                match pay["mode"].as_str() {
-                    Some("delta") => {
-                        let key = pay["key"].as_str().unwrap_or("");
-                        if key.is_empty() || (h.usage.seen.len() < 4096 && h.usage.seen.insert(key.to_string())) {
-                            h.usage.deltas.add(&parse_tok(&pay["tokens"]));
-                        }
-                    }
-                    _ => {
-                        if pay["tokens"].is_object() {
-                            let snap = parse_tok(&pay["tokens"]);
-                            if h.usage.seen.is_empty() && h.usage.base.total() == 0 {
-                                h.usage.base = snap;
-                            }
-                            h.usage.snapshot = snap;
-                        }
-                    }
-                }
-                let q = &mut h.quota;
-                if let Some(m) = pay["model"].as_str().filter(|m| !m.is_empty()) {
-                    q.model = Some(m.to_string());
-                }
-                let eff = h.usage.effective();
-                if let Some(tot) =
-                    pay["total_tokens"].as_u64().map(|t| t.max(eff.total())).or_else(|| (eff.total() > 0).then_some(eff.total()))
-                {
-                    q.total_tokens = Some(q.total_tokens.unwrap_or(0).max(tot));
-                }
-                if let Some(ctx) = pay["context_tokens"].as_u64() {
-                    q.context_tokens = Some(ctx);
-                    if let Some(win) = pay["context_window"].as_u64().filter(|&w| w > 0) {
-                        q.context_pct = Some(ctx as f64 / win as f64 * 100.0);
-                    }
-                }
-                if let Some(c) = pay["cost_usd"].as_f64() {
-                    q.cost_usd = Some(c);
-                } else if eff.total() > 0
-                    && let Some(price) = q.model.as_deref().and_then(|m| crate::metrics::price_for(m, &self.cfg.metrics.prices))
-                {
-                    q.cost_usd = Some(eff.cost(&price));
-                }
-                let window = |w: &str| -> Option<(f64, i64)> {
-                    Some((pay[w]["used_percentage"].as_f64()?, pay[w]["resets_at"].as_i64().unwrap_or(0)))
-                };
-                if let Some(w) = window("five_hour") {
-                    q.five_hour = Some(w);
-                }
-                if let Some(w) = window("seven_day") {
-                    q.seven_day = Some(w);
-                }
-                let (cost, five, seven) = (q.cost_usd, q.five_hour, q.seven_day);
-                self.warn_rate_limits(window_focused, five, seven);
-                self.budget_observe(ev.pane, sid, cost, window_focused);
-            }
-            _ => {}
         }
-        // Empezó un turno: punto de control del árbol de trabajo (en un hilo).
-        if ev.event == "UserPromptSubmit" {
-            self.checkpoint_turn(ev.pane, &ev.payload);
+    }
+
+    /// Clash: another agent already edited the same file in this run.
+    fn warn_file_clash(&mut self, me: PaneId, name: &str, file: &str) {
+        let other = self
+            .panes
+            .iter()
+            .find(|(id, o)| **id != me && o.hook.as_ref().is_some_and(|oh| oh.files.iter().any(|f| f == file)))
+            .map(|(id, _)| *id);
+        if let Some(o) = other {
+            let other_name = self.display_name(o);
+            let short = Path::new(file).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string());
+            self.toast(tf("clash.toast", &[("a", name), ("b", &other_name), ("file", &short)]));
         }
-        // Cola «cuando termines, haz X»: sale lo siguiente.
-        if stopped {
-            if let Some(msg) = pay["last_assistant_message"].as_str().filter(|s| !s.trim().is_empty()) {
-                self.voice_on_agent_reply(ev.pane, msg);
+    }
+
+    /// A permission request: to the approvals tray (with a notification if the window is not
+    /// focused), or straight back to the agent so it shows its own prompt.
+    fn request_permission(
+        &mut self,
+        pane: PaneId,
+        name: &str,
+        req: crate::bridge::Permission,
+        summary: String,
+        reply: Option<Sender<String>>,
+        window_focused: bool,
+    ) {
+        let approvals_on = self.cfg.integrations.claude.approvals;
+        // Out of budget, the request waits in the tray even if the tray or the IDE would let it go.
+        let held = self.budget_holds(pane);
+        match reply {
+            Some(reply) if held || (approvals_on && !self.ide_takes_edit(pane, &req.tool)) => {
+                if !window_focused {
+                    let key = if held { "budget.held_notify" } else { "approvals.notify" };
+                    let msg = tf(key, &[("agent", name), ("tool", &req.tool)]);
+                    platform::notify("nictalope", &msg);
+                    if self.cfg.integrations.push.enabled {
+                        platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
+                    }
+                }
+                self.voice_on_approval(pane, name, &req.tool, &summary);
+                self.approvals.push(Approval {
+                    pane,
+                    tool: req.tool,
+                    summary: summary.chars().take(300).collect(),
+                    suggestions: req.suggestions,
+                    reply: Some(reply),
+                    at: Instant::now(),
+                });
             }
-            self.on_agent_stop(ev.pane);
-            self.attempts_on_stop(ev.pane);
-            self.verify_on_stop(ev.pane, stop_cwd);
+            Some(reply) => {
+                let _ = reply.send(String::new());
+            }
+            None => {}
         }
     }
 
