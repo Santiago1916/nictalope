@@ -282,7 +282,7 @@ impl App {
                         }
                     }
                     if self.cfg.system_metrics.enabled {
-                        let on = self.sysmetrics_visible();
+                        let on = self.features.sysmetrics.shown(&self.cfg);
                         let col = if on { self.ui.accent } else { self.ui.text };
                         let fill = if on { self.ui.accent.gamma_multiply(0.18) } else { lift(self.ui.surface, 0.04) };
                         let stroke = if on {
@@ -385,7 +385,7 @@ impl App {
             });
         }
         if toggle_sysmetrics {
-            self.toggle_sysmetrics();
+            self.with_features(|fs, cx| fs.sysmetrics.toggle(cx));
         }
         if toggle_notes {
             self.toggle_notes();

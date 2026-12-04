@@ -58,8 +58,9 @@ impl App {
     /// The open docked panels, outermost first: system metrics, then the browser, then notes.
     fn docked(&self) -> Vec<dock::Open> {
         let mut open = Vec::new();
-        if self.sysmetrics_visible() {
-            let edge = if self.sysmetrics.dock_left { Edge::Left } else { Edge::Right };
+        let sysmetrics = &self.features.sysmetrics;
+        if sysmetrics.shown(&self.cfg) {
+            let edge = if sysmetrics.dock_left { Edge::Left } else { Edge::Right };
             open.push(dock::Open { panel: Panel::SystemMetrics, edge, size: self.cfg.system_metrics.width });
         }
         if self.browser_open() {
@@ -139,7 +140,7 @@ impl App {
 
     fn dock_body(&mut self, ui: &mut egui::Ui, panel: Panel, edge: Edge) {
         match panel {
-            Panel::SystemMetrics => self.sysmetrics_body(ui),
+            Panel::SystemMetrics => self.with_features(|fs, cx| fs.sysmetrics.body(ui, cx)),
             Panel::Browser => self.browser_body(ui, if edge == Edge::Bottom { Dock::Bottom } else { Dock::Right }),
             Panel::Notes => self.notes_body(ui),
         }

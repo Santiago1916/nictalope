@@ -49,6 +49,7 @@ mod composer_view;
 mod daemon_view;
 mod dev_view;
 mod distribution_view;
+mod feature;
 mod flight_view;
 mod git_info_view;
 mod helpers;
@@ -301,8 +302,8 @@ pub struct App {
     notes: notes_view::NotesSide,
     /// The tab in front when docked panels share a slot (see `crate::dock`).
     inspector_tab: crate::dock::Panel,
-    /// Panel lateral de métricas de sistema, RAM, disco y tiempos.
-    sysmetrics: system_metrics_view::SystemMetricsSide,
+    /// Self-contained parts of the window (system metrics so far); see `feature.rs`.
+    features: feature::Features,
     /// Terminal web remota local (LAN / Tailscale) para controlar sesiones desde el celular.
     remote: remote_view::RemoteSide,
     /// Modo voz: micrófono (dictado) y lectura en voz alta de respuestas de agentes.
@@ -485,7 +486,7 @@ impl App {
             browser: Default::default(),
             notes: Default::default(),
             inspector_tab: crate::dock::Panel::Browser,
-            sysmetrics: Default::default(),
+            features: Default::default(),
             remote: Default::default(),
             voice: Default::default(),
             close: Default::default(),
@@ -1508,6 +1509,13 @@ impl App {
             }
             return;
         }
+        // A feature with a dialog open takes the keyboard the same way.
+        if self.features_own_keyboard() {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
         let nothing_focused = ui.memory(|m| m.focused().is_none());
         if nothing_focused {
             ui.memory_mut(|m| m.request_focus(term_id));
@@ -1708,7 +1716,7 @@ impl eframe::App for App {
         self.flight_tick();
         self.unattended_tick();
         self.browser_tick();
-        self.sysmetrics_tick();
+        self.features_tick();
         self.remote_tick();
         self.voice_tick();
 
@@ -1755,6 +1763,7 @@ impl eframe::App for App {
         self.share_ui(ui);
         self.remote_modal(ui);
         self.voice_modal(ui);
+        self.features_overlay(ui);
         self.stuck_ui(ui);
         self.workflow_modals(ui);
         self.cauce_done_ui(ui);
@@ -1770,7 +1779,7 @@ impl eframe::App for App {
         self.stop_recordings();
         self.notes_shutdown();
         self.browser_shutdown();
-        self.sysmetrics_shutdown();
+        self.features_shutdown();
         self.remote_shutdown();
         self.voice_shutdown();
         let keep = self.close_keep_on_exit();

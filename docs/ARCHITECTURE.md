@@ -94,10 +94,12 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 ### Submódulos de interfaz (`src/app/`)
 
 Cada vista o integración tiene su archivo bajo `src/app/`:
-- **Terminal y ventana:** `workspace_view.rs` (la vista principal, `MainView`, y los paneles acoplados), `a11y_view.rs`, `daemon_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `osc_notify_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
+- **Terminal y ventana:** `workspace_view.rs` (la vista principal, `MainView`, y los paneles acoplados), `feature.rs` (el trait `Feature` y su contexto `Services`), `system_metrics_view.rs` (primer `Feature`: el panel de métricas de sistema), `a11y_view.rs`, `daemon_view.rs`, `distribution_view.rs`, `image_preview_view.rs`, `osc_notify_view.rs`, `quick_view.rs`, `secrets_view.rs`, `shell_marks_view.rs`, `term_input.rs`, `translucency_view.rs`, `ui_kit_view.rs`.
 - **Sidebar y puentes:** `agy_view.rs`, `api_view.rs`, `cauce_view.rs`, `git_info_view.rs`, `ide_view.rs`, `sidebar_context_view.rs`, `sidebar_rail_view.rs`, `stuck_view.rs`.
 - **Vistas de sesión y orquestación:** `attempts_view.rs`, `budget_view.rs`, `checkpoints_view.rs`, `composer_view.rs`, `flight_view.rs`, `metrics_view.rs`, `orchestrate_view.rs`, `project_view.rs`, `reader_view.rs`, `review_view.rs`, `share_view.rs`, `unattended_view.rs`, `verify_view.rs`, `workflow_view.rs`.
 - **Ajustes y plugins:** `plugin_agent_view.rs`, `plugins_view.rs`, `settings_plugins.rs`, `settings_view.rs`, `vault_view.rs`, `welcome_view.rs`.
+
+Las vistas nuevas no deberían tocar `App`: una parte autocontenida de la ventana implementa `Feature` (`feature.rs`) con `tick`, `overlay`, `owns_keyboard` y `shutdown`, todos opcionales, y es un campo de `Features` listado una vez en `Features::all`. El bucle del frame la recorre sin que haya que sumarla a la lista de ticks, de overlays, a la cadena del teclado ni a `on_exit`. En vez de `&mut App` recibe `Services`: la configuración, el contexto de egui (para arrancar hilos), los colores, una vista de solo lectura de los paneles, avisos (`toast`) y `Request`s para lo que solo la ventana puede hacer (enfocar un panel, abrir la vista de costos). `system_metrics_view.rs` es el primero; notas, voz, remoto y cierre son los candidatos siguientes.
 
 ## Flujo de la terminal
 
