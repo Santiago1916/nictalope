@@ -1,0 +1,146 @@
+# Dragón: cría de dragón de pie, vista 3/4 mirando a la derecha, cola a la izquierda. 24x24, luz arriba a la izquierda.
+name = "dragon"
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+..........DD....DD......
+..........DKD...DKD.....
+...........DKkD..DKkD...
+.........DDDDDDDDDDDD...
+........DllllRRRRRRRsD..
+..DD...DllDDRRRRDDRRRsD.
+..DsD..DlDEEDRRDEEDRRsD.
+.DWssD.DlEHPERREHPERlllD
+.DWWssDDlEPPERREPPERRDRD
+DWWWWsDDRsEEsRRsEEsRRRRD
+DWDWWWsDRRRRRRRDDDDDDDDD
+.D.DWWsDsRRRRRRDRRRRTsD.
+....DDDDssRRRRRsDDDDDD..
+.......DsRRRYYYYYD......
+..D....DlRRRYYYDDDD.....
+.DlD...DlRRRYYDlRRsD....
+DlRsD..DlRRRYYDRRRsD....
+.DRD...DlRRRYYyDTTTD....
+.DRD...DRRRRRYYyyD......
+.DRRDDDDRRRRRRyysD......
+..DlRRRRsRRRRRsssD......
+...DDDDDsRsDDlRRsD......
+.......DsRsD.DlRRsD.....
+.......DTDTD.DTDTDD.....
+'''
+
+[colors]
+D = "#3d0f0b"  # contorno
+R = "#e0453a"  # escamas
+l = "#f57a5c"  # escamas con luz
+s = "#b02f27"  # escamas en sombra
+W = "#9c2b20"  # alas
+Y = "#ffcf70"  # panza
+y = "#e6a64e"  # panza en sombra
+K = "#f5d76e"  # cuernos
+k = "#c9a03e"  # cuernos en sombra
+E = "#ffd23f"  # ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+T = "#fff6e0"  # colmillo y garras
+m = "#6e1410"  # boca abierta
+
+[blink]
+at = 5
+rows = '''
+          RR    RR
+         RRRR  RRRR
+         DRRD  DRRD
+         RDDR  RDDR
+         RRRR  RRRR
+'''
+
+[yawn]
+at = 5
+rows = '''
+          RR    RR
+         RRRR  RRRR
+         DRRD  DRRD
+         RDDR  RDDR
+         RRRR  RRRR
+
+                mmmm m
+               DmmllmmD
+                DsRRsD
+                   DD
+'''
+
+[[walk]]
+at = 21
+rows = '''
+       sRsD  Dl RsD
+      DsRsD. .Dl RsD
+      DTDTD. .DTDT D
+'''
+
+[[walk]]
+at = 21
+rows = '''
+             Dl RsD
+              TDTD
+             ......
+'''
+
+[[walk]]
+at = 21
+rows = '''
+        DsR lR sD.
+       .DsRsDlR sD.
+       .DTDTDTDTD .
+'''
+
+[[walk]]
+at = 22
+rows = '''
+        TDT
+       .....
+'''
+
+[[part]]
+at = 4
+rows = '''
+  DD
+   sD
+ DW sD
+   W sD
+DW  W
+  D  Ws
+.D.D
+ . .DD
+    .
+'''
+
+[[part]]
+at = 2
+rows = '''
+   DD
+   DsD
+  DWsD
+   WssD
+ DWWWsD
+   WWsD
+DWD W
+ .D  Ws
+...D
+ . .DD
+    .
+'''
+
+[[part]]
+at = 4
+rows = '''
+  DD
+   sD
+ DW sD
+   W sD
+DW  W
+  D  Ws
+.D.D
+ . .DD
+    .
+'''

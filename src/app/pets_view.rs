@@ -17,6 +17,31 @@ pub(super) struct PetWatch {
     greeted: bool,
     /// Turnos para hablar cuando hay varias mascotas.
     next_speaker: usize,
+    /// Dónde está la tarjeta «Te necesitan» (la mascota la mira cuando alguien pide permiso).
+    pub(super) attention: Option<egui::Pos2>,
+    /// Comandos que fallaron desde el último cuadro: panel, comando y código.
+    pub(super) failed: Vec<(PaneId, String, i32)>,
+    /// El último estado del CI de cada PR (por URL), para avisar cuando cambia.
+    ci: HashMap<String, crate::git_info::Checks>,
+    /// Paneles cuyo contexto ya avisó que se llena (se rearma al compactar).
+    context_warned: HashSet<PaneId>,
+    /// Silenciada desde el menú: sin globos ni saltos del Dock hasta entonces.
+    muted_until: Option<Instant>,
+    /// La mascota del menú contextual abierto.
+    menu_pet: usize,
+    /// La línea «Hoy: …» de la tarjeta y cuándo se calculó.
+    today: Option<(Instant, Option<String>)>,
+    /// El índice de uso que lee la tarjeta (se arranca la primera vez que le pasas el cursor).
+    indexer: Option<std::sync::Arc<crate::metrics::Indexer>>,
+}
+
+/// Lo mínimo que tiene que durar un comando para que la mascota avise que falló (los errores de
+/// tipeo al instante no cuentan).
+const FAILED_MIN_SECS: f64 = 3.0;
+
+/// Códigos de salida que no son un fallo: Ctrl-C (130) y Ctrl-Z (148).
+fn is_failure(code: i32) -> bool {
+    !matches!(code, 0 | 130 | 148)
 }
 
 impl App {
@@ -156,7 +181,12 @@ impl App {
                 said.push((pet::Tone::Alert, tf("pet.stuck", &[("agent", &self.display_name(id)), ("why", &why)])));
             }
         }
-        if alert && !window_focused && self.cfg.pet.alerts {
+        said.extend(self.pet_news());
+        let muted = self.pet_muted();
+        if muted {
+            said.clear();
+        }
+        if alert && !muted && !window_focused && self.cfg.pet.alerts {
             self.ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
         if self.pets.is_empty() || !self.cfg.pet.talk {
@@ -165,7 +195,7 @@ impl App {
         }
         // Al abrir, un saludo según la hora.
         let now = self.ctx.input(|i| i.time);
-        if !self.pet_watch.greeted && window_focused && now > 1.5 {
+        if !self.pet_watch.greeted && !muted && window_focused && now > 1.5 {
             self.pet_watch.greeted = true;
             let ts = crate::metrics::now();
             let hour = (ts + crate::metrics::local_offset(ts)).rem_euclid(86_400) / 3600;
@@ -234,19 +264,89 @@ impl App {
         pet::strip_layout(&self.pets.iter().map(|p| p.species.clone()).collect::<Vec<_>>(), width, self.cfg.pet.scale)
     }
 
+    /// ¿Está silenciada desde el menú?
+    fn pet_muted(&self) -> bool {
+        self.pet_watch.muted_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Lo que la mascota cuenta además de los agentes: un comando que falló, el CI de un PR que se
+    /// puso en rojo (o en verde después de correr) y un contexto que se llena.
+    fn pet_news(&mut self) -> Vec<(pet::Tone, String)> {
+        let mut news = Vec::new();
+        for (id, cmd, code) in std::mem::take(&mut self.pet_watch.failed) {
+            let agent = self.display_name(id);
+            news.push((pet::Tone::Alert, tf("pet.failed", &[("cmd", &cmd), ("agent", &agent), ("code", &code.to_string())])));
+        }
+        let ids: Vec<PaneId> = self.tabs.iter().flat_map(|t| leaves(&t.root)).collect();
+        let mut prs: Vec<crate::git_info::Pr> = Vec::new();
+        for &id in &ids {
+            if let Some(pr) = self.git_of(id).and_then(|g| g.pr.clone())
+                && !prs.iter().any(|p| p.url == pr.url)
+            {
+                prs.push(pr);
+            }
+        }
+        use crate::git_info::Checks;
+        for pr in prs {
+            // La primera vez que se ve un PR no avisa: solo los cambios mientras la app está abierta.
+            match self.pet_watch.ci.insert(pr.url.clone(), pr.checks) {
+                Some(before) if before != pr.checks && pr.checks == Checks::Fail => {
+                    news.push((pet::Tone::Alert, tf("pet.ci_red", &[("n", &pr.number.to_string())])));
+                }
+                Some(Checks::Pending) if pr.checks == Checks::Pass => {
+                    news.push((pet::Tone::Cheer, tf("pet.ci_green", &[("n", &pr.number.to_string())])));
+                }
+                _ => {}
+            }
+        }
+        // Un contexto que pasa el umbral avisa una vez; al bajar (compactó) se rearma.
+        let full: HashMap<PaneId, u8> = ids.iter().filter_map(|&id| Some((id, self.context_warn(id)?))).collect();
+        self.pet_watch.context_warned.retain(|id| full.contains_key(id));
+        for &id in &ids {
+            if let Some(&pct) = full.get(&id)
+                && self.pet_watch.context_warned.insert(id)
+            {
+                let agent = self.display_name(id);
+                news.push((pet::Tone::Alert, tf("pet.context", &[("agent", &agent), ("pct", &pct.to_string())])));
+            }
+        }
+        news
+    }
+
+    /// Anota los comandos que fallaron para que la mascota los cuente (los llama el aviso de
+    /// comandos largos con lo que acaba de terminar).
+    pub(super) fn pet_note_failed(&mut self, id: PaneId, f: &crate::shell_marks::Finished) {
+        let Some(code) = f.exit.filter(|c| is_failure(*c)) else { return };
+        if f.secs < FAILED_MIN_SECS || self.pets.is_empty() {
+            return;
+        }
+        // El comando puede traer un secreto (`export TOKEN=…`): sale tapado.
+        let cmd = crate::secrets_guard::redact(&f.cmd.clone().unwrap_or_else(|| self.display_name(id)));
+        self.pet_watch.failed.push((id, truncate(&cmd, 40), code));
+    }
+
     /// Pinta las mascotas en `strip`. Tocar una te lleva al agente que pide permiso (o al que
-    /// terminó sin que lo vieras); si nadie te espera, cuenta cómo van las sesiones.
+    /// terminó sin que lo vieras); si nadie te espera, cuenta cómo van las sesiones. Con el cursor
+    /// encima muestra una tarjeta con el resumen, y el clic derecho abre su menú.
     pub(super) fn paint_pets(
         &mut self,
         painter: &egui::Painter,
         overlay: &egui::Painter,
         strip: Rect,
         mood: Mood,
-        click: Option<egui::Pos2>,
+        resp: &egui::Response,
     ) {
         let now = self.ctx.input(|i| i.time);
         let layout = self.pet_strip(strip.width());
         let look = self.pet_look();
+        let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten();
+        // Los ojos siguen al cursor; si alguien pide permiso, miran la tarjeta «Te necesitan».
+        let pointer = self.ctx.input(|i| {
+            let inside = i.pointer.has_pointer() && i.viewport().focused.unwrap_or(true);
+            i.pointer.latest_pos().filter(|_| inside)
+        });
+        let gaze = if mood == Mood::Asking { self.pet_watch.attention.or(pointer) } else { pointer };
+        let cues = pet::Cues { gaze, pointer };
         let target = click.and_then(|_| self.pet_target());
         let msg = click.map(|_| match target {
             Some(id) => (pet::Tone::Alert, tf("pet.go", &[("agent", &self.display_name(id))])),
@@ -256,7 +356,7 @@ impl App {
         for (i, p) in self.pets.iter_mut().enumerate() {
             // Cada mascota tiene su carril para no encimarse (si no entran, se achican o van en dos filas).
             let lane = layout.lane(strip, i);
-            let body = p.update_and_paint(painter, overlay, lane, strip, layout.scale, mood, now, &look);
+            let body = p.update_and_paint(painter, overlay, lane, strip, layout.scale, mood, now, &look, &cues);
             if let (Some(pos), Some((tone, text))) = (click, &msg)
                 && body.expand(4.0).contains(pos)
             {
@@ -269,6 +369,148 @@ impl App {
         }
         if touched && let Some(id) = target {
             self.focus_pane(id);
+        }
+        // La mascota bajo el cursor (o la más cercana, para el menú).
+        let near = |pets: &[Pet], pos: egui::Pos2| {
+            pets.iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (a.body().center().x - pos.x).abs().total_cmp(&(b.body().center().x - pos.x).abs()))
+                .map(|(i, _)| i)
+        };
+        let hovered = resp.hover_pos().and_then(|pos| self.pets.iter().position(|p| p.body().expand(4.0).contains(pos)));
+        if resp.secondary_clicked()
+            && let Some(i) = resp.interact_pointer_pos().and_then(|pos| near(&self.pets, pos))
+        {
+            self.pet_watch.menu_pet = i;
+        }
+        resp.context_menu(|ui| self.pet_menu(ui));
+        if let Some(i) = hovered {
+            self.ctx.set_cursor_icon(CursorIcon::PointingHand);
+            resp.clone().on_hover_ui_at_pointer(|ui| self.pet_card(ui, i, mood));
+        } else if std::env::var_os("NICTALOPE_DEMO_PET_CARD").is_some()
+            && let Some(body) = self.pets.first().map(|p| p.body())
+            && body.is_positive()
+        {
+            // Para las capturas: la tarjeta de la primera mascota, como si tuviera el cursor encima.
+            let ctx = self.ctx.clone();
+            egui::Area::new(Id::unique("pet-card-demo"))
+                .order(egui::Order::Tooltip)
+                .pivot(Align2::LEFT_BOTTOM)
+                .fixed_pos(egui::pos2(body.right() + 8.0, body.top() - 8.0))
+                .show(&ctx, |ui| egui::Frame::popup(ui.style()).show(ui, |ui| self.pet_card(ui, 0, mood)));
+        }
+    }
+
+    /// La tarjeta al pasarle el cursor: cómo está, cómo van las sesiones, lo gastado hoy, el
+    /// contexto más lleno y los PR con el CI en rojo.
+    fn pet_card(&mut self, ui: &mut egui::Ui, i: usize, mood: Mood) {
+        let muted_color = self.ui.muted;
+        ui.set_max_width(280.0);
+        let name = self.pets.get(i).map(|p| p.species.name.clone()).unwrap_or_default();
+        let feel = t(match mood {
+            Mood::Sleeping => "pet.mood.sleeping",
+            Mood::Idle => "pet.mood.idle",
+            Mood::Working => "pet.mood.working",
+            Mood::Waiting => "pet.mood.waiting",
+            Mood::Asking => "pet.mood.asking",
+            Mood::Worried => "pet.mood.worried",
+            Mood::Done => "pet.mood.done",
+        });
+        ui.label(ui_kit::bold(format!("{name} · {feel}"), ui_kit::TEXT_BODY));
+        ui.label(RichText::new(self.pet_summary()).size(ui_kit::TEXT_SMALL));
+        if let Some(today) = self.pet_today() {
+            ui.label(RichText::new(today).size(ui_kit::TEXT_SMALL));
+        }
+        let ids: Vec<PaneId> = self.tabs.iter().flat_map(|t| leaves(&t.root)).collect();
+        if let Some((id, pct)) = ids.iter().filter_map(|&id| Some((id, self.context_warn(id)?))).max_by_key(|(_, p)| *p) {
+            let line = tf("pet.card.context", &[("agent", &self.display_name(id)), ("pct", &pct.to_string())]);
+            ui.label(RichText::new(line).size(ui_kit::TEXT_SMALL).color(self.ui.working));
+        }
+        let mut red: Vec<crate::git_info::Pr> = Vec::new();
+        for &id in &ids {
+            if let Some(pr) = self.git_of(id).and_then(|g| g.pr.clone())
+                && pr.checks == crate::git_info::Checks::Fail
+                && !red.iter().any(|p| p.url == pr.url)
+            {
+                red.push(pr);
+            }
+        }
+        for pr in red.iter().take(2) {
+            let line = tf("pet.card.ci", &[("n", &pr.number.to_string()), ("title", &truncate(&pr.title, 36))]);
+            ui.label(RichText::new(line).size(ui_kit::TEXT_SMALL).color(self.kit().danger));
+        }
+        if let Some(until) = self.pet_watch.muted_until.filter(|t| Instant::now() < *t) {
+            let ts = crate::metrics::now() + until.saturating_duration_since(Instant::now()).as_secs() as i64;
+            let local = (ts + crate::metrics::local_offset(ts)).rem_euclid(86_400);
+            let hhmm = format!("{:02}:{:02}", local / 3600, local % 3600 / 60);
+            ui.label(RichText::new(tf("pet.card.muted", &[("t", &hhmm)])).size(ui_kit::TEXT_SMALL).color(muted_color));
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new(t("pet.hint")).size(ui_kit::TEXT_TINY).color(muted_color));
+    }
+
+    /// «Hoy: 1,2 M tokens · $3.40», de todas las sesiones de Claude del día (con el índice de uso;
+    /// se recalcula cada 15 s como mucho).
+    fn pet_today(&mut self) -> Option<String> {
+        let fresh = self.pet_watch.today.as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(15));
+        if !fresh {
+            let indexer =
+                self.pet_watch.indexer.get_or_insert_with(|| crate::metrics::shared_indexer(&self.cfg, &self.wake)).clone();
+            let snap = indexer.shared.lock().map(|s| s.snapshot.clone()).ok();
+            let line = snap.and_then(|snap| {
+                let (tokens, cost) =
+                    crate::metrics::today(&snap, crate::metrics::now(), &self.cfg.metrics.prices, &crate::metrics::local_offset);
+                (tokens.total() > 0).then(|| {
+                    tf("pet.card.today", &[("tokens", &fmt_tokens(tokens.total())), ("cost", &crate::budget::usd(cost))])
+                })
+            });
+            self.pet_watch.today = Some((Instant::now(), line));
+        }
+        self.pet_watch.today.as_ref().and_then(|(_, line)| line.clone())
+    }
+
+    /// El menú del clic derecho: ir a quien te necesita, silenciarla una hora, cambiarla por otra
+    /// especie o quitarla (si hay más de una).
+    fn pet_menu(&mut self, ui: &mut egui::Ui) {
+        let i = self.pet_watch.menu_pet.min(self.pets.len().saturating_sub(1));
+        let Some(current) = self.pets.get(i).map(|p| p.species.name.clone()) else { return };
+        if let Some(id) = self.pet_target()
+            && ui.button(tf("pet.menu.go", &[("agent", &self.display_name(id))])).clicked()
+        {
+            self.focus_pane(id);
+            ui.close();
+        }
+        let muted = self.pet_muted();
+        if ui.button(t(if muted { "pet.menu.unmute" } else { "pet.menu.mute" })).clicked() {
+            self.pet_watch.muted_until = (!muted).then(|| Instant::now() + Duration::from_secs(3600));
+            self.pet_watch.queue.clear();
+            ui.close();
+        }
+        let mut swap = None;
+        ui.menu_button(t("pet.menu.change"), |ui| {
+            for name in pet::BUILTIN {
+                if ui.selectable_label(*name == current, *name).clicked() {
+                    swap = Some(name.to_string());
+                    ui.close();
+                }
+            }
+        });
+        let mut remove = false;
+        if self.pets.len() > 1 && ui.button(t("pet.menu.remove")).clicked() {
+            remove = true;
+            ui.close();
+        }
+        let mut names = self.pet_names();
+        if let Some(new) = swap.filter(|n| *n != current) {
+            names.retain(|n| *n != new);
+            match names.iter().position(|n| *n == current) {
+                Some(at) => names[at] = new,
+                None => names.push(new),
+            }
+            self.set_pets(names);
+        } else if remove {
+            names.retain(|n| *n != current);
+            self.set_pets(names);
         }
     }
 

@@ -381,15 +381,13 @@ impl App {
             });
             if pets_here {
                 let (strip, resp) = ui.allocate_exact_size(vec2(ui.available_width(), strip_h), Sense::click());
-                let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t("pet.hint"));
-                let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten();
                 let painter = ui.painter_at(strip.expand2(vec2(0.0, 40.0)));
                 // Los globos, por encima de la tarjeta de sugerencias (que se dibuja después).
                 let overlay = ui
                     .ctx()
                     .layer_painter(egui::LayerId::new(egui::Order::Middle, Id::unique("pet-bubbles")))
                     .with_clip_rect(ui.clip_rect());
-                self.paint_pets(&painter, &overlay, strip, mood, click);
+                self.paint_pets(&painter, &overlay, strip, mood, &resp);
             }
             if self.cfg.ui.tips && !self.tips_hidden {
                 ui.add_space(6.0);

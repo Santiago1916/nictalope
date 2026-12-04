@@ -61,6 +61,7 @@ SHOT_PY=$(native "$ROOT/scripts/ui-shot.py")
 # [keys] del config base, todos en el mismo cuadro: varios `at:x:y` en un cuadro solo registran el último.
 DOCK="NICTALOPE_DEMO_INPUT_MS=2500;NICTALOPE_DEMO_INPUT"
 BROWSER_BOTTOM="[browser]\ndock = 'bottom'"
+ALL_PETS="[pet]\nkinds = ['buho', 'gato', 'zorro', 'fantasma', 'robot', 'perro', 'pinguino', 'rana', 'pulpo', 'capibara', 'ajolote', 'mapache', 'dragon', 'conejo', 'panda', 'tortuga', 'abeja']"
 SCENARIOS=(
     "arranque|Arranque con un panel y texto|"
     "paleta|Paleta de comandos (⌘P)|NICTALOPE_DEMO_INPUT=$PALETTE_KEY;NICTALOPE_DEMO_INPUT_MS=2500"
@@ -68,6 +69,7 @@ SCENARIOS=(
     "ajustes-distribucion|Ajustes: Distribución|NICTALOPE_DEMO_SETTINGS=layout;NICTALOPE_DEMO_SETTINGS_MS=2500"
     "bienvenida|Bienvenida: paso de diseño con vista previa|NICTALOPE_WELCOME=1;NICTALOPE_DEMO_WELCOME=design:hover=paper"
     "demo-permiso|Agente de demostración pidiendo permiso|NICTALOPE_TYPE=;NICTALOPE_WELCOME=1;NICTALOPE_DEMO_WELCOME=start:demo;NICTALOPE_SHOT_DELAY_MS=9500"
+    "mascotas|Las 17 mascotas y su tarjeta (como con el cursor encima)|NICTALOPE_DEMO_PET_CARD=1|$ALL_PETS"
     "lector|Lector de la respuesta|NICTALOPE_DEMO_READER=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=reader;NICTALOPE_DEMO_ACTION_MS=3000"
     "metricas|Métricas de uso|NICTALOPE_DEMO_ACTION=metrics;NICTALOPE_DEMO_ACTION_MS=3000"
     "vuelo|Grabadora de vuelo|NICTALOPE_DEMO_FLIGHT=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=flight;NICTALOPE_DEMO_ACTION_MS=3000"

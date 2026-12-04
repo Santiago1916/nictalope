@@ -1,0 +1,131 @@
+# Perrito canela: 24x24 en 3/4 mirando a la derecha, orejas caídas y cola que se menea.
+name = "perro"
+floats = false
+part_mode = "fidget"
+part_fps = 12.0
+frame = '''
+............DDDDDDDD....
+.........DDDLLBBBBBbDDD.
+........DbSLBBBBBBBBbSSD
+.......DbSSLBBBBBBBBbSsD
+......DSSSSBDDBBBBDDbSsD
+......DSSSLDEEDBBDEEDbSD
+..DD..DSSSLEHPEBBEHPEbSD
+.DLBD.DSSsLEPPEBBEPPEbsD
+.DLBD.DSSsBBEEBBBBEEbbsD
+.DLBD.DsSsBBWWWWWWWWbbsD
+.DLBD.DsSsBWWWWNNWWWWbD.
+..DLBDDDssBWWWDWWDWWWbD.
+...DLLLLLLBWWWWDDWWWwD..
+..DLBBSSSBBBbbbTTbbbbD..
+..DLBSSSSBBBBWWWWWbbbD..
+..DBBBSSBBBBBBWWWwbbD...
+..DbBBBBBBBBBBBWwbbbD...
+...DbbbbbbbbbbbbbbbD....
+...DLBDbbDDDDLBDbbD.....
+...DLBDbbD..DLBDbbD.....
+...DLBDbbD..DLBDbbD.....
+...DLBDbbD..DLBDbbD.....
+...DWWDssD..DWWDssD.....
+....DD.DD....DD.DD......
+'''
+
+[colors]
+D = "#2a1a10"  # contorno
+L = "#ecc08a"  # pelaje con luz
+B = "#d9a066"  # pelaje
+b = "#b67e47"  # pelaje en sombra
+S = "#8a5a2e"  # orejas y manchas
+s = "#6a4222"  # orejas en sombra
+W = "#f7ead6"  # hocico y pecho
+w = "#dcc9ac"  # crema en sombra
+E = "#efe7d8"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+N = "#111111"  # nariz
+T = "#ff7a8a"  # lengua
+m = "#6a2420"  # boca abierta
+
+[blink]
+at = 4
+rows = '''
+            BB    BBB
+           BBBB  BBBB
+           DBBD  DBBD
+           BDDB  BDDB
+            BB    BBB
+'''
+
+[yawn]
+at = 4
+rows = '''
+            BB    BBB
+           BBBB  BBBB
+           bDDb  bDDb
+           BBBB  BBBB
+            BB    BBB
+
+
+               DD
+             DmmmmD
+             Dm  mD
+              DDDD
+'''
+
+[[walk]]
+at = 21
+rows = '''
+   .DLBDD. DLBD.D bD
+   .D WDD. DW D.D sD
+    . D .   D . . D
+'''
+
+[[walk]]
+at = 21
+rows = '''
+       ss    WW
+       DD.  .DD
+       ..    ..
+'''
+
+[[walk]]
+at = 21
+rows = '''
+  DLBD.D bD .DLBDD.
+  DW D.D sD .D WDD.
+   D . . D   . D .
+'''
+
+[[walk]]
+at = 21
+rows = '''
+    WW          ss
+   .DD          DD.
+    ..          ..
+'''
+
+[[part]]
+at = 6
+rows = '''
+  . D
+ .DLBD
+ .DLBD
+ .DLBD
+'''
+
+[[part]]
+at = 6
+rows = '''
+ D .
+DLBD.
+DLBD.
+DLBD.
+'''
+
+[[part]]
+at = 6
+rows = '''
+  . D
+ .DLBD
+ .DLBD
+'''

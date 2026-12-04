@@ -219,12 +219,13 @@ impl App {
     /// Tarjeta «Te necesitan»: los pedidos de permiso de los agentes, para responder sin buscar la pestaña.
     pub(super) fn approvals_card(&mut self, ui: &mut egui::Ui) {
         if self.approvals.is_empty() {
+            self.pet_watch.attention = None;
             return;
         }
         let mut answer = None;
         let mut jump = None;
         let mut budget_act = None;
-        self.kit().side_card(self.ui.working.gamma_multiply(0.7)).show(ui, |ui| {
+        let card = self.kit().side_card(self.ui.working.gamma_multiply(0.7)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
                 ui_kit::bold(
@@ -292,6 +293,8 @@ impl App {
                 });
             }
         });
+        // La mascota mira hacia acá mientras alguien pide permiso.
+        self.pet_watch.attention = Some(card.response.rect.center());
         ui.add_space(8.0);
         if let Some(b) = budget_act {
             self.budget_apply(b);

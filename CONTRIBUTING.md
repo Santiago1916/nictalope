@@ -111,7 +111,7 @@ Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) jun
   - `NICTALOPE_DEMO_ARRANGE=1` (con `NICTALOPE_DEMO_SECOND`) arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
   - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` aíslan la configuración y el estado.
   - `NICTALOPE_FRAME_LOG=1` imprime en stderr los cuadros por segundo que dibuja la app (`frame-log frames/s=N`), para medir repintados.
-  - `NICTALOPE_DEMO_ACTION` (con `NICTALOPE_DEMO_ACTION_MS`) abre una vista (`reader`, `flight`, `metrics`, `review:archivo:línea:texto`…); `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_READER` les pasan un transcript; `NICTALOPE_DEMO_SETTINGS` (con `NICTALOPE_DEMO_SETTINGS_MS`) abre Ajustes en una pestaña (`design`, `layout`, `colors`, `pet`, `window`, `privacy`, `keys`, `schedule`, `plugins`).
+  - `NICTALOPE_DEMO_ACTION` (con `NICTALOPE_DEMO_ACTION_MS`) abre una vista (`reader`, `flight`, `metrics`, `review:archivo:línea:texto`…); `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_READER` les pasan un transcript; `NICTALOPE_DEMO_SETTINGS` (con `NICTALOPE_DEMO_SETTINGS_MS`) abre Ajustes en una pestaña (`design`, `layout`, `colors`, `pet`, `window`, `privacy`, `keys`, `schedule`, `plugins`). `NICTALOPE_DEMO_PET_CARD=1` muestra la tarjeta de la primera mascota como si tuviera el cursor encima.
 
 ## Idioma del código (Code language policy)
 
@@ -130,7 +130,9 @@ Los cambios que toquen módulos sensibles o superficies de ejecución requieren 
 
 ## Prueba de humo de la interfaz
 
-`scripts/ui-smoke.sh` abre la app real una vez por escenario (`arranque`, `paleta`, `ajustes-diseno`, `ajustes-distribucion`, `bienvenida`, `lector`, `metricas`, `vuelo`, `revision`, `split` y los paneles acoplados: `navegador-notas`, `notas-navegador`, `sys-notas`, `sys-navegador-notas`, `abajo-notas` y `abajo-sys`) y guarda una captura de cada uno. Falla si la app se cae, se cuelga o entra en pánico, si la captura no se generó, si sale chica o casi de un solo color, o si difiere en menos de 1 % de píxeles respecto del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia con un transcript sintético; no lee `~/.claude` ni tu `.zshrc`.
+Las mascotas integradas viven en `assets/pets/<nombre>.toml` (el formato está en el comentario de `src/pet.rs`). `python3 scripts/pet-preview.py assets/pets/<nombre>.toml` valida un dibujo y genera una hoja PNG con cada pose (parpadeo, bostezo, pasos, gesto y mirada) para revisarlo sin compilar.
+
+`scripts/ui-smoke.sh` abre la app real una vez por escenario (`arranque`, `paleta`, `ajustes-diseno`, `ajustes-distribucion`, `bienvenida`, `lector`, `metricas`, `vuelo`, `revision`, `split`, `demo-permiso`, `mascotas` (las 17 y su tarjeta) y los paneles acoplados: `navegador-notas`, `notas-navegador`, `sys-notas`, `sys-navegador-notas`, `abajo-notas` y `abajo-sys`) y guarda una captura de cada uno. Falla si la app se cae, se cuelga o entra en pánico, si la captura no se generó, si sale chica o casi de un solo color, o si difiere en menos de 1 % de píxeles respecto del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia con un transcript sintético; no lee `~/.claude` ni tu `.zshrc`.
 
 ```bash
 scripts/ui-smoke.sh

@@ -190,6 +190,9 @@ impl App {
         for (id, p) in &self.panes {
             done.extend(p.marks.take_finished().into_iter().map(|f| (*id, f)));
         }
+        for (id, f) in &done {
+            self.pet_note_failed(*id, f);
+        }
         if min == 0 {
             return;
         }

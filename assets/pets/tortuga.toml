@@ -1,0 +1,136 @@
+# Tortuga: de lado en 3/4, caparazón en domo con placas. 24x24, mira a la derecha, luz arriba a la izquierda.
+name = "tortuga"
+floats = false
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+........................
+........................
+........................
+........................
+........................
+........................
+...............ooooooo..
+..............oLLGGGGGgo
+.....oooooo..oLooGGGoogo
+...oohhhhhSoooEHPEGEHPEo
+..ohhhhhSSdSSoEPPEGEPPEo
+.ohhhSddhhhSdoGEEGGGEEgo
+.ohhSdSSdhhSSoGGoGGGoGgo
+ohhSdSSSSdhSSSogGGoooGgo
+ohSSdSSSSdSSSSdGggggggo.
+odSSdSSSSdSSSSddoGGgoo..
+obbbbbbbbbbbbbbboGgo....
+obdbbdbbdbbdbbdbogo.....
+gooooooooooooooooo......
+oooooooooooooooo........
+.oLGoggo..oLGoggo.......
+.oGgoggo..oGgoggo.......
+.oGgoggo..oGgoggo.......
+.ooooooo..ooooooo.......
+'''
+
+[colors]
+o = "#1f3a24"  # contorno
+L = "#b4ea9a"  # piel con luz
+G = "#7ccf6a"  # piel
+g = "#56a04a"  # piel en sombra
+h = "#c08a4a"  # caparazón con luz
+S = "#8a5a2e"  # caparazón
+d = "#5c3a1c"  # caparazón: juntas y sombra
+b = "#d8b56a"  # borde del caparazón
+E = "#f6f3dc"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+m = "#7a2a1a"  # boca abierta
+
+[blink]
+at = 8
+rows = '''
+               GG   GG
+              GGGG GGGg
+              oooo oooo
+               GG   GG
+'''
+
+[yawn]
+at = 8
+rows = '''
+               GG   GG
+              GooG Goog
+              oGGo oGGo
+               GG   GG
+                 omm
+                ommm
+                 ooo
+'''
+
+[[walk]]
+at = 22
+rows = '''
+ .oGgoo. oGgo.o go
+ .     . o   .   o
+'''
+
+[[walk]]
+at = 22
+rows = '''
+  oo          oo
+ ...          ...
+'''
+
+[[walk]]
+at = 22
+rows = '''
+oGgo.o go .oGgoo.
+o   .   o .     .
+'''
+
+[[walk]]
+at = 22
+rows = '''
+     oo    oo
+     ...  ...
+'''
+
+[[part]]
+at = 15
+rows = '''
+                dSdo
+                bbb
+                db
+                  o
+'''
+
+[[part]]
+at = 12
+rows = '''
+             So
+             hSo
+              Sdo
+                SSdo
+                bbb
+                db
+                  o
+'''
+
+[[part]]
+at = 12
+rows = '''
+             So
+             hSo
+              Sdo
+                SSdo
+                bbb
+                db
+                  o
+'''
+
+[[part]]
+at = 15
+rows = '''
+                dSdo
+                bbb
+                db
+                  o
+'''

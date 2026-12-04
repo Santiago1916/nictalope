@@ -1334,6 +1334,24 @@ pub fn report(
     r
 }
 
+/// Tokens y costo de hoy (el día local de `now`), sumando todas las carpetas y modelos: lo que
+/// muestra la mascota al pasarle el cursor.
+pub fn today(snap: &Snapshot, now: i64, custom: &HashMap<String, PriceConfig>, tz: &dyn Fn(i64) -> i64) -> (Tokens, f64) {
+    let today = (now + tz(now)).div_euclid(DAY);
+    let mut prices: HashMap<u32, Option<Price>> = HashMap::new();
+    let (mut tokens, mut cost) = (Tokens::default(), 0.0);
+    for &((hour, _, model, _, _), t) in &snap.rows {
+        if (hour * HOUR + tz(hour * HOUR)).div_euclid(DAY) != today {
+            continue;
+        }
+        tokens.add(&t);
+        if let Some(p) = *prices.entry(model).or_insert_with(|| price_for(snap.str(model), custom)) {
+            cost += t.cost(&p);
+        }
+    }
+    (tokens, cost)
+}
+
 // ------------------------------------------------------------------ estado de la vista
 
 pub struct Panel {
@@ -1689,6 +1707,29 @@ mod tests {
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn today_sums_only_the_local_day_across_models() {
+        let mut snap =
+            Snapshot { strings: vec!["".into(), "claude-opus-5-5".into(), "modelo-sin-precio".into()], ..Snapshot::default() };
+        let (opus, odd) = (1, 2);
+        let t = |n: u64| Tokens { input: n, messages: 1, ..Tokens::default() };
+        let now = parse_ts("2026-11-29T15:00:00Z").unwrap();
+        let hour = |s: &str| parse_ts(s).unwrap().div_euclid(HOUR);
+        snap.rows = vec![
+            ((hour("2026-11-29T09:10:00Z"), 0, opus, 0, 0), t(1_000_000)),
+            ((hour("2026-11-29T14:59:00Z"), 0, odd, 0, 0), t(500)),
+            // Ayer no cuenta.
+            ((hour("2026-11-28T23:30:00Z"), 0, opus, 0, 0), t(7)),
+        ];
+        let (tokens, cost) = today(&snap, now, &HashMap::new(), &|_| 0);
+        assert_eq!((tokens.input, tokens.messages), (1_000_500, 2));
+        let opus_price = price_for("claude-opus-5-5", &HashMap::new()).unwrap();
+        assert!((cost - t(1_000_000).cost(&opus_price)).abs() < 1e-9);
+        // Con UTC-5, las 23:30 de ayer en UTC ya son ayer también, y las 09:10 son de hoy.
+        let (tokens, _) = today(&snap, now, &HashMap::new(), &|_| -5 * HOUR);
+        assert_eq!(tokens.messages, 2);
     }
 
     #[test]

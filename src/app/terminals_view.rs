@@ -330,11 +330,10 @@ impl App {
                 egui::pos2(area.right() - 8.0, area.bottom() - 4.0),
             );
             let resp = ui.interact(strip, Id::unique("pet-strip"), Sense::click());
-            let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten();
             let focused_win = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
             let mood = self.pet_mood(focused_win);
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("pets")));
-            self.paint_pets(&painter, &painter, strip, mood, click);
+            self.paint_pets(&painter, &painter, strip, mood, &resp);
         }
 
         // Soltar una pestaña o sesión arrastrada: la mitad iluminada del panel (o del área completa si

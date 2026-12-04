@@ -1,0 +1,120 @@
+# Conejo: sentado en 3/4, orejas largas y cola de algodón. 24x24, mira a la derecha, luz arriba a la izquierda.
+name = "conejo"
+floats = false
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+.......oo.......oo......
+......owWo.....oWWo.....
+......oWio.....oiso.....
+.......oWio...oiso......
+.......oWio...oiso......
+.......oWio...oiso......
+......ooWioooooisoo.....
+.....owwWWWWWWWWWWso....
+....owWsoosWWWsoosWso...
+....oWsEHPEsWsEHPEsso...
+....oWsEPPEsWsEPPEsso...
+....oWsEEEEsWsEEEEsso...
+....oWWssssWWWssssWso...
+....oWCCWWWNNNWWWCCso...
+....oWWWWWWWNWWWWWWso...
+..ooooWWWWWoWoWWWWso....
+.owwWWossWWWWWWWsso.....
+.owWWsWWsssssssssWso....
+owwssWWWWWWWWWWWWsso....
+owssWWWWWWWWWWWWWsso....
+.oWsWWWWWWWWWWWWssso....
+.osWWWWWWWWsoWWoWso.....
+.owWWWWWWWsooWWoWso.....
+.ossssssssso.oooooo.....
+'''
+
+[colors]
+o = "#5a4a52"  # contorno
+w = "#ffffff"  # pelo con luz
+W = "#f6f2f0"  # pelo
+s = "#d8cfcb"  # pelo en sombra
+i = "#ffb3c6"  # oreja por dentro
+C = "#ffc2d1"  # cachetes
+N = "#ff7a9c"  # nariz
+E = "#fdfbff"  # blanco del ojo
+P = "#1a1a1a"  # pupila
+H = "#ffffff"  # brillo
+m = "#9a3a52"  # boca abierta
+
+[blink]
+at = 8
+rows = '''
+       WWWW   WWWW
+      WWWWWW WWWWWW
+      WoWWoW WoWWoW
+      WWooWW WWooWW
+       WWWW   WWWW
+'''
+
+[yawn]
+at = 8
+rows = '''
+       WWWW   WWWW
+      WWWWWW WWWWWW
+      WWWWWW WWWWWW
+      oooooo oooooo
+       WWWW   WWWW
+
+
+          ommmo
+           omo
+            o
+'''
+
+[[walk]]
+at = 22
+rows = '''
+             o WoWso
+             .     o
+'''
+
+[[walk]]
+at = 21
+rows = '''
+o         so
+owW     sso. oo oo.
+os    oo.... ......
+'''
+
+[[walk]]
+at = 21
+rows = '''
+ .os         ooW oWso
+ ..ossssss   .oW oWso
+ ........... .     o
+'''
+
+[[walk]]
+at = 22
+rows = '''
+ .ow
+ .o
+'''
+
+[[part]]
+at = 0
+rows = '''
+                . o
+'''
+
+[[part]]
+at = 0
+rows = '''
+                ..
+               .oo
+                 WWo
+               oiso
+'''
+
+[[part]]
+at = 0
+rows = '''
+                . o
+'''
