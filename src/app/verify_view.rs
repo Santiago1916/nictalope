@@ -9,8 +9,6 @@ use crate::verify::{self, Declared, Gate, Outcome, Report};
 use std::collections::HashSet;
 use std::path::Path;
 
-/// Rojo del fallo (igual en todos los temas, como el de los diálogos peligrosos).
-const FAIL_RED: Color32 = Color32::from_rgb(255, 120, 120);
 /// Líneas del final que se ven en la tarjeta sin abrir la salida.
 const PREVIEW_LINES: usize = 3;
 
@@ -202,9 +200,11 @@ impl App {
         }
         let mut act = None;
         let radius = CornerRadius::same(self.cfg.ui.corner_radius + 2);
+        // El rojo del tema, legible también en los temas claros.
+        let fail_red = self.kit().danger;
         for (i, a) in self.verify.asks.iter().enumerate() {
             let changed = a.trust == Trust::Changed;
-            let stroke = if changed { FAIL_RED.gamma_multiply(0.6) } else { self.ui.accent.gamma_multiply(0.4) };
+            let stroke = if changed { fail_red.gamma_multiply(0.6) } else { self.ui.accent.gamma_multiply(0.4) };
             egui::Frame::new()
                 .fill(self.ui.surface)
                 .stroke(Stroke::new(1.0, stroke))
@@ -214,10 +214,13 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let title = tf("verify.ask_title", &[("name", &repo_name(&a.d.root))]);
-                        ui.label(RichText::new(format!("◇  {title}")).size(11.5).strong().color(self.ui.text));
+                        ui.label(RichText::new(format!("◇  {title}")).size(ui_kit::TEXT_SMALL).strong().color(self.ui.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .add(egui::Button::new(RichText::new("✕").size(11.0).color(self.ui.muted)).frame(false))
+                                .add(
+                                    egui::Button::new(RichText::new("✕").size(ui_kit::TEXT_SMALL).color(self.ui.muted))
+                                        .frame(false),
+                                )
                                 .accessible_name(t("a11y.close"))
                                 .clicked()
                             {
@@ -225,20 +228,22 @@ impl App {
                             }
                         });
                     });
-                    ui.label(RichText::new(t("verify.ask_body")).size(10.5).color(self.ui.muted));
+                    ui.label(RichText::new(t("verify.ask_body")).size(ui_kit::TEXT_TINY).color(self.ui.muted));
                     ui.label(
                         RichText::new(format!("$ {}", verify::visible(&a.d.spec.command)))
                             .monospace()
-                            .size(11.0)
+                            .size(ui_kit::TEXT_SMALL)
                             .color(self.theme.fg),
                     );
                     if changed {
-                        ui.label(RichText::new(t("verify.changed")).size(10.5).color(FAIL_RED));
+                        ui.label(RichText::new(t("verify.changed")).size(ui_kit::TEXT_TINY).color(fail_red));
                     }
                     ui.add_space(4.0);
-                    let btn = egui::Button::new(RichText::new(t("verify.trust_ok")).size(11.5).color(self.ui.bg))
-                        .fill(self.ui.accent)
-                        .min_size(vec2(ui.available_width(), 22.0));
+                    let btn = egui::Button::new(
+                        RichText::new(t("verify.trust_ok")).size(ui_kit::TEXT_BODY).color(crate::ui_kit::ink_on(self.ui.accent)),
+                    )
+                    .fill(self.ui.accent)
+                    .min_size(vec2(ui.available_width(), 22.0));
                     if ui.add(btn).clicked() {
                         act = Some(Act::Trust(i));
                     }
@@ -261,7 +266,7 @@ impl App {
             let shown = |l: &str| if mask { crate::secrets_guard::redact(l) } else { l.to_string() };
             egui::Frame::new()
                 .fill(self.ui.surface)
-                .stroke(Stroke::new(1.0, FAIL_RED.gamma_multiply(0.6)))
+                .stroke(Stroke::new(1.0, fail_red.gamma_multiply(0.6)))
                 .corner_radius(radius)
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
@@ -271,10 +276,13 @@ impl App {
                             Outcome::TimedOut => tf("verify.timeout_title", &[("secs", &run.timeout_secs.to_string())]),
                             _ => t("verify.failed_title").to_string(),
                         };
-                        ui.label(RichText::new(format!("✗  {title}")).size(11.5).strong().color(FAIL_RED));
+                        ui.label(RichText::new(format!("✗  {title}")).size(ui_kit::TEXT_SMALL).strong().color(fail_red));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .add(egui::Button::new(RichText::new("✕").size(11.0).color(self.ui.muted)).frame(false))
+                                .add(
+                                    egui::Button::new(RichText::new("✕").size(ui_kit::TEXT_SMALL).color(self.ui.muted))
+                                        .frame(false),
+                                )
                                 .accessible_name(t("a11y.close"))
                                 .clicked()
                             {
@@ -284,7 +292,9 @@ impl App {
                     });
                     let who = self.panes.get(&run.pane).map(|_| self.display_name(run.pane)).unwrap_or_default();
                     ui.label(
-                        RichText::new(format!("{} · {}", repo_name(root), truncate(&who, 30))).size(10.5).color(self.ui.muted),
+                        RichText::new(format!("{} · {}", repo_name(root), truncate(&who, 30)))
+                            .size(ui_kit::TEXT_TINY)
+                            .color(self.ui.muted),
                     );
                     let code = match &rep.outcome {
                         Outcome::Failed(Some(c)) => tf("verify.exit", &[("code", &c.to_string())]),
@@ -296,7 +306,7 @@ impl App {
                         meta = format!("{meta} · {code}");
                     }
                     meta = format!("{meta} · {} s", rep.took.as_secs());
-                    ui.label(RichText::new(meta).monospace().size(10.5).color(self.ui.muted));
+                    ui.label(RichText::new(meta).monospace().size(ui_kit::TEXT_TINY).color(self.ui.muted));
                     ui.add_space(2.0);
                     let lines: Vec<String> = match &rep.outcome {
                         Outcome::Error(e) => vec![e.clone()],
@@ -312,7 +322,7 @@ impl App {
                             let body = |ui: &mut egui::Ui| {
                                 for l in &lines {
                                     let l = if open { l.clone() } else { truncate(l, 60) };
-                                    ui.label(RichText::new(l).monospace().size(10.0).color(self.theme.fg));
+                                    ui.label(RichText::new(l).monospace().size(ui_kit::TEXT_TINY).color(self.theme.fg));
                                 }
                             };
                             if open {
@@ -329,16 +339,21 @@ impl App {
                                 tf("verify.show", &[("n", &rep.tail.len().to_string()), ("total", &rep.total_lines.to_string())])
                             };
                             if ui
-                                .add(egui::Button::new(RichText::new(label).size(10.5).color(self.ui.muted)).frame(false))
+                                .add(
+                                    egui::Button::new(RichText::new(label).size(ui_kit::TEXT_TINY).color(self.ui.muted))
+                                        .frame(false),
+                                )
                                 .clicked()
                             {
                                 act = Some(Act::Toggle(root.clone()));
                             }
                         }
                     });
-                    let btn = egui::Button::new(RichText::new(t("verify.send")).size(11.5).color(self.ui.bg))
-                        .fill(self.ui.accent)
-                        .min_size(vec2(ui.available_width(), 22.0));
+                    let btn = egui::Button::new(
+                        RichText::new(t("verify.send")).size(ui_kit::TEXT_BODY).color(crate::ui_kit::ink_on(self.ui.accent)),
+                    )
+                    .fill(self.ui.accent)
+                    .min_size(vec2(ui.available_width(), 22.0));
                     if ui.add(btn).clicked() {
                         act = Some(Act::Send(root.clone()));
                     }

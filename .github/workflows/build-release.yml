@@ -162,3 +162,36 @@ jobs:
             gh release create "$TAG" --title "nictalope $TAG" --notes "${notes:-Ver CHANGELOG.md}"
           fi
           gh release upload "$TAG" dist/* --clobber
+      - name: Actualizar el tap de Homebrew (opcional)
+        # Necesita el secret HOMEBREW_TAP_TOKEN (token con permiso de escritura
+        # sobre Santiago1916/homebrew-tap). Sin él, el paso se salta.
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TAP_TOKEN:-}" ]]; then
+            echo "Sin HOMEBREW_TAP_TOKEN: el tap no se actualiza."
+            exit 0
+          fi
+          if [[ "$TAG" == *-* ]]; then
+            echo "Pre-release ($TAG): el tap se queda en la versión estable."
+            exit 0
+          fi
+          version="${TAG#v}"
+          sha=$(cut -d' ' -f1 "dist/nictalope-${TAG}-macos-universal.zip.sha256")
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/Santiago1916/homebrew-tap.git" tap
+          mkdir -p tap/Casks
+          sed -e "s/^  version \".*\"/  version \"${version}\"/" \
+              -e "s/^  sha256 \".*\"/  sha256 \"${sha}\"/" \
+              packaging/homebrew/nictalope.rb > tap/Casks/nictalope.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/nictalope.rb
+          if git diff --cached --quiet; then
+            echo "El cask ya estaba en ${version}."
+            exit 0
+          fi
+          git commit -m "nictalope ${version}"
+          git push

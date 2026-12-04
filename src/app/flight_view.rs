@@ -370,7 +370,13 @@ impl App {
         let tools_r = lane(&mut y, tool_h * tool_rows.max(1) as f32);
         let tokens_r = lane(&mut y, tokens_h);
         let label = |r: Rect, s: &str| {
-            p.text(egui::pos2(rect.left(), r.center().y), Align2::LEFT_CENTER, s, FontId::proportional(11.0), c.muted);
+            p.text(
+                egui::pos2(rect.left(), r.center().y),
+                Align2::LEFT_CENTER,
+                s,
+                FontId::proportional(ui_kit::TEXT_SMALL),
+                c.muted,
+            );
         };
         label(state_r, t("flight.lane_state"));
         label(prompt_r, t("flight.lane_prompts"));
@@ -389,7 +395,7 @@ impl App {
                 tools_r.left_center() + vec2(6.0, 0.0),
                 Align2::LEFT_CENTER,
                 t("flight.no_tools"),
-                FontId::proportional(10.5),
+                FontId::proportional(ui_kit::TEXT_TINY),
                 c.muted,
             );
         }
@@ -409,7 +415,7 @@ impl App {
                 egui::pos2(x, rect.top() + axis_h / 2.0),
                 Align2::CENTER_CENTER,
                 Self::clock(tick, step < 60_000),
-                FontId::proportional(10.0),
+                FontId::proportional(ui_kit::TEXT_TINY),
                 c.muted,
             );
             tick += step;
@@ -506,7 +512,7 @@ impl App {
             egui::pos2(rect.left(), tokens_r.top() + 12.0),
             Align2::LEFT_CENTER,
             fmt_tokens(max as u64),
-            FontId::proportional(9.5),
+            FontId::proportional(ui_kit::TEXT_MICRO),
             c.muted.gamma_multiply(0.7),
         );
 
@@ -551,15 +557,21 @@ impl App {
                     let s = &tl.spans[*i];
                     ui.label(ui_kit::bold(Self::phase_name(s.phase), ui_kit::TEXT_LEAD).color(self.phase_color(s.phase)));
                     let range = format!("{} – {}", Self::clock(s.start, true), Self::clock(s.end, true));
-                    ui.label(RichText::new(format!("{range} · {}", flight::fmt_dur(s.end - s.start))).size(11.0).color(c.muted));
+                    ui.label(
+                        RichText::new(format!("{range} · {}", flight::fmt_dur(s.end - s.start)))
+                            .size(ui_kit::TEXT_SMALL)
+                            .color(c.muted),
+                    );
                 }
                 Hover::Prompt(i) => {
                     let pr = &tl.prompts[*i];
                     ui.label(
-                        RichText::new(tf("flight.prompt_at", &[("t", &Self::clock(pr.at, secs))])).size(11.0).color(c.accent),
+                        RichText::new(tf("flight.prompt_at", &[("t", &Self::clock(pr.at, secs))]))
+                            .size(ui_kit::TEXT_SMALL)
+                            .color(c.accent),
                     );
-                    ui.label(RichText::new(pr.preview(mask)).size(12.0).color(c.text));
-                    ui.label(RichText::new(t("flight.click_turn")).size(10.5).color(c.muted));
+                    ui.label(RichText::new(pr.preview(mask)).size(ui_kit::TEXT_BODY).color(c.text));
+                    ui.label(RichText::new(t("flight.click_turn")).size(ui_kit::TEXT_TINY).color(c.muted));
                 }
                 Hover::Tool(i) => {
                     let tool = &tl.tools[*i];
@@ -567,21 +579,23 @@ impl App {
                         ui.label(ui_kit::bold(&tool.name, ui_kit::TEXT_LEAD).color(self.tool_color(&tool.name)));
                         let when = Self::clock(tool.at, true);
                         let dur = tool.end.map(|e| format!(" · {}", flight::fmt_dur(e - tool.at))).unwrap_or_default();
-                        ui.label(RichText::new(format!("{when}{dur}")).size(11.0).color(c.muted));
+                        ui.label(RichText::new(format!("{when}{dur}")).size(ui_kit::TEXT_SMALL).color(c.muted));
                     });
                     if !tool.summary.is_empty() {
-                        ui.label(RichText::new(&tool.summary).monospace().size(11.0).color(c.text));
+                        ui.label(RichText::new(&tool.summary).monospace().size(ui_kit::TEXT_SMALL).color(c.text));
                     }
                     if tool.failed {
                         let msg = tool.error.clone().unwrap_or_default();
-                        ui.label(RichText::new(format!("✕ {} {msg}", t("flight.tool_failed"))).size(11.0).color(fail));
+                        ui.label(
+                            RichText::new(format!("✕ {} {msg}", t("flight.tool_failed"))).size(ui_kit::TEXT_SMALL).color(fail),
+                        );
                     }
                 }
                 Hover::Turn(i) => {
                     let turn = &tl.turns[*i];
                     let tk = &turn.tokens;
                     let range = format!("{} – {}", Self::clock(turn.start, secs), Self::clock(turn.end, secs));
-                    ui.label(RichText::new(tf("flight.turn", &[("t", &range)])).size(11.0).color(c.accent));
+                    ui.label(RichText::new(tf("flight.turn", &[("t", &range)])).size(ui_kit::TEXT_SMALL).color(c.accent));
                     ui.label(
                         ui_kit::bold(tf("flight.tok_total", &[("n", &fmt_tokens(tk.total()))]), ui_kit::TEXT_LEAD).color(c.text),
                     );
@@ -594,7 +608,7 @@ impl App {
                             ("write", &fmt_tokens(tk.cache_write + tk.cache_write_1h)),
                         ],
                     );
-                    ui.label(RichText::new(detail).size(11.0).color(c.muted));
+                    ui.label(RichText::new(detail).size(ui_kit::TEXT_SMALL).color(c.muted));
                 }
             }
         };
@@ -620,7 +634,7 @@ impl App {
             let item = |ui: &mut egui::Ui, color: Color32, s: &str| {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                 ui.painter().rect_filled(r, CornerRadius::same(2), color);
-                ui.label(RichText::new(s).size(11.0).color(c.muted));
+                ui.label(RichText::new(s).size(ui_kit::TEXT_SMALL).color(c.muted));
                 ui.add_space(ui_kit::SPACE_M);
             };
             for phase in [Phase::Working, Phase::Waiting, Phase::Idle] {
@@ -629,7 +643,7 @@ impl App {
             item(ui, c.accent, t("flight.legend_prompt"));
             item(ui, self.theme.ansi[9], t("flight.tool_failed"));
             ui.add_space(12.0);
-            ui.label(RichText::new(t("flight.hint")).size(11.0).color(c.muted));
+            ui.label(RichText::new(t("flight.hint")).size(ui_kit::TEXT_SMALL).color(c.muted));
         });
     }
 }

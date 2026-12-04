@@ -281,6 +281,10 @@ fn agent_kind(args: &str) -> Option<&'static str> {
         return Some("claude");
     }
     let name = program_name(args);
+    // El agente de demostración de la bienvenida (`nictalope demo-agent`).
+    if name == "nictalope" && arg(args, 1) == "demo-agent" {
+        return Some("demo");
+    }
     let script = program_name(arg(args, 1));
     // Agentes lanzados por un runtime o por un script envoltorio (`sh ~/bin/claude`).
     let runtime = matches!(name.as_str(), "node" | "bun" | "deno" | "python" | "python3" | "sh" | "bash" | "zsh");
@@ -613,6 +617,9 @@ mod tests {
         assert_eq!(agent_kind(&claude_win), Some("claude"));
         assert_eq!(agent_kind("Claude.exe"), Some("claude"));
         assert_eq!(agent_kind("-zsh"), None);
+        // La demo de la bienvenida cuenta como agente; nictalope a secas, no.
+        assert_eq!(agent_kind("/Applications/nictalope.app/Contents/MacOS/nictalope demo-agent"), Some("demo"));
+        assert_eq!(agent_kind("/Applications/nictalope.app/Contents/MacOS/nictalope"), None);
         assert_eq!(agent_kind(&["/bin/sh", "/Users/x/bin/claude"].join(&SEP.to_string())), Some("claude"));
         assert_eq!(agent_kind(&["zsh", "-l", "-i", "-c", "claude; exec zsh -l"].join(&SEP.to_string())), None);
         assert_eq!(program_name("-zsh"), "zsh");

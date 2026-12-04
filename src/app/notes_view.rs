@@ -182,23 +182,23 @@ impl Notes {
         // Cabecera del panel de Notas.
         egui::Frame::new().fill(chrome).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(ui_kit::bold(t("notes.title"), 13.0).color(text_col));
+                ui.label(ui_kit::bold(t("notes.title"), ui_kit::TEXT_TITLE).color(text_col));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button(RichText::new("×").size(13.0).color(muted)).on_hover_text(t("review.close")).clicked() {
                         close_panel = true;
                     }
                     let mode_label = if self.editing { t("notes.view_mode") } else { t("notes.edit_mode") };
-                    if self.selected.is_some() && ui.button(RichText::new(mode_label).size(11.5)).clicked() {
+                    if self.selected.is_some() && ui.button(RichText::new(mode_label).size(ui_kit::TEXT_BODY)).clicked() {
                         self.editing = !self.editing;
                         if !self.editing {
                             self.flush();
                             self.refresh_list(cwd, true);
                         }
                     }
-                    if ui.button(RichText::new(t("notes.add_global")).size(11.5)).clicked() {
+                    if ui.button(RichText::new(t("notes.add_global")).size(ui_kit::TEXT_BODY)).clicked() {
                         self.creating = Some((NoteScope::Global, String::new(), true));
                     }
-                    if ui.button(RichText::new(t("notes.add_project")).size(11.5)).clicked() {
+                    if ui.button(RichText::new(t("notes.add_project")).size(ui_kit::TEXT_BODY)).clicked() {
                         self.creating = Some((NoteScope::Project, String::new(), true));
                     }
                 });
@@ -231,10 +231,10 @@ impl Notes {
                     if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
                         cancel = true;
                     }
-                    if ui.button(RichText::new(t("notes.create_ok")).size(11.5)).clicked() {
+                    if ui.button(RichText::new(t("notes.create_ok")).size(ui_kit::TEXT_BODY)).clicked() {
                         submit = true;
                     }
-                    if ui.button(RichText::new(t("common.cancel")).size(11.5)).clicked() {
+                    if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                         cancel = true;
                     }
                 });
@@ -254,7 +254,7 @@ impl Notes {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .desired_width(ui.available_width())
-                        .font(FontId::proportional(11.5))
+                        .font(FontId::proportional(ui_kit::TEXT_SMALL))
                         .hint_text(t("notes.search_hint")),
                 );
             }
@@ -277,7 +277,7 @@ impl Notes {
                             let fill = if active { surface } else { Color32::TRANSPARENT };
                             let col = if active { text_col } else { muted };
                             if ui
-                                .add(egui::Button::new(RichText::new(label).size(11.0).color(col)).fill(fill))
+                                .add(egui::Button::new(RichText::new(label).size(ui_kit::TEXT_SMALL).color(col)).fill(fill))
                                 .on_hover_text(short_path(&n.path))
                                 .clicked()
                             {
@@ -298,7 +298,7 @@ impl Notes {
                 let Some(sel_path) = self.selected.clone() else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(36.0);
-                        ui.label(RichText::new(t("notes.empty")).size(12.5).color(muted));
+                        ui.label(RichText::new(t("notes.empty")).size(ui_kit::TEXT_LEAD).color(muted));
                     });
                     return;
                 };
@@ -307,7 +307,7 @@ impl Notes {
                     egui::ScrollArea::vertical().id_salt("notes-editor").auto_shrink([false, false]).show(ui, |ui| {
                         let edit = egui::TextEdit::multiline(&mut self.content)
                             .id(Id::unique("notes-body-editor"))
-                            .font(FontId::monospace(12.0))
+                            .font(FontId::monospace(ui_kit::TEXT_BODY))
                             .desired_width(ui.available_width())
                             .desired_rows(22)
                             .frame(egui::Frame::NONE);
@@ -340,9 +340,9 @@ impl Notes {
                                     for item in &tasks {
                                         let mut checked = item.checked;
                                         let text = if checked {
-                                            RichText::new(&item.text).size(12.0).color(muted).strikethrough()
+                                            RichText::new(&item.text).size(ui_kit::TEXT_BODY).color(muted).strikethrough()
                                         } else {
-                                            RichText::new(&item.text).size(12.0).color(text_col)
+                                            RichText::new(&item.text).size(ui_kit::TEXT_BODY).color(text_col)
                                         };
                                         if ui.checkbox(&mut checked, text).changed() {
                                             toggle_line = Some(item.line_idx);
@@ -365,7 +365,7 @@ impl Notes {
                             ui.add_space(12.0);
                             ui.separator();
                             ui.add_space(6.0);
-                            ui.label(ui_kit::bold(t("notes.commands"), 11.0).color(muted));
+                            ui.label(ui_kit::bold(t("notes.commands"), ui_kit::TEXT_SMALL).color(muted));
                             ui.add_space(4.0);
                             for b in &blocks {
                                 egui::Frame::new()
@@ -375,15 +375,18 @@ impl Notes {
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.add(
-                                            egui::Label::new(RichText::new(&b.code).size(11.5).monospace().color(text_col))
-                                                .wrap(),
+                                            egui::Label::new(
+                                                RichText::new(&b.code).size(ui_kit::TEXT_SMALL).monospace().color(text_col),
+                                            )
+                                            .wrap(),
                                         );
                                         ui.add_space(4.0);
                                         ui.horizontal(|ui| {
-                                            if ui.button(RichText::new(t("notes.paste_pane")).size(11.0)).clicked() {
+                                            if ui.button(RichText::new(t("notes.paste_pane")).size(ui_kit::TEXT_SMALL)).clicked()
+                                            {
                                                 paste_cmd = Some(b.code.clone());
                                             }
-                                            if ui.button(RichText::new(t("reader.copy")).size(11.0)).clicked() {
+                                            if ui.button(RichText::new(t("reader.copy")).size(ui_kit::TEXT_SMALL)).clicked() {
                                                 copy_cmd = Some(b.code.clone());
                                             }
                                         });
@@ -394,18 +397,21 @@ impl Notes {
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            if ui.button(RichText::new(t("notes.open_file")).size(11.0).color(muted)).clicked() {
+                            if ui.button(RichText::new(t("notes.open_file")).size(ui_kit::TEXT_SMALL).color(muted)).clicked() {
                                 platform::open(&sel_path.to_string_lossy());
                             }
                             if !self.confirm_delete {
-                                if ui.button(RichText::new(t("notes.delete")).size(11.0).color(muted)).clicked() {
+                                if ui.button(RichText::new(t("notes.delete")).size(ui_kit::TEXT_SMALL).color(muted)).clicked() {
                                     self.confirm_delete = true;
                                 }
                             } else {
-                                if ui.button(RichText::new(t("notes.delete_confirm")).size(11.0).color(danger)).clicked() {
+                                if ui
+                                    .button(RichText::new(t("notes.delete_confirm")).size(ui_kit::TEXT_SMALL).color(danger))
+                                    .clicked()
+                                {
                                     delete_selected = true;
                                 }
-                                if ui.button(RichText::new(t("common.cancel")).size(11.0)).clicked() {
+                                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_SMALL)).clicked() {
                                     self.confirm_delete = false;
                                 }
                             }

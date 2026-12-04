@@ -359,38 +359,40 @@ impl App {
         // Solo con la confirmación abierta (canonicaliza las carpetas de los paneles).
         let blocker = self.checkpoints_blocker().map(|id| self.display_name(id));
         let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
-        let danger = Color32::from_rgb(255, 120, 120);
-        let amber = crate::ui_kit::STUCK_AMBER;
+        let kit = self.kit();
+        let (danger, amber, green) = (kit.danger, kit.stuck, kit.ok);
         let enabled = self.cfg.checkpoints.enabled;
         let radius = CornerRadius::same(self.cfg.ui.corner_radius.max(6));
         let mut act = None;
         let frame = self.modal_frame(false);
         egui::Modal::new(Id::unique("checkpoints")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(640.0);
-            ui.label(RichText::new(tf("checkpoints.title", &[("agent", &name)])).size(15.0).strong().color(text));
-            ui.label(RichText::new(t("checkpoints.subtitle")).size(11.0).color(muted));
+            ui.label(RichText::new(tf("checkpoints.title", &[("agent", &name)])).size(ui_kit::TEXT_HEADING).strong().color(text));
+            ui.label(RichText::new(t("checkpoints.subtitle")).size(ui_kit::TEXT_SMALL).color(muted));
             if let Some(root) = &v.root {
-                ui.label(RichText::new(tf("checkpoints.repo", &[("path", &short_path(root))])).size(10.5).color(muted));
+                ui.label(
+                    RichText::new(tf("checkpoints.repo", &[("path", &short_path(root))])).size(ui_kit::TEXT_TINY).color(muted),
+                );
             }
             if !enabled {
-                ui.label(RichText::new(t("checkpoints.disabled")).size(11.0).color(amber));
+                ui.label(RichText::new(t("checkpoints.disabled")).size(ui_kit::TEXT_SMALL).color(amber));
             }
             ui.add_space(8.0);
             let max = (ui.ctx().content_rect().height() - 240.0).max(180.0);
             egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]).show(ui, |ui| {
                 if let Some(p) = &v.confirm {
-                    Self::checkpoint_confirm(ui, p, blocker.as_deref(), (text, muted, danger, amber));
+                    Self::checkpoint_confirm(ui, p, blocker.as_deref(), (text, muted, danger, amber, green));
                     return;
                 }
                 match &v.points {
                     None => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(RichText::new(t("checkpoints.loading")).size(11.5).color(muted));
+                            ui.label(RichText::new(t("checkpoints.loading")).size(ui_kit::TEXT_SMALL).color(muted));
                         });
                     }
                     Some(points) if points.is_empty() => {
-                        ui.label(RichText::new(t("checkpoints.empty")).size(11.5).color(muted));
+                        ui.label(RichText::new(t("checkpoints.empty")).size(ui_kit::TEXT_SMALL).color(muted));
                     }
                     Some(points) => {
                         for c in points.iter().rev() {
@@ -398,7 +400,7 @@ impl App {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(format!("#{}", c.n)).monospace().strong().color(accent));
-                                    ui.label(RichText::new(when(c.time)).size(11.0).color(muted));
+                                    ui.label(RichText::new(when(c.time)).size(ui_kit::TEXT_SMALL).color(muted));
                                     let title = if let Some(n) = c.label.strip_prefix("restore #") {
                                         RichText::new(tf("checkpoints.undo_label", &[("n", n)])).italics().color(amber)
                                     } else if c.prompt.is_empty() {
@@ -406,9 +408,10 @@ impl App {
                                     } else {
                                         RichText::new(truncate(&c.prompt, 60)).color(text)
                                     };
-                                    ui.label(title.size(12.0));
+                                    ui.label(title.size(ui_kit::TEXT_BODY));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let b = egui::Button::new(RichText::new(t("checkpoints.restore")).size(11.5));
+                                        let b =
+                                            egui::Button::new(RichText::new(t("checkpoints.restore")).size(ui_kit::TEXT_BODY));
                                         if ui.add_enabled(!v.busy, b).clicked() {
                                             act = Some(CpAct::Preview(c.n));
                                         }
@@ -421,7 +424,7 @@ impl App {
                                         tf("checkpoints.files_after", &[("n", &f.len().to_string()), ("files", &names(f, 5))])
                                     }
                                 };
-                                ui.label(RichText::new(files).size(10.5).color(muted));
+                                ui.label(RichText::new(files).size(ui_kit::TEXT_TINY).color(muted));
                             });
                             ui.add_space(4.0);
                         }
@@ -430,29 +433,38 @@ impl App {
             });
             if let Some(e) = &v.error {
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("✗ {e}")).size(11.5).color(danger));
+                ui.label(RichText::new(format!("✗ {e}")).size(ui_kit::TEXT_SMALL).color(danger));
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if let Some(p) = &v.confirm {
-                    let ok = egui::Button::new(RichText::new(t("checkpoints.ok")).size(12.0).color(self.ui.bg)).fill(danger);
+                    let ok = egui::Button::new(
+                        RichText::new(t("checkpoints.ok")).size(ui_kit::TEXT_BODY).color(crate::ui_kit::ink_on(danger)),
+                    )
+                    .fill(danger);
                     if ui.add_enabled(!v.busy && !p.changes.is_empty() && blocker.is_none(), ok).clicked() {
                         act = Some(CpAct::Restore);
                     }
-                    if ui.add_enabled(!v.busy, egui::Button::new(RichText::new(t("checkpoints.back")).size(12.0))).clicked() {
+                    if ui
+                        .add_enabled(!v.busy, egui::Button::new(RichText::new(t("checkpoints.back")).size(ui_kit::TEXT_BODY)))
+                        .clicked()
+                    {
                         act = Some(CpAct::Back);
                     }
                 } else {
-                    if ui.button(RichText::new(t("checkpoints.close")).size(12.0)).clicked() {
+                    if ui.button(RichText::new(t("checkpoints.close")).size(ui_kit::TEXT_BODY)).clicked() {
                         act = Some(CpAct::Close);
                     }
-                    if ui.add_enabled(!v.busy, egui::Button::new(RichText::new(t("checkpoints.refresh")).size(12.0))).clicked() {
+                    if ui
+                        .add_enabled(!v.busy, egui::Button::new(RichText::new(t("checkpoints.refresh")).size(ui_kit::TEXT_BODY)))
+                        .clicked()
+                    {
                         act = Some(CpAct::Refresh);
                     }
                 }
                 if v.busy {
                     ui.spinner();
-                    ui.label(RichText::new(t("checkpoints.working")).size(11.0).color(muted));
+                    ui.label(RichText::new(t("checkpoints.working")).size(ui_kit::TEXT_SMALL).color(muted));
                 }
             });
             if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -494,25 +506,30 @@ impl App {
     }
 
     /// La confirmación: qué archivos cambian, se crean o se borran, y los comandos tal cual.
-    fn checkpoint_confirm(ui: &mut egui::Ui, p: &Preview, blocker: Option<&str>, colors: (Color32, Color32, Color32, Color32)) {
-        let (text, muted, danger, amber) = colors;
+    fn checkpoint_confirm(
+        ui: &mut egui::Ui,
+        p: &Preview,
+        blocker: Option<&str>,
+        colors: (Color32, Color32, Color32, Color32, Color32),
+    ) {
+        let (text, muted, danger, amber, green) = colors;
         let title = tf("checkpoints.confirm_title", &[("n", &p.target.n.to_string()), ("time", &when(p.target.time))]);
-        ui.label(RichText::new(title).size(13.5).strong().color(text));
+        ui.label(RichText::new(title).size(ui_kit::TEXT_TITLE).strong().color(text));
         if !p.target.prompt.is_empty() {
-            ui.label(RichText::new(truncate(&p.target.prompt, 90)).size(11.0).italics().color(muted));
+            ui.label(RichText::new(truncate(&p.target.prompt, 90)).size(ui_kit::TEXT_SMALL).italics().color(muted));
         }
         ui.add_space(6.0);
         if let Some(agent) = blocker {
             let msg = tf("checkpoints.repo_busy", &[("agent", agent)]);
-            ui.label(RichText::new(format!("⚠ {msg}")).size(11.0).color(amber));
+            ui.label(RichText::new(format!("⚠ {msg}")).size(ui_kit::TEXT_SMALL).color(amber));
             ui.add_space(4.0);
         }
         if p.changes.is_empty() {
-            ui.label(RichText::new(t("checkpoints.same")).size(11.5).color(muted));
+            ui.label(RichText::new(t("checkpoints.same")).size(ui_kit::TEXT_SMALL).color(muted));
         }
         let groups = [
             (ChangeKind::Modify, "checkpoints.modify", "~", amber),
-            (ChangeKind::Create, "checkpoints.create", "+", Color32::from_rgb(110, 200, 130)),
+            (ChangeKind::Create, "checkpoints.create", "+", green),
             (ChangeKind::Delete, "checkpoints.delete", "−", danger),
         ];
         for (kind, key, sign, color) in groups {
@@ -520,12 +537,12 @@ impl App {
             if paths.is_empty() {
                 continue;
             }
-            ui.label(RichText::new(tf(key, &[("n", &p.count(kind).to_string())])).size(11.5).strong().color(color));
+            ui.label(RichText::new(tf(key, &[("n", &p.count(kind).to_string())])).size(ui_kit::TEXT_SMALL).strong().color(color));
             for path in paths.iter().take(SHOWN) {
-                ui.label(RichText::new(format!("  {sign} {path}")).monospace().size(11.0).color(text));
+                ui.label(RichText::new(format!("  {sign} {path}")).monospace().size(ui_kit::TEXT_SMALL).color(text));
             }
             if paths.len() > SHOWN {
-                ui.label(RichText::new(format!("  … +{}", paths.len() - SHOWN)).size(11.0).color(muted));
+                ui.label(RichText::new(format!("  … +{}", paths.len() - SHOWN)).size(ui_kit::TEXT_SMALL).color(muted));
             }
             ui.add_space(4.0);
         }
@@ -533,7 +550,7 @@ impl App {
             let files = names(&p.untouched, 5);
             ui.label(
                 RichText::new(tf("checkpoints.untouched", &[("n", &p.untouched.len().to_string()), ("files", &files)]))
-                    .size(10.5)
+                    .size(ui_kit::TEXT_TINY)
                     .color(muted),
             );
         }
@@ -543,14 +560,14 @@ impl App {
                 Snap::Unchanged(n) => tf("checkpoints.undo_note_same", &[("n", &n.to_string())]),
                 Snap::Skipped(_) => String::new(),
             };
-            ui.label(RichText::new(note).size(11.0).color(muted));
+            ui.label(RichText::new(note).size(ui_kit::TEXT_SMALL).color(muted));
             ui.add_space(4.0);
-            egui::CollapsingHeader::new(RichText::new(t("checkpoints.commands")).size(11.0).color(muted))
+            egui::CollapsingHeader::new(RichText::new(t("checkpoints.commands")).size(ui_kit::TEXT_SMALL).color(muted))
                 .id_salt("checkpoint-cmds")
                 .show(ui, |ui| {
                     for line in p.plan_lines() {
                         let color = if line.starts_with('#') { muted } else { text };
-                        ui.label(RichText::new(line).monospace().size(10.5).color(color));
+                        ui.label(RichText::new(line).monospace().size(ui_kit::TEXT_TINY).color(color));
                     }
                 });
         }

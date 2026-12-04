@@ -275,7 +275,7 @@ impl App {
     /// La galería. Devuelve la tarjeta en la que se hizo clic; la de bajo el ratón queda en `lp.hover`.
     pub(super) fn settings_layouts(&self, ui: &mut egui::Ui, lp: &mut LayoutPick) -> Option<&'static str> {
         let muted = self.ui.muted;
-        ui.label(RichText::new(t("settings.layout_hint")).size(11.0).color(muted));
+        ui.label(RichText::new(t("settings.layout_hint")).size(ui_kit::TEXT_SMALL).color(muted));
         ui.add_space(6.0);
         let gap = 10.0;
         let w = ((ui.available_width() - gap) / 2.0).floor();
@@ -301,7 +301,7 @@ impl App {
         let inside = ui.rect_contains_pointer(gallery.response.rect);
         lp.hover = hovered.or(if inside { lp.hover } else { None });
 
-        ui.label(RichText::new(t("settings.layout_note")).size(10.5).color(muted));
+        ui.label(RichText::new(t("settings.layout_note")).size(ui_kit::TEXT_TINY).color(muted));
         ui.add_space(8.0);
         let can = lp.draft.is_some();
         let k = self.kit();
@@ -337,7 +337,7 @@ impl App {
         let color = if selected { accent } else { text };
         p.text(egui::pos2(rect.left() + 2.0, y), Align2::LEFT_TOP, &title, ui_kit::bold_font(12.5), color);
         let desc = truncate(desc, (w / 5.6) as usize);
-        p.text(egui::pos2(rect.left() + 2.0, y + 17.0), Align2::LEFT_TOP, desc, FontId::proportional(10.5), muted);
+        p.text(egui::pos2(rect.left() + 2.0, y + 17.0), Align2::LEFT_TOP, desc, FontId::proportional(ui_kit::TEXT_TINY), muted);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }

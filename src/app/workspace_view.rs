@@ -133,7 +133,7 @@ impl App {
             ui.horizontal(|ui| {
                 for panel in slot.panels() {
                     let selected = panel == active;
-                    let btn = egui::Button::new(RichText::new(dock_label(panel)).size(11.5).color(if selected {
+                    let btn = egui::Button::new(RichText::new(dock_label(panel)).size(ui_kit::TEXT_BODY).color(if selected {
                         text_col
                     } else {
                         muted

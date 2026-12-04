@@ -70,14 +70,15 @@ impl App {
                         (Some(90), "metrics.range_90"),
                         (None, "metrics.range_all"),
                     ] {
-                        if ui.selectable_label(panel.days == days, RichText::new(t(key)).size(11.5)).clicked() {
+                        if ui.selectable_label(panel.days == days, RichText::new(t(key)).size(ui_kit::TEXT_BODY)).clicked() {
                             panel.days = days;
                         }
                     }
                     ui.add_space(10.0);
-                    ui.label(RichText::new(t("metrics.by")).size(11.5).color(muted));
+                    ui.label(RichText::new(t("metrics.by")).size(ui_kit::TEXT_SMALL).color(muted));
                     for d in Dim::ALL {
-                        if ui.selectable_label(panel.dim == d, RichText::new(Self::dim_name(d)).size(11.5)).clicked() {
+                        if ui.selectable_label(panel.dim == d, RichText::new(Self::dim_name(d)).size(ui_kit::TEXT_BODY)).clicked()
+                        {
                             panel.dim = d;
                         }
                     }
@@ -105,7 +106,7 @@ impl App {
                     if panel.indexer.roots.is_empty() || (done_once && report.days.is_empty() && report.per_root.is_empty()) {
                         ui.add_space(30.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(t("metrics.empty")).size(13.0).color(muted));
+                            ui.label(RichText::new(t("metrics.empty")).size(ui_kit::TEXT_BODY).color(muted));
                         });
                         return;
                     }
@@ -120,10 +121,16 @@ impl App {
                         };
                         ui.label(kit.lead(title));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.selectable_label(!panel.by_cost, RichText::new(t("metrics.tokens")).size(11.0)).clicked() {
+                            if ui
+                                .selectable_label(!panel.by_cost, RichText::new(t("metrics.tokens")).size(ui_kit::TEXT_SMALL))
+                                .clicked()
+                            {
                                 panel.by_cost = false;
                             }
-                            if ui.selectable_label(panel.by_cost, RichText::new(t("metrics.cost")).size(11.0)).clicked() {
+                            if ui
+                                .selectable_label(panel.by_cost, RichText::new(t("metrics.cost")).size(ui_kit::TEXT_SMALL))
+                                .clicked()
+                            {
                                 panel.by_cost = true;
                             }
                         });
@@ -138,10 +145,14 @@ impl App {
                     self.metrics_table(ui, &report, panel.dim);
                     ui.add_space(10.0);
                     let note = tf("metrics.prices", &[("date", metrics::PRICES_DATE)]);
-                    ui.label(RichText::new(note).size(10.5).color(muted));
+                    ui.label(RichText::new(note).size(ui_kit::TEXT_TINY).color(muted));
                     if !report.unpriced.is_empty() {
                         let models = report.unpriced.join(", ");
-                        ui.label(RichText::new(tf("metrics.unpriced", &[("models", &models)])).size(10.5).color(self.ui.working));
+                        ui.label(
+                            RichText::new(tf("metrics.unpriced", &[("models", &models)]))
+                                .size(ui_kit::TEXT_TINY)
+                                .color(self.ui.working),
+                        );
                     }
                 });
             },
@@ -178,15 +189,15 @@ impl App {
             ui.add_space(ui_kit::SPACE_M);
             egui::Grid::new("metrics-roots").num_columns(5).spacing([18.0, 4.0]).show(ui, |ui| {
                 for h in ["metrics.dim.profile", "metrics.block", "", "metrics.week", ""] {
-                    ui.label(RichText::new(if h.is_empty() { "" } else { t(h) }).size(10.5).color(c.muted));
+                    ui.label(RichText::new(if h.is_empty() { "" } else { t(h) }).size(ui_kit::TEXT_TINY).color(c.muted));
                 }
                 ui.end_row();
                 for (root, block, week) in &r.per_root {
-                    ui.label(RichText::new(metrics::root_label(&self.cfg, root)).size(11.5).color(c.text));
-                    ui.label(RichText::new(money(block.cost)).size(11.5).color(c.text));
-                    ui.label(RichText::new(ends(block)).size(10.5).color(c.muted));
-                    ui.label(RichText::new(money(week.cost)).size(11.5).color(c.text));
-                    ui.label(RichText::new(tokens(week.tokens.total())).size(10.5).color(c.muted));
+                    ui.label(RichText::new(metrics::root_label(&self.cfg, root)).size(ui_kit::TEXT_SMALL).color(c.text));
+                    ui.label(RichText::new(money(block.cost)).size(ui_kit::TEXT_SMALL).color(c.text));
+                    ui.label(RichText::new(ends(block)).size(ui_kit::TEXT_TINY).color(c.muted));
+                    ui.label(RichText::new(money(week.cost)).size(ui_kit::TEXT_SMALL).color(c.text));
+                    ui.label(RichText::new(tokens(week.tokens.total())).size(ui_kit::TEXT_TINY).color(c.muted));
                     ui.end_row();
                 }
             });
@@ -202,15 +213,18 @@ impl App {
         let p = ui.painter_at(rect);
         let plot = Rect::from_min_max(rect.min + vec2(52.0, 8.0), rect.max - vec2(4.0, 22.0));
         let fmt = |v: f64| if by_cost { money(v) } else { tokens(v as u64) };
-        // Guías horizontales con su valor.
-        for i in 0..=3 {
-            let y = plot.bottom() - plot.height() * i as f32 / 3.0;
+        // Guías horizontales en valores redondos ($0.05, $0.10…), y el tope del eje en la última.
+        let step = nice_step(max / 3.0);
+        let lines = (max / step).ceil().max(1.0) as usize;
+        let top = step * lines as f64;
+        for i in 0..=lines {
+            let y = plot.bottom() - plot.height() * i as f32 / lines as f32;
             p.hline(plot.x_range(), y, Stroke::new(1.0, c.muted.gamma_multiply(0.15)));
             p.text(
                 egui::pos2(plot.left() - 6.0, y),
                 Align2::RIGHT_CENTER,
-                fmt(max * i as f64 / 3.0),
-                FontId::proportional(10.0),
+                fmt(step * i as f64),
+                FontId::proportional(ui_kit::TEXT_TINY),
                 c.muted,
             );
         }
@@ -223,7 +237,7 @@ impl App {
         for (i, (day, t, cost)) in r.days.iter().enumerate() {
             let v = value(t, *cost);
             let x = plot.left() + slot * (i as f32 + 0.5);
-            let h = if max > 0.0 { (v / max) as f32 * plot.height() } else { 0.0 };
+            let h = if top > 0.0 { (v / top) as f32 * plot.height() } else { 0.0 };
             let bar = Rect::from_min_max(
                 egui::pos2(x - bar_w / 2.0, plot.bottom() - h.max(if v > 0.0 { 1.5 } else { 0.0 })),
                 egui::pos2(x + bar_w / 2.0, plot.bottom()),
@@ -235,13 +249,14 @@ impl App {
                 tip = Some((*day, *t, *cost));
             }
             p.rect_filled(bar, CornerRadius::same(2), if hovered { lift(c.accent, 0.15) } else { c.accent });
-            if i % label_every == 0 || i + 1 == n {
+            // El último día siempre lleva fecha; la anterior regular se salta si quedaría pegada.
+            if i + 1 == n || (i % label_every == 0 && n - 1 - i >= label_every) {
                 let (_, m, d) = metrics::civil_from_days(*day);
                 p.text(
                     egui::pos2(x, plot.bottom() + 4.0),
                     Align2::CENTER_TOP,
                     format!("{d}/{m}"),
-                    FontId::proportional(9.5),
+                    FontId::proportional(ui_kit::TEXT_MICRO),
                     c.muted,
                 );
             }
@@ -268,13 +283,19 @@ impl App {
             let p = ui.painter_at(rect);
             let label_w = 180.0_f32.min(rect.width() * 0.35);
             let name = self.metrics_label(dim, &l.key);
-            p.text(rect.left_center(), Align2::LEFT_CENTER, truncate(&name, 28), FontId::proportional(11.5), c.text);
+            p.text(
+                rect.left_center(),
+                Align2::LEFT_CENTER,
+                truncate(&name, 28),
+                FontId::proportional(ui_kit::TEXT_SMALL),
+                c.text,
+            );
             let track = Rect::from_min_max(rect.min + vec2(label_w, 4.0), rect.max - vec2(90.0, 4.0));
             p.rect_filled(track, CornerRadius::same(3), c.surface.gamma_multiply(0.7));
             let w = if max > 0.0 { (value(l) / max) as f32 * track.width() } else { 0.0 };
             p.rect_filled(Rect::from_min_size(track.min, vec2(w.max(1.0), track.height())), CornerRadius::same(3), c.accent);
             let v = if by_cost { money(l.cost) } else { tokens(l.tokens.total()) };
-            p.text(rect.right_center(), Align2::RIGHT_CENTER, v, FontId::proportional(11.5), c.text);
+            p.text(rect.right_center(), Align2::RIGHT_CENTER, v, FontId::proportional(ui_kit::TEXT_SMALL), c.text);
             if dim == Dim::Project || dim == Dim::Profile {
                 resp.on_hover_text(&l.key);
             }
@@ -289,10 +310,10 @@ impl App {
             let (rect, _) = ui.allocate_exact_size(vec2(84.0, 16.0), Sense::hover());
             ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, s, font, color);
         };
-        let head = |ui: &mut egui::Ui, s: &str| cell(ui, s, FontId::proportional(10.5), c.muted);
-        let num = |ui: &mut egui::Ui, s: String| cell(ui, &s, FontId::monospace(11.5), c.text);
+        let head = |ui: &mut egui::Ui, s: &str| cell(ui, s, FontId::proportional(ui_kit::TEXT_TINY), c.muted);
+        let num = |ui: &mut egui::Ui, s: String| cell(ui, &s, FontId::monospace(ui_kit::TEXT_SMALL), c.text);
         egui::Grid::new(("metrics-table", dim as u8)).num_columns(9).striped(true).spacing([16.0, 5.0]).show(ui, |ui| {
-            ui.label(RichText::new(Self::dim_name(dim)).size(10.5).color(c.muted));
+            ui.label(RichText::new(Self::dim_name(dim)).size(ui_kit::TEXT_TINY).color(c.muted));
             for k in [
                 "metrics.col.messages",
                 "metrics.col.input",
@@ -308,7 +329,7 @@ impl App {
             ui.end_row();
             for l in r.lines.iter().take(200) {
                 let name = self.metrics_label(dim, &l.key);
-                let resp = ui.label(RichText::new(truncate(&name, 40)).size(11.5).color(c.text));
+                let resp = ui.label(RichText::new(truncate(&name, 40)).size(ui_kit::TEXT_SMALL).color(c.text));
                 if dim == Dim::Project || dim == Dim::Profile {
                     resp.on_hover_text(&l.key);
                 }
@@ -345,4 +366,31 @@ fn tokens(n: u64) -> String {
 fn duration(secs: i64) -> String {
     let m = (secs.max(0) + 59) / 60;
     if m >= 60 { format!("{} h {:02} min", m / 60, m % 60) } else { format!("{m} min") }
+}
+
+/// Un paso redondo (1, 2 o 5 × 10ⁿ) cercano a `raw`, para que las guías del gráfico caigan en
+/// valores legibles en vez de tercios del máximo ($0.03, $0.06…).
+fn nice_step(raw: f64) -> f64 {
+    if !raw.is_finite() || raw <= 0.0 {
+        return 1.0;
+    }
+    let mag = 10f64.powf(raw.log10().floor());
+    let norm = raw / mag;
+    [1.0, 2.0, 5.0, 10.0].into_iter().find(|&f| norm <= f + 1e-9).unwrap_or(10.0) * mag
+}
+
+#[cfg(test)]
+mod nice_step_tests {
+    use super::nice_step;
+
+    #[test]
+    fn las_guias_caen_en_valores_redondos() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(nice_step(0.08 / 3.0), 0.05));
+        assert!(close(nice_step(80_400.0 / 3.0), 50_000.0));
+        assert!(close(nice_step(1.0), 1.0));
+        assert!(close(nice_step(1.5), 2.0));
+        assert!(close(nice_step(0.0), 1.0));
+        assert!(close(nice_step(f64::NAN), 1.0));
+    }
 }

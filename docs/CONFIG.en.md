@@ -1,0 +1,79 @@
+# Configuration
+
+[Español](CONFIG.md) · **English** · [← README](../README.en.md)
+
+## Configuration and account profiles
+
+`config.toml` is created with comments on first run and hot-reloads on save:
+
+```toml
+theme = "tokyo-night"
+
+[font]
+path = "~/Library/Fonts/JetBrainsMono-Regular.ttf"
+size = 14.0
+
+[colors]            # override only what you want on top of the theme
+accent = "#ff9e64"
+
+[[launchers]]
+name = "Claude in plan mode"
+command = "claude --permission-mode plan"
+
+[[profiles]]
+name = "Personal"
+default = true
+claude_config_dir = "~/.claude"
+github_user = "your-user"          # already signed in with `gh auth login`
+git_email = "your-user@users.noreply.github.com"
+paths = ["~/Documents/Private"]
+
+[[profiles]]
+name = "Work"
+color = "#7aa2d9"
+claude_config_dir = "~/.claude-work"   # run /login inside Claude the first time
+github_user = "your-work-user"
+paths = ["~/Documents/Working"]
+```
+
+“New session” asks which profile to launch with, and folders matching `paths` pick theirs automatically—isolating `CLAUDE_CONFIG_DIR`, the `gh` token, and git identity per pane without touching your global system account.
+
+## Shared MCP and keychain secrets
+
+Declare your MCP servers once in `~/.config/nictalope/mcp.toml` (`%APPDATA%\nictalope\mcp.toml` on Windows):
+
+```toml
+[[servers]]
+name = "bitbucket"
+command = "npx"
+args = ["-y", "@aashari/mcp-server-atlassian-bitbucket"]
+env = { ATLASSIAN_USER_EMAIL = "you@example.com", ATLASSIAN_API_TOKEN = "secret:bitbucket" }
+agents = ["claude", "codex", "agy"]   # empty = all agents
+profiles = ["Work"]                   # empty = all profiles
+```
+
+| Agent | How it receives servers |
+|---|---|
+| Claude Code | Per-session `--mcp-config`: the generated file holds `${NICTALOPE_SECRET_…}` while the real secret lives only in that pane's environment. |
+| Codex | Per-session `-c mcp_servers.…` (servers without secrets). |
+| agy | Command palette › “Sync MCP with agy” (`agy mcp add` after confirmation). |
+
+The status bar displays **⚡ MCP n** in panes with injected servers.
+
+`secret:name` references (in `mcp.toml` or in a `[[profiles]]` `env`) are stored encrypted in the **system keychain** (Keychain, Credential Manager, or Secret Service); nictalope only persists the list of names:
+- **From the app:** **⚙ Settings › Keys** (or `⌘P` › “Save a secret”) lists saved keys, where each one is used, and any missing references—letting you add (the value is masked on input and wiped from memory), replace, delete, or copy `secret:name`.
+- **From the terminal:** `nictalope secret set bitbucket < token.txt`, `nictalope secret list`, and `nictalope secret rm bitbucket`.
+
+![Keys section in Settings showing sample keys, where they are used, and a missing key](img/settings-vault.webp)
+
+> **Important:** an agent can read its own environment variables and send them to its model provider; use scoped, revocable tokens. On macOS, choose “Always Allow” when Keychain asks for permission after installing or updating.
+
+## cauce integration
+
+If a repo uses [cauce](https://github.com/ingeniomaps/cauce) (verifiable planning for agents), nictalope detects it in `ops/`, at the repo root, or in a sibling `<repo>-ops` repo:
+- **Sidebar and status bar:** displays **◆ cauce** with pending human decisions, inbox ideas, overdue recurring items, and the task claimed by each agent.
+- **Actions (always with confirmation):** run `/onboard`, `/flow`, or `/autobuild`; **claim** or **release** a task; **open its worktree**; or **Close…**, which validates and runs `ops done` with its evidence form (`tests` pre-filled per `CN → ` criterion and the latest `commit` from `task/<task>`).
+
+![Form for closing a cauce task with its evidence](img/cauce-done.webp)
+
+Refreshes in the background every 30s via the CLI's `--json` commands (requires Node.js; `[integrations.cauce] enabled = false` disables it).

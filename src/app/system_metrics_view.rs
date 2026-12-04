@@ -153,12 +153,12 @@ impl SystemMetrics {
         egui::Frame::new().fill(c.chrome).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.set_max_width((panel_w - 20.0).max(200.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("📊 {}", t("sysmetrics.title"))).size(13.0).strong().color(c.text));
+                ui.label(RichText::new(format!("📊 {}", t("sysmetrics.title"))).size(ui_kit::TEXT_TITLE).strong().color(c.text));
                 if snap.scanning_disk {
                     ui.add(egui::Spinner::new().size(11.0).color(c.muted));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if kit.close_button(ui, t("common.close")) {
+                    if kit.close_button(ui, t("a11y.close")) {
                         close = true;
                     }
                     let move_tip = if self.dock_left { t("sysmetrics.move_right") } else { t("sysmetrics.move_left") };
@@ -168,10 +168,11 @@ impl SystemMetrics {
                     if kit.icon_button(ui, "↻", t("sysmetrics.refresh")).clicked() {
                         refresh_disk = true;
                     }
-                    let cost_btn = egui::Button::new(RichText::new(t("sysmetrics.open_costs")).size(11.0).color(c.accent))
-                        .fill(c.accent.gamma_multiply(0.12))
-                        .stroke(Stroke::new(1.0, c.accent.gamma_multiply(0.35)))
-                        .corner_radius(CornerRadius::same(4));
+                    let cost_btn =
+                        egui::Button::new(RichText::new(t("sysmetrics.open_costs")).size(ui_kit::TEXT_SMALL).color(c.accent))
+                            .fill(c.accent.gamma_multiply(0.12))
+                            .stroke(Stroke::new(1.0, c.accent.gamma_multiply(0.35)))
+                            .corner_radius(CornerRadius::same(4));
                     if ui
                         .add(cost_btn)
                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -291,7 +292,7 @@ impl SystemMetrics {
                                         Some(a) => format!("{} ({a})", truncate(&p.label, 18)),
                                         None => truncate(&p.label, 24),
                                     };
-                                    ui.label(RichText::new(title).size(11.5).color(c.text));
+                                    ui.label(RichText::new(title).size(ui_kit::TEXT_SMALL).color(c.text));
 
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
@@ -300,7 +301,7 @@ impl SystemMetrics {
                                                 system_metrics::fmt_bytes(p.mem_bytes),
                                                 p.cpu_pct
                                             ))
-                                            .font(FontId::monospace(10.5))
+                                            .font(FontId::monospace(ui_kit::TEXT_TINY))
                                             .color(c.muted),
                                         );
                                     });
@@ -338,8 +339,10 @@ impl SystemMetrics {
                             .show(ui, |ui| {
                                 ui.set_max_width(bar_w_card);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(truncate(&proj.name, 20)).size(11.5).strong().color(c.text))
-                                        .on_hover_text(proj.path.display().to_string());
+                                    ui.label(
+                                        RichText::new(truncate(&proj.name, 20)).size(ui_kit::TEXT_SMALL).strong().color(c.text),
+                                    )
+                                    .on_hover_text(proj.path.display().to_string());
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if ui
                                             .add(kit.link_button(t("sysmetrics.open")))
@@ -353,7 +356,7 @@ impl SystemMetrics {
                                             if proj.total_bytes >= 2 * 1024 * 1024 * 1024 { c.working } else { c.text };
                                         ui.label(
                                             RichText::new(format!("{prefix}{}", system_metrics::fmt_bytes(proj.total_bytes)))
-                                                .font(FontId::monospace(11.0))
+                                                .font(FontId::monospace(ui_kit::TEXT_SMALL))
                                                 .color(size_col),
                                         );
                                     });
@@ -370,9 +373,11 @@ impl SystemMetrics {
                                             let badge = format!("{}/ {}", h.name, system_metrics::fmt_bytes(h.bytes));
                                             let r = ui
                                                 .add(
-                                                    egui::Button::new(RichText::new(badge).size(10.0).color(c.muted))
-                                                        .fill(c.bg.gamma_multiply(0.7))
-                                                        .corner_radius(CornerRadius::same(3)),
+                                                    egui::Button::new(
+                                                        RichText::new(badge).size(ui_kit::TEXT_TINY).color(c.muted),
+                                                    )
+                                                    .fill(c.bg.gamma_multiply(0.7))
+                                                    .corner_radius(CornerRadius::same(3)),
                                                 )
                                                 .on_hover_cursor(CursorIcon::PointingHand)
                                                 .on_hover_text(h.path.display().to_string());
@@ -396,8 +401,12 @@ impl SystemMetrics {
                                     ui.horizontal(|ui| {
                                         let dir =
                                             att.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                        ui.label(RichText::new(format!("⑂ {}/", truncate(&dir, 24))).size(10.5).color(c.muted))
-                                            .on_hover_text(&tip);
+                                        ui.label(
+                                            RichText::new(format!("⑂ {}/", truncate(&dir, 24)))
+                                                .size(ui_kit::TEXT_TINY)
+                                                .color(c.muted),
+                                        )
+                                        .on_hover_text(&tip);
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if ui
                                                 .add(kit.link_button(t("sysmetrics.review")))
@@ -410,7 +419,7 @@ impl SystemMetrics {
                                             let prefix = if att.truncated { "≥ " } else { "" };
                                             ui.label(
                                                 RichText::new(format!("{prefix}{}", system_metrics::fmt_bytes(att.bytes)))
-                                                    .font(FontId::monospace(10.5))
+                                                    .font(FontId::monospace(ui_kit::TEXT_TINY))
                                                     .color(c.muted),
                                             );
                                         });
@@ -445,7 +454,7 @@ impl SystemMetrics {
                     for entry in snap.data_entries.iter().take(10) {
                         ui.horizontal(|ui| {
                             let label = if entry.is_dir { format!("{}/", entry.name) } else { entry.name.clone() };
-                            ui.label(RichText::new(truncate(&label, 22)).size(11.0).color(c.text))
+                            ui.label(RichText::new(truncate(&label, 22)).size(ui_kit::TEXT_SMALL).color(c.text))
                                 .on_hover_text(entry.path.display().to_string());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if entry.cleanable && clean_button(ui, &kit, t("sysmetrics.clean_tip")) {
@@ -457,7 +466,7 @@ impl SystemMetrics {
                                 }
                                 ui.label(
                                     RichText::new(system_metrics::fmt_bytes(entry.bytes))
-                                        .font(FontId::monospace(10.5))
+                                        .font(FontId::monospace(ui_kit::TEXT_TINY))
                                         .color(c.muted),
                                 );
                             });
@@ -477,7 +486,7 @@ impl SystemMetrics {
                                 1 => l.kind.label().to_string(),
                                 n => format!("{} ({n})", l.kind.label()),
                             };
-                            ui.label(RichText::new(truncate(&label, 30)).size(11.0).color(c.text))
+                            ui.label(RichText::new(truncate(&label, 30)).size(ui_kit::TEXT_SMALL).color(c.text))
                                 .on_hover_text(l.paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if clean_button(ui, &kit, t("sysmetrics.leftovers_tip")) {
@@ -485,7 +494,7 @@ impl SystemMetrics {
                                 }
                                 ui.label(
                                     RichText::new(system_metrics::fmt_bytes(l.bytes))
-                                        .font(FontId::monospace(10.5))
+                                        .font(FontId::monospace(ui_kit::TEXT_TINY))
                                         .color(c.muted),
                                 );
                             });
@@ -548,7 +557,7 @@ impl SystemMetrics {
             ui.add_space(8.0);
             egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                 for p in &paths {
-                    ui.label(RichText::new(p.display().to_string()).font(FontId::monospace(10.5)).color(kit.muted));
+                    ui.label(RichText::new(p.display().to_string()).font(FontId::monospace(ui_kit::TEXT_TINY)).color(kit.muted));
                 }
             });
             ui.add_space(10.0);
@@ -584,7 +593,7 @@ impl SystemMetrics {
 
 /// The small red «Clean» button of a row.
 fn clean_button(ui: &mut egui::Ui, kit: &ui_kit::Kit, tip: &str) -> bool {
-    let btn = egui::Button::new(RichText::new(t("sysmetrics.clean")).size(10.0).color(kit.danger))
+    let btn = egui::Button::new(RichText::new(t("sysmetrics.clean")).size(ui_kit::TEXT_TINY).color(kit.danger))
         .fill(kit.danger.gamma_multiply(0.10))
         .stroke(Stroke::new(1.0, kit.danger.gamma_multiply(0.35)))
         .corner_radius(CornerRadius::same(3));

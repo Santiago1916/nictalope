@@ -32,6 +32,8 @@ pub const SPACE_L: f32 = 14.0;
 pub const SPACE_XL: f32 = 24.0;
 
 // ── Tamaños de letra ──────────────────────────────────────────────────────────────────────────
+/// Ejes de gráficos y rótulos diminutos dentro de un dibujo.
+pub const TEXT_MICRO: f32 = 9.5;
 /// Categorías, notas al pie y subtítulos de tarjeta.
 pub const TEXT_TINY: f32 = 10.5;
 /// Texto secundario: ayudas, barra de estado, etiquetas de campo.
@@ -46,6 +48,8 @@ pub const TEXT_TITLE: f32 = 14.0;
 pub const TEXT_HEADING: f32 = 15.0;
 /// El número grande de una tarjeta de métricas.
 pub const TEXT_STAT: f32 = 20.0;
+/// Lo que se escribe en la paleta de comandos (más grande que el resto: es lo que se mira).
+pub const TEXT_INPUT: f32 = 16.0;
 
 // ── Medidas ───────────────────────────────────────────────────────────────────────────────────
 /// Alto del encabezado (y del pie) de una vista de pantalla completa.
@@ -67,11 +71,10 @@ pub const TOGGLE_INDENT: f32 = TOGGLE_TRACK.x + TOGGLE_GAP;
 // ── Colores intencionales (no salen del tema) ─────────────────────────────────────────────────
 /// El punto de grabación: rojo en cualquier tema, como en toda grabadora.
 pub const REC_RED: Color32 = Color32::from_rgb(235, 72, 72);
-/// Un CI que falló (en los chips de git): el mismo rojo en todos los temas.
-pub const FAIL_RED: Color32 = Color32::from_rgb(235, 72, 72);
-/// Agente atascado: ámbar fijo, que no se confunda con «trabajando» de ningún tema.
+/// Agente atascado: ámbar, que no se confunda con «trabajando» de ningún tema. Para dibujar se usa
+/// [`Kit::stuck`], que lo oscurece en temas claros.
 pub const STUCK_AMBER: Color32 = Color32::from_rgb(245, 170, 60);
-/// Avisos (cuota o contexto casi llenos). En temas claros se oscurece para que se lea.
+/// Avisos (cuota o contexto casi llenos). Para dibujar se usa [`Kit::warn`], legible en temas claros.
 pub const WARN_ORANGE: Color32 = Color32::from_rgb(255, 170, 90);
 
 /// Nombre de la familia de letra negrita (`FontFamily::Name`).
@@ -128,6 +131,30 @@ fn best_on(bg: Color32, options: &[Color32]) -> Color32 {
     options.iter().copied().max_by(|a, b| contrast(*a, bg).total_cmp(&contrast(*b, bg))).unwrap_or(Color32::RED)
 }
 
+/// Contraste mínimo de texto (WCAG AA para letra chica).
+pub const MIN_TEXT_CONTRAST: f32 = 4.5;
+
+/// `c` oscurecido (sobre fondos claros) o aclarado (sobre oscuros) lo justo para llegar a `min` de
+/// contraste con todos los `bgs`. Si ya se lee, queda igual: los temas oscuros no cambian.
+pub fn readable_on(c: Color32, bgs: &[Color32], min: f32) -> Color32 {
+    let Some(&first) = bgs.first() else { return c };
+    let worst = |c: Color32| bgs.iter().map(|bg| contrast(c, *bg)).fold(f32::INFINITY, f32::min);
+    let step = if contrast(Color32::WHITE, first) >= contrast(Color32::BLACK, first) { 0.02 } else { -0.02 };
+    let mut out = c;
+    for _ in 0..50 {
+        if worst(out) >= min {
+            break;
+        }
+        out = lift(out, step);
+    }
+    out
+}
+
+/// El texto que mejor se lee sobre un relleno de color (un botón de acento o de peligro).
+pub fn ink_on(fill: Color32) -> Color32 {
+    best_on(fill, &[Color32::WHITE, Color32::from_rgb(14, 16, 18)])
+}
+
 /// Recorta `text` (con «…») para que entre en `max_w` puntos con la letra `font`. Mide de verdad,
 /// así sirve para la negrita, que es más ancha que la letra normal.
 pub fn fit(ctx: &egui::Context, text: &str, font: &FontId, max_w: f32) -> String {
@@ -170,6 +197,12 @@ pub struct Kit {
     pub danger: Color32,
     /// Naranja de aviso, legible sobre el fondo.
     pub warn: Color32,
+    /// Verde de «bien» o «agregado» (de la paleta ANSI), legible sobre el fondo.
+    pub ok: Color32,
+    /// Ámbar de agente atascado ([`STUCK_AMBER`]), oscurecido en temas claros para que se lea.
+    pub stuck: Color32,
+    /// Texto sobre un relleno de acento (botón principal).
+    pub on_accent: Color32,
     /// `[ui] corner_radius`.
     pub radius: u8,
     /// El fondo de la interfaz es claro.
@@ -191,16 +224,20 @@ pub struct Palette<'a> {
 impl Kit {
     pub fn new(p: Palette) -> Self {
         let light = rel_luminance(p.bg) > 0.4;
-        let danger = best_on(p.bg, &[p.ansi[1], p.ansi[9]]);
-        let warn = if light { lift(WARN_ORANGE, -0.3) } else { WARN_ORANGE };
+        // Se leen sobre el fondo y sobre las tarjetas (`surface`), que en los temas claros es más oscura.
+        let grounds = [p.bg, p.surface];
+        let readable = |c: Color32| readable_on(c, &grounds, MIN_TEXT_CONTRAST);
         Self {
             bg: p.bg,
             surface: p.surface,
             text: p.text,
             muted: p.muted,
             accent: p.accent,
-            danger,
-            warn,
+            danger: readable(best_on(p.bg, &[p.ansi[1], p.ansi[9]])),
+            warn: readable(WARN_ORANGE),
+            ok: readable(best_on(p.bg, &[p.ansi[2], p.ansi[10]])),
+            stuck: readable(STUCK_AMBER),
+            on_accent: ink_on(p.accent),
             radius: p.radius,
             light,
         }
@@ -282,7 +319,7 @@ impl Kit {
 
     /// La acción principal: fondo de acento.
     pub fn primary_button(&self, text: impl Into<String>) -> egui::Button<'static> {
-        egui::Button::new(RichText::new(text.into()).size(TEXT_BODY).color(self.bg)).fill(self.accent)
+        egui::Button::new(RichText::new(text.into()).size(TEXT_BODY).color(self.on_accent)).fill(self.accent)
     }
 
     /// Una acción normal con fondo suave (Guardar, Aceptar en un modal).
@@ -548,6 +585,57 @@ mod tests {
     }
 
     #[test]
+    fn readable_on_solo_corrige_lo_que_no_se_lee() {
+        let (blanco, casi_negro) = (hex("#ffffff"), hex("#101014"));
+        // Ya se lee: no cambia.
+        assert_eq!(readable_on(hex("#cf222e"), &[blanco], MIN_TEXT_CONTRAST), hex("#cf222e"));
+        assert_eq!(readable_on(WARN_ORANGE, &[casi_negro], MIN_TEXT_CONTRAST), WARN_ORANGE);
+        // No se lee: se oscurece sobre blanco y se aclara sobre negro, hasta llegar al mínimo.
+        let sobre_blanco = readable_on(STUCK_AMBER, &[blanco], MIN_TEXT_CONTRAST);
+        assert!(contrast(sobre_blanco, blanco) >= MIN_TEXT_CONTRAST);
+        assert!(rel_luminance(sobre_blanco) < rel_luminance(STUCK_AMBER));
+        let sobre_negro = readable_on(hex("#3b3b44"), &[casi_negro], MIN_TEXT_CONTRAST);
+        assert!(contrast(sobre_negro, casi_negro) >= MIN_TEXT_CONTRAST);
+        // Con dos fondos, vale el peor.
+        let dos = readable_on(WARN_ORANGE, &[blanco, hex("#eaeef2")], MIN_TEXT_CONTRAST);
+        assert!(contrast(dos, hex("#eaeef2")) >= MIN_TEXT_CONTRAST);
+    }
+
+    /// En cada tema incluido, los colores de estado y el texto sobre el acento se leen sobre el
+    /// fondo y sobre las tarjetas. Antes el ámbar, el naranja y el salmón quedaban en ~2:1 en
+    /// github-light («Papel»).
+    #[test]
+    fn los_colores_de_estado_se_leen_en_todos_los_temas() {
+        for name in crate::themes::PRESETS {
+            let c = crate::themes::preset(name).unwrap();
+            let mut ansi = [Color32::BLACK; 16];
+            for (i, h) in c.normal.iter().chain(c.bright.iter()).enumerate() {
+                ansi[i] = hex(h);
+            }
+            let (bg, surface) = (hex(&c.ui_background), hex(&c.ui_surface));
+            let k = Kit::new(Palette {
+                bg,
+                surface,
+                text: hex(&c.ui_text),
+                muted: hex(&c.ui_muted),
+                accent: hex(&c.accent),
+                ansi: &ansi,
+                radius: 6,
+            });
+            for (what, color) in [("danger", k.danger), ("warn", k.warn), ("ok", k.ok), ("stuck", k.stuck)] {
+                for ground in [bg, surface] {
+                    let ratio = contrast(color, ground);
+                    assert!(ratio >= MIN_TEXT_CONTRAST, "{name}: {what} {color:?} sobre {ground:?} = {ratio:.2}");
+                }
+            }
+            let muted = readable_on(hex(&c.ui_muted), &[bg, surface], MIN_TEXT_CONTRAST);
+            assert!(contrast(muted, surface) >= MIN_TEXT_CONTRAST, "{name}: muted");
+            let on_accent = contrast(k.on_accent, k.accent);
+            assert!(on_accent >= MIN_TEXT_CONTRAST, "{name}: texto sobre el acento = {on_accent:.2}");
+        }
+    }
+
+    #[test]
     fn contraste_de_los_extremos() {
         assert!((contrast(Color32::WHITE, Color32::BLACK) - 21.0).abs() < 0.1);
         assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 0.01);
@@ -644,5 +732,40 @@ mod clicks {
                 }
             }
         }
+    }
+
+    /// Las vistas usan la escala de tamaños de arriba: un número suelto en `.size(…)` o en
+    /// `FontId::…(…)` solo vale para un ícono (un glifo de uno o dos caracteres) o un spinner.
+    #[test]
+    fn las_vistas_usan_los_tamanos_del_kit() {
+        fn literal_size(line: &str) -> bool {
+            [".size(", "FontId::proportional(", "FontId::monospace("]
+                .iter()
+                .any(|p| line.match_indices(p).any(|(i, _)| line[i + p.len()..].starts_with(|c: char| c.is_ascii_digit())))
+        }
+        // Un ícono: un literal de uno o dos caracteres («×», «⚙», «✻») en la línea o en las dos de arriba.
+        fn icon(ctx: &str) -> bool {
+            let quotes: Vec<usize> = ctx.match_indices('"').map(|(i, _)| i).collect();
+            quotes.chunks(2).any(|q| q.len() == 2 && (1..=2).contains(&ctx[q[0] + 1..q[1]].chars().count()))
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<_> = std::fs::read_dir(root.join("app")).unwrap().map(|e| e.unwrap().path()).collect();
+        files.push(root.join("palette.rs"));
+        let mut loose = Vec::new();
+        for f in files {
+            // La tarjeta para compartir es una imagen con su propio diseño.
+            if f.file_name().is_some_and(|n| n == "share_view.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                let ctx = lines[n.saturating_sub(2)..=n].join("\n");
+                if literal_size(line) && !icon(&ctx) && !line.contains("Spinner") && !line.contains("sp.size(") {
+                    loose.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(loose.is_empty(), "tamaños de letra sueltos (usa ui_kit::TEXT_*):\n{}", loose.join("\n"));
     }
 }

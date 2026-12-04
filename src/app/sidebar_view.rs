@@ -24,7 +24,7 @@ impl App {
         if let Some(c) = cauce_here {
             let mut flow = None;
             ui.horizontal(|ui| {
-                ui.menu_button(RichText::new("◆  cauce").size(12.0).color(self.ui.muted), |ui| {
+                ui.menu_button(RichText::new("◆  cauce").size(ui_kit::TEXT_BODY).color(self.ui.muted), |ui| {
                     for (cmd, what) in [("/onboard", "cauce.onboard"), ("/flow", "cauce.flow"), ("/autobuild", "cauce.autobuild")]
                     {
                         if ui.button(format!("{cmd}  ·  {}", t(what))).clicked() {
@@ -63,7 +63,7 @@ impl App {
                 (Filter::Waiting, tf("filter.waiting", &[("n", &waiting.to_string())])),
                 (Filter::Working, tf("filter.working", &[("n", &working.to_string())])),
             ] {
-                if ui.selectable_label(self.filter == f, RichText::new(label).size(11.5)).clicked() {
+                if ui.selectable_label(self.filter == f, RichText::new(label).size(ui_kit::TEXT_BODY)).clicked() {
                     self.filter = f;
                 }
             }
@@ -84,6 +84,7 @@ impl App {
         self.attempts_card(ui);
         self.picked_bar(ui);
 
+        let stuck_color = self.kit().stuck;
         let q = self.search.to_lowercase();
         let shown = entries.iter().filter(|e| {
             let pass = match self.filter {
@@ -115,8 +116,10 @@ impl App {
                 for (group, items) in &groups {
                     let cauce = items.iter().find_map(|e| self.procs.get(&e.id).and_then(|p| p.cauce.clone()));
                     ui.horizontal(|ui| {
-                        let label =
-                            ui.add(egui::Label::new(RichText::new(*group).size(11.0).color(self.ui.muted)).sense(Sense::click()));
+                        let label = ui.add(
+                            egui::Label::new(RichText::new(*group).size(ui_kit::TEXT_SMALL).color(self.ui.muted))
+                                .sense(Sense::click()),
+                        );
                         if let Some(c) = &cauce {
                             let mut parts = Vec::new();
                             if c.human_pending > 0 {
@@ -141,14 +144,14 @@ impl App {
                                 .and_then(|p| p.agent);
                             let runner = crate::cauce::runner_for(agent);
                             let r = ui
-                                .menu_button(RichText::new("◆ cauce").size(10.5).color(color), |ui| {
+                                .menu_button(RichText::new("◆ cauce").size(ui_kit::TEXT_TINY).color(color), |ui| {
                                     ui.set_min_width(240.0);
                                     if !c.claims.is_empty() {
-                                        ui.label(RichText::new(t("cauce.claims")).size(10.5).color(self.ui.muted));
+                                        ui.label(RichText::new(t("cauce.claims")).size(ui_kit::TEXT_TINY).color(self.ui.muted));
                                     }
                                     for (who, task) in &c.claims {
                                         ui.horizontal(|ui| {
-                                            ui.label(RichText::new(format!("{task} · {who}")).size(11.5));
+                                            ui.label(RichText::new(format!("{task} · {who}")).size(ui_kit::TEXT_BODY));
                                             if ui.small_button(t("cauce.worktree")).clicked() {
                                                 cauce_req =
                                                     Some((c.root.clone(), crate::cauce::Op::Worktree, task.clone(), who.clone()));
@@ -168,13 +171,17 @@ impl App {
                                         });
                                     }
                                     ui.label(
-                                        RichText::new(tf("cauce.queue", &[("runner", &runner)])).size(10.5).color(self.ui.muted),
+                                        RichText::new(tf("cauce.queue", &[("runner", &runner)]))
+                                            .size(ui_kit::TEXT_TINY)
+                                            .color(self.ui.muted),
                                     );
                                     if c.queued.is_empty() {
-                                        ui.label(RichText::new(t("cauce.queue_empty")).size(11.0).color(self.ui.muted));
+                                        ui.label(
+                                            RichText::new(t("cauce.queue_empty")).size(ui_kit::TEXT_SMALL).color(self.ui.muted),
+                                        );
                                     }
                                     for task in c.queued.iter().take(12) {
-                                        if ui.button(RichText::new(format!("＋ {task}")).size(11.5)).clicked() {
+                                        if ui.button(RichText::new(format!("＋ {task}")).size(ui_kit::TEXT_BODY)).clicked() {
                                             cauce_req =
                                                 Some((c.root.clone(), crate::cauce::Op::Claim, task.clone(), runner.clone()));
                                             ui.close();
@@ -183,7 +190,7 @@ impl App {
                                 })
                                 .response;
                             if !parts.is_empty() {
-                                ui.label(RichText::new(parts.join(" · ")).size(10.5).color(self.ui.working));
+                                ui.label(RichText::new(parts.join(" · ")).size(ui_kit::TEXT_TINY).color(self.ui.working));
                             }
                             let claims = c.claims.iter().map(|(r, t)| format!("{r}: {t}")).collect::<Vec<_>>().join("\n");
                             let detail = match &c.error {
@@ -261,7 +268,7 @@ impl App {
                                 rect.right_top() + vec2(x, 21.0),
                                 egui::Align2::RIGHT_TOP,
                                 pname,
-                                FontId::proportional(9.5),
+                                FontId::proportional(ui_kit::TEXT_MICRO),
                                 *pcolor,
                             );
                         }
@@ -276,7 +283,7 @@ impl App {
                             rect.left_top() + vec2(24.0, 22.0),
                             egui::Align2::LEFT_TOP,
                             sub,
-                            FontId::proportional(10.5),
+                            FontId::proportional(ui_kit::TEXT_TINY),
                             color,
                         );
                         if let Some((label, _)) = &e.stuck {
@@ -285,15 +292,15 @@ impl App {
                                 rect.left_top() + vec2(24.0, 37.0),
                                 egui::Align2::LEFT_TOP,
                                 label,
-                                FontId::proportional(10.5),
-                                ui_kit::STUCK_AMBER,
+                                FontId::proportional(ui_kit::TEXT_TINY),
+                                stuck_color,
                             );
                         }
                         painter.text(
                             rect.right_top() + vec2(-8.0, 6.0),
                             egui::Align2::RIGHT_TOP,
                             fmt_age(e.created.elapsed()),
-                            FontId::proportional(10.5),
+                            FontId::proportional(ui_kit::TEXT_TINY),
                             self.ui.muted,
                         );
                         if self.is_picked(e.id) {
@@ -358,12 +365,14 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("nictalope · {:.0} MB", self.rss_kb as f32 / 1024.0)).size(10.5).color(self.ui.muted),
+                    RichText::new(format!("nictalope · {:.0} MB", self.rss_kb as f32 / 1024.0))
+                        .size(ui_kit::TEXT_TINY)
+                        .color(self.ui.muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // Tema, mascota, diseño y transparencia viven en el panel de Ajustes.
                     let on = self.settings.is_some();
-                    let label = RichText::new(format!("⚙ {}", t("footer.settings"))).size(10.5);
+                    let label = RichText::new(format!("⚙ {}", t("footer.settings"))).size(ui_kit::TEXT_TINY);
                     let r = ui.selectable_label(on, if on { label.color(self.ui.accent) } else { label.color(self.ui.muted) });
                     if r.on_hover_text(t("footer.settings_hint")).clicked() {
                         open_settings = true;
@@ -372,9 +381,15 @@ impl App {
             });
             if pets_here {
                 let (strip, resp) = ui.allocate_exact_size(vec2(ui.available_width(), strip_h), Sense::click());
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t("pet.hint"));
                 let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten();
                 let painter = ui.painter_at(strip.expand2(vec2(0.0, 40.0)));
-                self.paint_pets(&painter, strip, mood, click);
+                // Los globos, por encima de la tarjeta de sugerencias (que se dibuja después).
+                let overlay = ui
+                    .ctx()
+                    .layer_painter(egui::LayerId::new(egui::Order::Middle, Id::unique("pet-bubbles")))
+                    .with_clip_rect(ui.clip_rect());
+                self.paint_pets(&painter, &overlay, strip, mood, click);
             }
             if self.cfg.ui.tips && !self.tips_hidden {
                 ui.add_space(6.0);

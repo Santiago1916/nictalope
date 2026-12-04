@@ -279,7 +279,13 @@ impl App {
                     Stroke::new(1.5, self.ui.accent),
                     egui::StrokeKind::Inside,
                 );
-                painter.text(rect.center(), Align2::CENTER_CENTER, t("drop.files"), FontId::proportional(15.0), self.ui.text);
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    t("drop.files"),
+                    FontId::proportional(ui_kit::TEXT_HEADING),
+                    self.ui.text,
+                );
             }
             let dim = ui.ctx().animate_bool(Id::unique(("pane-dim", *id)), multi && *id != focused);
             if dim > 0.0 {
@@ -328,7 +334,7 @@ impl App {
             let focused_win = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
             let mood = self.pet_mood(focused_win);
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("pets")));
-            self.paint_pets(&painter, strip, mood, click);
+            self.paint_pets(&painter, &painter, strip, mood, click);
         }
 
         // Soltar una pestaña o sesión arrastrada: la mitad iluminada del panel (o del área completa si
@@ -360,7 +366,13 @@ impl App {
                 Stroke::new(1.5, self.ui.accent.gamma_multiply(0.7)),
                 egui::StrokeKind::Inside,
             );
-            painter.text(r.center(), egui::Align2::CENTER_CENTER, t("drop.hint"), FontId::proportional(13.0), self.ui.text);
+            painter.text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                t("drop.hint"),
+                FontId::proportional(ui_kit::TEXT_BODY),
+                self.ui.text,
+            );
             if ui.input(|i| i.pointer.any_released()) {
                 egui::DragAndDrop::clear_payload(ui.ctx());
                 self.apply_arrange(Arrange::AttachAt(*item, target_pane, zone));
@@ -474,9 +486,10 @@ impl App {
                         if esc && (resp.has_focus() || resp.lost_focus()) {
                             close = true;
                         }
-                        ui.label(RichText::new(count).size(11.0).color(muted)).on_hover_text(t("search.help"));
+                        ui.label(RichText::new(count).size(ui_kit::TEXT_SMALL).color(muted)).on_hover_text(t("search.help"));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let small = |s: &str| egui::Button::new(RichText::new(s).size(12.0).color(muted)).frame(false);
+                            let small =
+                                |s: &str| egui::Button::new(RichText::new(s).size(ui_kit::TEXT_BODY).color(muted)).frame(false);
                             if self.kit().dismiss_button(ui, t("a11y.close")) {
                                 close = true;
                             }

@@ -12,7 +12,7 @@
 - [ ] El título del PR sigue Conventional Commits (`feat: ...`, `fix(pane): ...`)
 - [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test` pasan
 - [ ] No agrega red ni telemetría (o es opt-in y está en SECURITY.md)
-- [ ] Si cambia la config, actualicé la plantilla de `src/config.rs` y el README
+- [ ] Si cambia la config, actualicé la plantilla de `src/config.rs` y `docs/CONFIG.md`
 - [ ] Si es visible para el usuario, agregué una línea a CHANGELOG.md
 
 ## Revisión de seguridad (si aplica)

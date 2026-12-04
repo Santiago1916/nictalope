@@ -21,8 +21,10 @@ use epaint as _;
 mod composer;
 mod config;
 mod context;
+mod crash;
 mod cursor;
 mod daemon;
+mod demo_agent;
 mod distribution;
 mod dock;
 mod finder;
@@ -83,6 +85,8 @@ mod welcome;
 mod workflows;
 
 fn main() -> eframe::Result {
+    // A panic in any thread (UI, background workers, daemon, hooks) is written to <data>/crash.log.
+    crash::install();
     // `nictalope --export-icon icon.png 512` generates the icon (.png, .ico, or .bmp); used by installers.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--export-icon") {
@@ -105,6 +109,10 @@ fn main() -> eframe::Result {
     // API for agents: `nictalope split|send|read-screen|notify|list` (see docs/API.md).
     if let Some(cmd) = args.get(1).filter(|c| api::COMMANDS.contains(&c.as_str())) {
         std::process::exit(api::cli(cmd, &args[2..]));
+    }
+    // `nictalope demo-agent`: the fake agent the welcome opens to show the flow in 30 seconds.
+    if args.get(1).map(String::as_str) == Some(demo_agent::COMMAND) {
+        std::process::exit(demo_agent::cli());
     }
     if args.get(1).map(String::as_str) == Some("statusline") {
         std::process::exit(bridge::statusline_cli());

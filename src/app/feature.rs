@@ -199,7 +199,7 @@ impl<'a> Panes<'a> {
         if !title.is_empty() {
             return title;
         }
-        proc.and_then(|x| x.cwd.as_ref()).map(|c| short_path(c)).unwrap_or_else(|| "shell".into())
+        proc.and_then(|x| x.cwd.as_ref()).map(|c| folder_name(c)).unwrap_or_else(|| "shell".into())
     }
 }
 

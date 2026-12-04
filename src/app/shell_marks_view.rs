@@ -175,7 +175,7 @@ impl App {
             ui.close();
         }
         if !has_marks {
-            ui.label(RichText::new(t("marks.hint")).size(11.0).color(self.ui.muted));
+            ui.label(RichText::new(t("marks.hint")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
         }
         if let Some(b) = self.budget_menu(ui, id) {
             self.budget_apply(b);

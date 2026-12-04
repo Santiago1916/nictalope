@@ -15,7 +15,12 @@ pub enum Mood {
     Sleeping,
     Idle,
     Working,
+    /// Un agente terminó su turno y espera tu próximo mensaje.
     Waiting,
+    /// Un agente pide permiso: se despierta, tiembla y muestra un «!».
+    Asking,
+    /// Un agente parece trabado: camina nerviosa, con una gota de sudor.
+    Worried,
     Done,
 }
 
@@ -25,6 +30,8 @@ pub struct Species {
     frame: Vec<Vec<char>>,
     blink: Vec<Vec<char>>,
     colors: HashMap<char, Color32>,
+    /// Vuela o flota (fantasma, abeja): no camina a saltitos y su sombra queda lejos.
+    floats: bool,
 }
 
 impl Species {
@@ -36,7 +43,8 @@ impl Species {
                 *r = row.chars().collect();
             }
         }
-        Self { name: name.into(), frame, blink, colors: colors.iter().map(|(c, h)| (*c, hex(h))).collect() }
+        let floats = matches!(name, "fantasma" | "abeja");
+        Self { name: name.into(), frame, blink, colors: colors.iter().map(|(c, h)| (*c, hex(h))).collect(), floats }
     }
 
     pub fn from_custom(c: &CustomPet) -> Option<Self> {
@@ -46,7 +54,7 @@ impl Species {
         let frame: Vec<Vec<char>> = c.frame.iter().map(|r| r.chars().collect()).collect();
         let blink = c.blink.as_ref().map(|b| b.iter().map(|r| r.chars().collect()).collect()).unwrap_or_else(|| frame.clone());
         let colors = c.colors.iter().filter_map(|(k, v)| Some((k.chars().next()?, hex(v)))).collect();
-        Some(Self { name: c.name.clone(), frame, blink, colors })
+        Some(Self { name: c.name.clone(), frame, blink, colors, floats: false })
     }
 
     fn width(&self) -> usize {
@@ -83,7 +91,7 @@ impl Species {
 
 pub const BUILTIN: &[&str] = &[
     "buho", "gato", "zorro", "fantasma", "robot", "perro", "pinguino", "rana", "pulpo", "capibara", "ajolote", "mapache",
-    "dragon",
+    "dragon", "conejo", "panda", "tortuga", "abeja",
 ];
 
 /// Lo que dice cada especie al tocarla (con `{s}`, el resumen de las sesiones). Las propias hablan sin voz.
@@ -102,6 +110,10 @@ fn voice_key(name: &str) -> Option<&'static str> {
         "ajolote" => "pet.say.ajolote",
         "mapache" => "pet.say.mapache",
         "dragon" => "pet.say.dragon",
+        "conejo" => "pet.say.conejo",
+        "panda" => "pet.say.panda",
+        "tortuga" => "pet.say.tortuga",
+        "abeja" => "pet.say.abeja",
         _ => return None,
     })
 }
@@ -445,6 +457,103 @@ pub fn builtin(name: &str) -> Option<Species> {
                 ('F', "#9c2b20"),
             ],
         ),
+        // Orejas largas con el interior rosado: se entera de todo antes que nadie.
+        "conejo" => Species::new(
+            "conejo",
+            &[
+                "..DD....DD..",
+                ".DPWD..DWPD.",
+                ".DPWD..DWPD.",
+                ".DWWDDDDWWD.",
+                "DWWWWWWWWWWD",
+                "DWWEWWWWEWWD",
+                "DWCWWNNWWCWD",
+                ".DWWWMMWWWD.",
+                "..DWWWWWWD..",
+                ".DWWWWWWWWD.",
+                ".DWWDWWDWWD.",
+                "..FF....FF..",
+            ],
+            &[(5, "DWWDWWWWDWWD")],
+            &[
+                ('D', "#5a4a52"),
+                ('W', "#f6f2f0"),
+                ('P', "#ffb3c6"),
+                ('E', "#1a1a1a"),
+                ('C', "#ffc2d1"),
+                ('N', "#ff7a9c"),
+                ('M', "#5a4a52"),
+                ('F', "#d8cfcb"),
+            ],
+        ),
+        // Antifaz negro de nacimiento y cero apuro: mastica bambú mientras compila.
+        "panda" => Species::new(
+            "panda",
+            &[
+                ".KK......KK.",
+                "KKKDDDDDDKKK",
+                ".DWWWWWWWWD.",
+                "DWKKWWWWKKWD",
+                "DWKEKWWKEKWD",
+                "DWKKWWWWKKWD",
+                "DWWWWNNWWWWD",
+                ".DWWWMMWWWD.",
+                "..DKKKKKKD..",
+                ".KKWWWWWWKK.",
+                ".KKWWWWWWKK.",
+                "..KK....KK..",
+            ],
+            &[(4, "DWKKKWWKKKWD")],
+            &[('K', "#1c1c1f"), ('D', "#3a3a40"), ('W', "#f5f5f2"), ('E', "#ffffff"), ('N', "#1c1c1f"), ('M', "#3a3a40")],
+        ),
+        // Caparazón a cuadros y paso lento: nunca rompe el build por apurarse.
+        "tortuga" => Species::new(
+            "tortuga",
+            &[
+                "....DDDD....",
+                "...DGGGGD...",
+                "...DPGGPD...",
+                "...DGMMGD...",
+                "..DDDDDDDD..",
+                ".DSSHSSHSSD.",
+                "DSSHSSSSHSSD",
+                "DSHSSHHSSHSD",
+                "DSSHSSSSHSSD",
+                ".DSSHSSHSSD.",
+                "GDDDDDDDDDDG",
+                "GG........GG",
+            ],
+            &[(2, "...DDGGDD...")],
+            &[('D', "#1f3a24"), ('G', "#7ccf6a"), ('P', "#111111"), ('M', "#1f3a24"), ('S', "#8a5a2e"), ('H', "#c08a4a")],
+        ),
+        // Rayas, alitas y antenas: zumba de sesión en sesión.
+        "abeja" => Species::new(
+            "abeja",
+            &[
+                "..D......D..",
+                "...D....D...",
+                "..DDDDDDDD..",
+                ".DYYYYYYYYD.",
+                ".DYEYYYYEYD.",
+                "WDYYYMMYYYDW",
+                "WWDKKKKKKDWW",
+                "WWDYYYYYYDWW",
+                ".DKKKKKKKKD.",
+                ".DYYYYYYYYD.",
+                "..DKKKKKKD..",
+                "...FF..FF...",
+            ],
+            &[(4, ".DYDYYYYDYD.")],
+            &[
+                ('D', "#2a2110"),
+                ('Y', "#ffcc33"),
+                ('E', "#111111"),
+                ('M', "#7a4a10"),
+                ('K', "#3a2c10"),
+                ('W', "#cfeaff"),
+                ('F', "#2a2110"),
+            ],
+        ),
         _ => return None,
     })
 }
@@ -455,14 +564,33 @@ pub struct Pet {
     x: f32,
     dir: f32,
     target: f32,
+    /// En reposo se para un rato antes de elegir otro destino (y mira para los dos lados).
+    rest_until: f64,
+    next_glance: f64,
     next_blink: f64,
     blink_until: f64,
     jump_from: Option<f64>,
-    bubble: Option<(String, f64)>,
+    /// Cuándo tocó el suelo después de un salto (para aplastarse un instante).
+    land_at: Option<f64>,
+    confetti_from: Option<f64>,
+    bubble: Option<Bubble>,
     rng: u64,
     last_time: f64,
     last_mood: Mood,
 }
+
+/// Un globo de diálogo.
+struct Bubble {
+    text: String,
+    tone: Tone,
+    from: f64,
+    until: f64,
+}
+
+/// Cuánto dura un salto (cada uno, si son varios).
+const JUMP: f32 = 0.45;
+/// Cuánto dura el confeti de una tarea terminada.
+const CONFETTI: f64 = 1.6;
 
 impl Pet {
     pub fn new(species: Species, seed: u64) -> Self {
@@ -471,9 +599,13 @@ impl Pet {
             x: 0.2 + (seed % 5) as f32 * 0.15,
             dir: 1.0,
             target: 0.5,
+            rest_until: 0.0,
+            next_glance: 3.0,
             next_blink: 2.0,
             blink_until: 0.0,
             jump_from: None,
+            land_at: None,
+            confetti_from: None,
             bubble: None,
             rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
             last_time: 0.0,
@@ -488,83 +620,169 @@ impl Pet {
         (self.rng % 10_000) as f32 / 10_000.0
     }
 
-    /// Muestra `text` en un globo, con la voz de su especie si tiene una.
+    /// Muestra `text` en un globo, con la voz de su especie si tiene una (al tocarla).
     pub fn say(&mut self, text: String, now: f64) {
         let text = match voice_key(&self.species.name) {
             Some(k) => tf(k, &[("s", &text)]),
             None => text,
         };
-        self.bubble = Some((text, now + 3.5));
+        self.show(text, Tone::Chat, now);
         self.jump_from = Some(now);
+    }
+
+    /// Avisa algo que pasó (un agente pide permiso, terminó, se trabó), sin la voz de la especie.
+    pub fn announce(&mut self, tone: Tone, text: String, now: f64) {
+        if tone != Tone::Chat {
+            self.jump_from = Some(now);
+        }
+        self.show(text, tone, now);
+    }
+
+    fn show(&mut self, text: String, tone: Tone, now: f64) {
+        // Lo suficiente para leerlo: más largo el texto, más tiempo (y un aviso, más todavía).
+        let (min, max) = if tone == Tone::Alert { (6.0, 9.0) } else { (3.0, 7.0) };
+        let secs = (2.5 + text.chars().count() as f64 * 0.05).clamp(min, max);
+        self.bubble = Some(Bubble { text, tone, from: now, until: now + secs });
+    }
+
+    /// ¿Tiene un globo a la vista?
+    pub fn is_talking(&self, now: f64) -> bool {
+        self.bubble.as_ref().is_some_and(|b| now < b.until)
     }
 
     pub fn size(&self, scale: f32) -> egui::Vec2 {
         vec2(self.species.width() as f32 * scale, self.species.height() as f32 * scale)
     }
 
-    /// ¿Tiene un salto o globo activo que requiera animar cuadros inmediatos?
+    /// ¿Tiene un salto, un globo o confeti que requiera animar cuadros inmediatos?
     pub fn is_active_fx(&self, now: f64) -> bool {
-        self.jump_from.is_some() || self.bubble.as_ref().is_some_and(|(_, until)| now < *until)
+        self.jump_from.is_some()
+            || self.land_at.is_some_and(|t| now - t < 0.2)
+            || self.confetti_from.is_some_and(|t| now - t < CONFETTI)
+            || self.is_talking(now)
     }
 
-    /// Avanza la animación y la pinta dentro de `strip`. Devuelve el rect de la mascota (para el clic).
-    pub fn update_and_paint(&mut self, painter: &Painter, strip: Rect, scale: f32, mood: Mood, now: f64, text: Color32) -> Rect {
+    /// Avanza la animación y la pinta dentro de `lane` (su carril); el globo va en `overlay` (una
+    /// capa por encima, para que no lo tape lo que se dibuje después) y puede usar todo `bounds`.
+    /// Devuelve el rect de la mascota (para el clic).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_and_paint(
+        &mut self,
+        painter: &Painter,
+        overlay: &Painter,
+        lane: Rect,
+        bounds: Rect,
+        scale: f32,
+        mood: Mood,
+        now: f64,
+        look: &Look,
+    ) -> Rect {
         let dt = (now - self.last_time).clamp(0.0, 0.25) as f32;
         self.last_time = now;
-        if mood == Mood::Done && self.last_mood != Mood::Done {
-            self.jump_from = Some(now);
+        if mood != self.last_mood {
+            match mood {
+                Mood::Done => {
+                    self.jump_from = Some(now);
+                    self.confetti_from = Some(now);
+                }
+                Mood::Asking => self.jump_from = Some(now),
+                _ => {}
+            }
         }
         self.last_mood = mood;
 
         let size = self.size(scale);
-        let span = (strip.width() - size.x).max(1.0);
+        let span = (lane.width() - size.x).max(1.0);
 
-        // Caminar: rápido trabajando, de paseo en reposo, quieto esperando o durmiendo.
+        // Caminar: rápido trabajando, nervioso si algo se trabó, de paseo (con pausas) en reposo.
         let speed = match mood {
             Mood::Working => 0.35,
+            Mood::Worried => 0.18,
             Mood::Idle => 0.07,
             _ => 0.0,
         };
-        if speed > 0.0 {
+        let resting = mood == Mood::Idle && now < self.rest_until;
+        if speed > 0.0 && !resting {
             if (self.target - self.x).abs() < 0.02 {
                 self.target = self.rand();
+                if mood == Mood::Idle {
+                    self.rest_until = now + 2.0 + self.rand() as f64 * 4.0;
+                }
             }
             self.dir = if self.target > self.x { 1.0 } else { -1.0 };
             self.x = (self.x + self.dir * speed * dt * (60.0 / span.max(60.0)) * 4.0).clamp(0.0, 1.0);
         }
-        let walking = speed > 0.0 && (self.target - self.x).abs() > 0.02;
+        let walking = speed > 0.0 && !resting && (self.target - self.x).abs() > 0.02;
+        // Parada, mira para un lado y para el otro.
+        if !walking && matches!(mood, Mood::Idle | Mood::Waiting) && now > self.next_glance {
+            self.dir = -self.dir;
+            self.next_glance = now + 1.5 + self.rand() as f64 * 3.0;
+        }
 
-        // Parpadeo cada pocos segundos; dormido, ojos cerrados.
+        // Parpadeo cada pocos segundos; dormida, ojos cerrados.
         if now > self.next_blink {
             self.blink_until = now + 0.14;
             self.next_blink = now + 2.5 + self.rand() as f64 * 3.5;
         }
         let eyes_closed = mood == Mood::Sleeping || now < self.blink_until;
 
-        // Movimiento vertical: respiración, saltitos al caminar y salto al celebrar o al tocarla.
+        // Movimiento vertical: respiración, saltitos al caminar, flotar (fantasma, abeja) y saltos.
+        let floats = self.species.floats;
         let mut dy = match mood {
-            Mood::Sleeping => ((now * 1.2).sin() * 0.6) as f32,
+            Mood::Sleeping => ((now * 1.2).sin() * 0.6) as f32 + 0.8,
             _ => ((now * 2.0).sin() * 0.5) as f32,
         };
-        if walking {
+        if floats {
+            dy += ((now * 2.4).sin() * 1.6) as f32 - 2.5;
+        } else if walking {
             dy -= ((now * 10.0).sin().abs() * 1.5) as f32;
         }
+        // Estirada mientras sube; aplastada un instante al aterrizar.
+        let (mut sx, mut sy) = (1.0, 1.0);
+        let mut lift = 0.0;
         if let Some(t0) = self.jump_from {
             let t = (now - t0) as f32;
             let jumps = if mood == Mood::Done { 3.0 } else { 1.0 };
-            if t < 0.45 * jumps {
-                let phase = (t % 0.45) / 0.45;
-                dy -= 4.0 * scale * (1.0 - (2.0 * phase - 1.0).powi(2));
+            if t < JUMP * jumps {
+                let phase = (t % JUMP) / JUMP;
+                lift = 4.0 * (1.0 - (2.0 * phase - 1.0).powi(2));
+                dy -= lift * 2.0;
+                if phase < 0.5 {
+                    (sx, sy) = (0.94, 1.07);
+                }
             } else {
                 self.jump_from = None;
+                self.land_at = Some(now);
             }
         }
+        if let Some(t) = self.land_at.filter(|t| now - t < 0.14) {
+            let k = 1.0 - ((now - t) / 0.14) as f32;
+            (sx, sy) = (1.0 + 0.14 * k, 1.0 - 0.12 * k);
+        }
+        // Pidiendo permiso: tiembla en ráfagas cortas, para llamar la atención sin marear.
+        let mut shake = 0.0;
+        if mood == Mood::Asking && (now % 1.6) < 0.45 {
+            shake = ((now * 38.0).sin() * 0.6) as f32 * scale;
+        }
 
-        let base_x = strip.left() + self.x * span;
-        let origin = pos2(base_x, strip.bottom() - size.y + dy * scale * 0.5);
-        let frame = if eyes_closed { &self.species.blink } else { &self.species.frame };
-        let step_frame = walking && ((now * 6.0) as i64) % 2 == 0;
+        let base_x = lane.left() + self.x * span + shake;
+        let ground = lane.bottom();
+
+        // Sombra en el suelo: más chica cuanto más alto está.
+        let air = (lift / 4.0).clamp(0.0, 1.0) * 0.45 + if floats { 0.35 } else { 0.0 };
+        let shadow = if look.dark { Color32::from_black_alpha(90) } else { Color32::from_black_alpha(38) };
+        painter.add(egui::Shape::ellipse_filled(
+            pos2(base_x + size.x / 2.0, ground - scale * 0.2),
+            vec2(size.x * 0.36 * (1.0 - air), scale * 0.75 * (1.0 - air * 0.5)),
+            shadow.gamma_multiply(1.0 - air * 0.6),
+        ));
+
+        let (pw, ph) = (scale * sx, scale * sy);
         let w = self.species.width();
+        let h = self.species.height();
+        let origin = pos2(base_x + size.x / 2.0 - w as f32 * pw / 2.0, ground - h as f32 * ph + dy * scale * 0.5);
+        let frame = if eyes_closed { &self.species.blink } else { &self.species.frame };
+        let step_frame = walking && !floats && ((now * 6.0) as i64) % 2 == 0;
         let last = frame.len().saturating_sub(1);
         for (row, line) in frame.iter().enumerate() {
             // Paso: la fila de las patas se corre un pixel.
@@ -573,59 +791,172 @@ impl Pet {
                 let Some(color) = self.species.colors.get(ch) else { continue };
                 let c = col as i32 + shift;
                 let c = if self.dir < 0.0 { w as i32 - 1 - c } else { c };
-                let p = origin + vec2(c as f32 * scale, row as f32 * scale);
-                painter.rect_filled(Rect::from_min_size(p, vec2(scale, scale)), 0.0, *color);
+                let p = origin + vec2(c as f32 * pw, row as f32 * ph);
+                // Un pelo más grande que el pixel: sin rendijas entre pixeles a escalas fraccionarias.
+                painter.rect_filled(Rect::from_min_size(p, vec2(pw + 0.35, ph + 0.35)), 0.0, *color);
             }
         }
-        let body = Rect::from_min_size(origin, size);
+        let body = Rect::from_min_size(origin, vec2(w as f32 * pw, h as f32 * ph));
 
-        // Adornos según el estado.
+        let talking = self.is_talking(now);
+        self.paint_mood(painter, body, scale, mood, now, look, talking);
+        self.paint_bubble(overlay, body, bounds, now, look);
+        body
+    }
+
+    /// Los adornos de cada estado (arriba de la cabeza, o alrededor si celebra).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_mood(&self, painter: &Painter, body: Rect, scale: f32, mood: Mood, now: f64, look: &Look, talking: bool) {
         let top = pos2(body.center().x, body.top() - 4.0);
         let small = FontId::proportional((scale * 4.0).clamp(10.0, 16.0));
+        // El confeti de una tarea terminada sale aunque haya globo.
+        if let Some(t0) = self.confetti_from.filter(|t| now - t < CONFETTI) {
+            let t = (now - t0) as f32;
+            let palette = [
+                look.accent,
+                look.ok,
+                Color32::from_rgb(255, 205, 70),
+                Color32::from_rgb(255, 120, 170),
+                Color32::from_rgb(110, 190, 255),
+            ];
+            for i in 0..12 {
+                let a = i as f32 * 0.523 + 0.3;
+                let speed = 38.0 + (i * 7 % 5) as f32 * 9.0;
+                let v = vec2(a.cos() * speed * 0.8, -(a.sin().abs() * speed + 30.0));
+                let p = body.center() + v * t + vec2(0.0, 70.0 * t * t);
+                let fade = 1.0 - (t / CONFETTI as f32);
+                let s = scale * 0.8;
+                painter.rect_filled(Rect::from_center_size(p, vec2(s, s)), 0.0, palette[i % palette.len()].gamma_multiply(fade));
+            }
+        }
+        if talking {
+            return;
+        }
         match mood {
             Mood::Sleeping => {
-                let k = (now * 0.8).fract() as f32;
-                let p = top + vec2(size.x * 0.35 + k * 8.0, -k * 14.0);
-                painter.text(p, Align2::CENTER_BOTTOM, "z", small.clone(), text.gamma_multiply(1.0 - k));
+                for i in 0..2 {
+                    let k = ((now * 0.7) + i as f64 * 0.5).fract() as f32;
+                    let p = top + vec2(body.width() * 0.3 + k * 9.0, -k * 16.0);
+                    let font = FontId::proportional(small.size * (0.7 + k * 0.5));
+                    painter.text(p, Align2::CENTER_BOTTOM, "z", font, look.text.gamma_multiply((1.0 - k) * 0.8));
+                }
             }
             Mood::Waiting => {
                 let wob = ((now * 3.0).sin() * 2.0) as f32;
-                painter.text(top + vec2(0.0, wob), Align2::CENTER_BOTTOM, "?", small.clone(), text);
+                painter.text(top + vec2(0.0, wob), Align2::CENTER_BOTTOM, "?", small, look.text.gamma_multiply(0.8));
+            }
+            Mood::Asking => {
+                // Una insignia «!» que late, del color de alerta.
+                let pulse = 1.0 + ((now * 5.0).sin() * 0.08) as f32;
+                let r = (scale * 2.6).clamp(7.0, 11.0) * pulse;
+                let c = top + vec2(0.0, -r);
+                painter.circle_filled(c, r + 3.0 * (1.0 - (now * 1.6).fract() as f32), look.alert.gamma_multiply(0.18));
+                painter.circle_filled(c, r, look.alert);
+                let ink = crate::ui_kit::ink_on(look.alert);
+                painter.text(c, Align2::CENTER_CENTER, "!", FontId::proportional(r * 1.5), ink);
+            }
+            Mood::Worried => {
+                // Una gota de sudor que resbala por el costado de la cabeza.
+                let k = (now * 0.9).fract() as f32;
+                let drop = Color32::from_rgb(110, 190, 255).gamma_multiply(1.0 - k * 0.7);
+                let side = if self.dir < 0.0 { body.left() + scale } else { body.right() - scale };
+                let p = pos2(side, body.top() + scale * 2.0 + k * scale * 3.0);
+                painter.rect_filled(Rect::from_min_size(p, vec2(scale, scale)), 0.0, drop);
+                painter.rect_filled(
+                    Rect::from_min_size(p + vec2(-scale * 0.5, scale), vec2(scale * 2.0, scale * 1.5)),
+                    0.0,
+                    drop,
+                );
             }
             Mood::Working => {
-                let n = ((now * 3.0) as usize) % 4;
-                painter.text(top, Align2::CENTER_BOTTOM, ".".repeat(n), small.clone(), text);
+                // Tres puntitos que saltan, como alguien escribiendo.
+                let r = (scale * 0.6).clamp(1.5, 3.0);
+                for i in 0..3 {
+                    let hop = ((now * 6.0 - i as f64 * 0.7).sin().max(0.0) * 3.0) as f32;
+                    let c = top + vec2((i as f32 - 1.0) * r * 3.0, -r - hop);
+                    painter.circle_filled(c, r, look.accent);
+                }
             }
             Mood::Done => {
-                for i in 0..3 {
-                    let a = now as f32 * 3.0 + i as f32 * 2.1;
-                    let p = body.center() + vec2(a.cos() * size.x * 0.8, a.sin() * size.y * 0.6 - size.y * 0.3);
-                    painter.text(p, Align2::CENTER_CENTER, "✦", small.clone(), Color32::from_rgb(255, 220, 90));
-                }
+                let a = now as f32 * 2.0;
+                let p = body.center() + vec2(a.cos() * body.width() * 0.75, a.sin() * body.height() * 0.5 - body.height() * 0.35);
+                let twinkle = 0.55 + 0.45 * ((now * 4.0).sin() as f32).abs();
+                painter.text(p, Align2::CENTER_CENTER, "✦", small, Color32::from_rgb(255, 205, 70).gamma_multiply(twinkle));
             }
             Mood::Idle => {}
         }
-
-        // Globo de diálogo al tocarla.
-        if let Some((msg, until)) = &self.bubble {
-            if now < *until {
-                let alpha = ((*until - now) as f32 / 0.4).min(1.0);
-                let galley = painter.layout_no_wrap(msg.clone(), FontId::proportional(11.0), text.gamma_multiply(alpha));
-                let pad = vec2(8.0, 5.0);
-                let bsize = galley.size() + pad * 2.0;
-                let mut bpos = pos2(body.center().x - bsize.x / 2.0, body.top() - bsize.y - 10.0);
-                bpos.x = bpos.x.clamp(strip.left(), (strip.right() - bsize.x).max(strip.left()));
-                let r = Rect::from_min_size(bpos, bsize);
-                let fill = Color32::from_black_alpha((200.0 * alpha) as u8);
-                painter.rect_filled(r, 6.0, fill);
-                painter.rect_stroke(r, 6.0, Stroke::new(1.0, text.gamma_multiply(0.4 * alpha)), egui::StrokeKind::Inside);
-                painter.galley(bpos + pad, galley, text);
-            } else {
-                self.bubble = None;
-            }
-        }
-        body
     }
+
+    /// El globo: aparece con un saltito, se lee en cualquier tema y apunta a la mascota.
+    fn paint_bubble(&mut self, painter: &Painter, body: Rect, bounds: Rect, now: f64, look: &Look) {
+        let Some(b) = &self.bubble else { return };
+        if now >= b.until {
+            self.bubble = None;
+            return;
+        }
+        let (appear, alpha) = if look.animate {
+            let appear = ((now - b.from) / 0.18).clamp(0.0, 1.0) as f32;
+            (appear, appear * ((b.until - now) as f32 / 0.4).min(1.0))
+        } else {
+            (1.0, 1.0)
+        };
+        let rise = (1.0 - appear) * 6.0;
+        let border = match b.tone {
+            Tone::Chat => look.text.gamma_multiply(0.25),
+            Tone::Alert => look.alert,
+            Tone::Cheer => look.ok,
+        };
+        let wrap = (bounds.width() - 8.0).clamp(80.0, 230.0);
+        let galley = painter.layout(
+            b.text.clone(),
+            FontId::proportional(crate::ui_kit::TEXT_SMALL),
+            look.text.gamma_multiply(alpha),
+            wrap,
+        );
+        let pad = vec2(8.0, 5.0);
+        let bsize = galley.size() + pad * 2.0;
+        let tip = pos2(body.center().x, body.top() - 3.0 + rise);
+        let mut bpos = pos2(tip.x - bsize.x / 2.0, tip.y - 6.0 - bsize.y);
+        bpos.x = bpos.x.clamp(bounds.left() + 2.0, (bounds.right() - bsize.x - 2.0).max(bounds.left() + 2.0));
+        let r = Rect::from_min_size(bpos, bsize);
+        let fill = look.surface.gamma_multiply(alpha);
+        let stroke = Stroke::new(if b.tone == Tone::Chat { 1.0 } else { 1.4 }, border.gamma_multiply(alpha));
+        painter.rect_filled(r.translate(vec2(0.0, 2.0)), 7.0, Color32::from_black_alpha((30.0 * alpha) as u8));
+        painter.rect_filled(r, 7.0, fill);
+        painter.rect_stroke(r, 7.0, stroke, egui::StrokeKind::Inside);
+        // La colita, del borde de abajo hacia la mascota (tapa el borde donde nace).
+        let tx = tip.x.clamp(r.left() + 10.0, r.right() - 10.0);
+        let (a, c) = (pos2(tx - 5.0, r.bottom() - 1.5), pos2(tx + 5.0, r.bottom() - 1.5));
+        painter.add(egui::Shape::convex_polygon(vec![a, c, tip], fill, Stroke::NONE));
+        painter.line_segment([pos2(a.x, r.bottom() - stroke.width / 2.0), tip], stroke);
+        painter.line_segment([pos2(c.x, r.bottom() - stroke.width / 2.0), tip], stroke);
+        painter.galley(bpos + pad, galley, look.text);
+    }
+}
+
+/// El tono de un globo: cambia el color del borde.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// Lo que cuenta al tocarla.
+    Chat,
+    /// Un agente te necesita.
+    Alert,
+    /// Algo salió bien.
+    Cheer,
+}
+
+/// Los colores del tema con los que se pintan los globos y los adornos.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub text: Color32,
+    pub surface: Color32,
+    pub accent: Color32,
+    pub alert: Color32,
+    pub ok: Color32,
+    /// Tema oscuro: la sombra en el suelo va más marcada.
+    pub dark: bool,
+    /// Con las animaciones apagadas el globo aparece y se va de golpe.
+    pub animate: bool,
 }
 
 /// Resuelve los nombres de la config a especies (incluidas o dibujadas por el usuario).

@@ -6,8 +6,6 @@ use super::*;
 use crate::stuck::{Kind, Monitor, Stuck};
 use std::collections::HashSet;
 
-use crate::ui_kit::STUCK_AMBER;
-
 #[derive(Default)]
 pub(super) struct StuckWatch {
     monitor: Option<Monitor>,
@@ -98,6 +96,16 @@ impl App {
         self.stuck.found = found;
     }
 
+    /// Los episodios que siguen abiertos y no ignoraste: panel, clave del episodio y qué pasa.
+    pub(super) fn stuck_episodes(&self) -> Vec<(PaneId, u64, String)> {
+        self.stuck
+            .found
+            .iter()
+            .filter(|(_, s)| !self.stuck.dismissed.contains(&s.key))
+            .map(|(id, s)| (*id, s.key, stuck_label(s)))
+            .collect()
+    }
+
     /// Lo detectado en el panel `id`, si no lo ignoraste.
     pub(super) fn stuck_of(&self, id: PaneId) -> Option<&Stuck> {
         self.stuck.found.get(&id).filter(|s| !self.stuck.dismissed.contains(&s.key))
@@ -113,7 +121,7 @@ impl App {
         if self.stuck_of(id).is_none() {
             return;
         }
-        if ui.button(RichText::new(t("stuck.see")).color(STUCK_AMBER)).clicked() {
+        if ui.button(RichText::new(t("stuck.see")).color(self.kit().stuck)).clicked() {
             *out = Some(StuckAct::Detail(id));
             ui.close();
         }
@@ -161,42 +169,47 @@ impl App {
         let mut act = None;
         let mut close = false;
         let mut go = false;
-        let frame = self.modal_frame(false).stroke(Stroke::new(1.0, STUCK_AMBER.gamma_multiply(0.7)));
+        let amber = self.kit().stuck;
+        let frame = self.modal_frame(false).stroke(Stroke::new(1.0, amber.gamma_multiply(0.7)));
         let resp = egui::Modal::new(Id::unique("stuck-detail")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
-            ui.label(
-                ui_kit::bold(format!("⚠ {}", tf("stuck.title", &[("name", &name)])), ui_kit::TEXT_HEADING).color(STUCK_AMBER),
-            );
-            ui.label(RichText::new(stuck_label(&s)).size(11.5).color(self.ui.muted));
+            ui.label(ui_kit::bold(format!("⚠ {}", tf("stuck.title", &[("name", &name)])), ui_kit::TEXT_HEADING).color(amber));
+            ui.label(RichText::new(stuck_label(&s)).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
             ui.add_space(8.0);
             let detail = stuck_detail(&s, self.cfg.secrets.mask);
             let (head, body) = detail.split_once('\n').unwrap_or((detail.as_str(), ""));
-            ui.label(RichText::new(head).size(12.0).color(self.ui.text));
+            ui.label(RichText::new(head).size(ui_kit::TEXT_BODY).color(self.ui.text));
             if !body.is_empty() {
                 egui::Frame::new().fill(self.ui.surface).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(
                     ui,
                     |ui| {
                         egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(body).monospace().size(11.5).color(self.ui.text)).wrap());
+                            ui.add(
+                                egui::Label::new(RichText::new(body).monospace().size(ui_kit::TEXT_SMALL).color(self.ui.text))
+                                    .wrap(),
+                            );
                         });
                     },
                 );
             }
             ui.add_space(6.0);
-            ui.label(RichText::new(t("stuck.hint")).size(10.5).color(self.ui.muted));
+            ui.label(RichText::new(t("stuck.hint")).size(ui_kit::TEXT_TINY).color(self.ui.muted));
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 let send = tf("stuck.send", &[("text", t("stuck.suggestion"))]);
-                if ui.add(egui::Button::new(RichText::new(send).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked() {
+                if ui
+                    .add(egui::Button::new(RichText::new(send).size(ui_kit::TEXT_BODY)).fill(lift(self.ui.surface, 0.05)))
+                    .clicked()
+                {
                     act = Some(StuckAct::Suggest(id));
                 }
-                if ui.button(RichText::new(t("stuck.go")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("stuck.go")).size(ui_kit::TEXT_BODY)).clicked() {
                     go = true;
                 }
-                if ui.button(RichText::new(t("stuck.ignore")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("stuck.ignore")).size(ui_kit::TEXT_BODY)).clicked() {
                     act = Some(StuckAct::Dismiss(id));
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                     close = true;
                 }
             });

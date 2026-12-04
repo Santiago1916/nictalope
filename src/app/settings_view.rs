@@ -574,7 +574,7 @@ impl App {
                     sw.left_center() + vec2(8.0, 0.0),
                     Align2::LEFT_CENTER,
                     "Aa",
-                    FontId::monospace(11.0),
+                    FontId::monospace(ui_kit::TEXT_SMALL),
                     hex(&colors.foreground),
                 );
                 p.circle_filled(sw.right_center() - vec2(10.0, 0.0), 4.5, hex(&colors.accent));

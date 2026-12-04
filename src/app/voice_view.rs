@@ -268,7 +268,7 @@ impl Voice {
                         OrbState::Thinking => "…",
                         OrbState::Idle => t("voice.start_mic"),
                     };
-                    ui.label(RichText::new(status_lbl).size(13.0).color(look.muted));
+                    ui.label(RichText::new(status_lbl).size(ui_kit::TEXT_BODY).color(look.muted));
                 });
 
                 // Subtítulo en vivo (lo que dictas o lo último que respondió el agente).
@@ -280,7 +280,7 @@ impl Voice {
                     None
                 };
                 if let Some(cap) = caption {
-                    ui.label(RichText::new(cap).size(12.5).color(look.text));
+                    ui.label(RichText::new(cap).size(ui_kit::TEXT_LEAD).color(look.text));
                 }
 
                 // Tarjeta de decisión pendiente directamente dentro del modo voz.
@@ -292,7 +292,9 @@ impl Voice {
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(format!("⚠ {} · {}", a.tool, a.summary)).size(12.0).color(look.text));
+                            ui.label(
+                                RichText::new(format!("⚠ {} · {}", a.tool, a.summary)).size(ui_kit::TEXT_BODY).color(look.text),
+                            );
                             ui.horizontal(|ui| {
                                 if ui.button(t("approvals.allow")).clicked() {
                                     approval_dec = Some("allow");
@@ -309,9 +311,9 @@ impl Voice {
 
                 ui.horizontal(|ui| {
                     let (label, fill, fg) = if listening {
-                        (format!("● {}", t("voice.stop_mic")), kit.danger, Color32::WHITE)
+                        (format!("● {}", t("voice.stop_mic")), kit.danger, crate::ui_kit::ink_on(kit.danger))
                     } else {
-                        (format!("◎ {}", t("voice.start_mic")), look.accent, Color32::from_rgb(5, 46, 22))
+                        (format!("◎ {}", t("voice.start_mic")), kit.accent, kit.on_accent)
                     };
                     if ui.add(egui::Button::new(RichText::new(label).color(fg)).fill(fill).min_size(vec2(150.0, 32.0))).clicked()
                     {
@@ -323,14 +325,14 @@ impl Voice {
                 });
 
                 if let Some(err) = &self.error {
-                    ui.label(RichText::new(err).size(12.0).color(kit.danger));
+                    ui.label(RichText::new(err).size(ui_kit::TEXT_BODY).color(kit.danger));
                 }
 
                 ui.separator();
                 ui.checkbox(&mut self.speak_replies, t("voice.speak_replies"));
                 ui.checkbox(&mut self.speak_approvals, t("voice.speak_approvals"));
                 ui.checkbox(&mut self.auto_send, t("voice.auto_send"));
-                ui.label(RichText::new(t("voice.mobile_hint")).size(11.5).color(look.muted));
+                ui.label(RichText::new(t("voice.mobile_hint")).size(ui_kit::TEXT_SMALL).color(look.muted));
             });
 
         if !open {

@@ -146,13 +146,13 @@ impl App {
         let mut done = false;
         let resp = egui::Modal::new(Id::unique("daemon-notice")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
-            ui.label(ui_kit::bold(t("daemon.notice.title"), 17.0).color(self.ui.accent));
+            ui.label(ui_kit::bold(t("daemon.notice.title"), ui_kit::TEXT_HEADING).color(self.ui.accent));
             ui.add_space(8.0);
-            ui.label(RichText::new(t("daemon.notice.body")).size(12.5).color(self.ui.text));
+            ui.label(RichText::new(t("daemon.notice.body")).size(ui_kit::TEXT_LEAD).color(self.ui.text));
             ui.add_space(6.0);
-            ui.label(RichText::new(t("daemon.notice.off")).size(11.5).color(self.ui.muted));
+            ui.label(RichText::new(t("daemon.notice.off")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
             ui.add_space(12.0);
-            if ui.button(RichText::new(t("daemon.notice.ok")).size(12.5)).clicked() {
+            if ui.button(RichText::new(t("daemon.notice.ok")).size(ui_kit::TEXT_LEAD)).clicked() {
                 done = true;
             }
         });

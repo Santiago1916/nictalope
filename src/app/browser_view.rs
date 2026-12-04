@@ -275,7 +275,7 @@ impl App {
                 if ui.button(RichText::new("›").size(13.0)).on_hover_text(t("browser.forward")).clicked() {
                     cmd = Some(Cmd::Forward);
                 }
-                if ui.button(RichText::new("↻").size(12.0)).on_hover_text(t("browser.reload")).clicked() {
+                if ui.button(RichText::new("↻").size(ui_kit::TEXT_BODY)).on_hover_text(t("browser.reload")).clicked() {
                     cmd = Some(Cmd::Reload);
                 }
 
@@ -284,7 +284,7 @@ impl App {
                 let edit = egui::TextEdit::singleline(&mut self.browser.url_input)
                     .id(url_id)
                     .desired_width(url_w)
-                    .font(FontId::monospace(11.5))
+                    .font(FontId::monospace(ui_kit::TEXT_SMALL))
                     .hint_text("localhost:3000 o https://…");
                 let resp = ui.add(edit);
                 if self.browser.focus_url_once {
@@ -295,7 +295,7 @@ impl App {
                 if (resp.lost_focus() && enter) || (resp.has_focus() && enter) {
                     nav_to = Some(self.browser.url_input.clone());
                 }
-                if ui.button(RichText::new(t("browser.go")).size(11.0)).clicked() {
+                if ui.button(RichText::new(t("browser.go")).size(ui_kit::TEXT_SMALL)).clicked() {
                     nav_to = Some(self.browser.url_input.clone());
                 }
 
@@ -303,10 +303,14 @@ impl App {
                     Dock::Right => "↓",
                     Dock::Bottom => "→",
                 };
-                if ui.button(RichText::new(dock_label).size(11.5)).on_hover_text(t("browser.dock_toggle")).clicked() {
+                if ui.button(RichText::new(dock_label).size(ui_kit::TEXT_BODY)).on_hover_text(t("browser.dock_toggle")).clicked()
+                {
                     toggle_dock = true;
                 }
-                if ui.button(RichText::new(t("browser.ext_short")).size(11.0)).on_hover_text(t("browser.open_external")).clicked()
+                if ui
+                    .button(RichText::new(t("browser.ext_short")).size(ui_kit::TEXT_SMALL))
+                    .on_hover_text(t("browser.open_external"))
+                    .clicked()
                 {
                     open_ext = true;
                 }
@@ -325,17 +329,19 @@ impl App {
                         let short = truncate(label, 22);
                         let fill = if is_active { surface } else { Color32::TRANSPARENT };
                         let col = if is_active { text_col } else { muted };
-                        let btn = egui::Button::new(RichText::new(short).size(11.0).color(col)).fill(fill);
+                        let btn = egui::Button::new(RichText::new(short).size(ui_kit::TEXT_SMALL).color(col)).fill(fill);
                         if ui.add(btn).on_hover_text(&tab.url).clicked() {
                             cmd = Some(Cmd::SelectTab(tab.id.clone()));
                         }
                         if status.tabs.len() > 1
-                            && ui.add(egui::Button::new(RichText::new("×").size(10.5).color(muted)).frame(false)).clicked()
+                            && ui
+                                .add(egui::Button::new(RichText::new("×").size(ui_kit::TEXT_TINY).color(muted)).frame(false))
+                                .clicked()
                         {
                             cmd = Some(Cmd::CloseTab(tab.id.clone()));
                         }
                     }
-                    if ui.add(egui::Button::new(RichText::new("+").size(12.0).color(muted)).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("+").size(ui_kit::TEXT_BODY).color(muted)).frame(false)).clicked() {
                         cmd = Some(Cmd::NewTab("about:blank".into()));
                     }
                 });
@@ -487,7 +493,7 @@ impl App {
             } else {
                 t("browser.connecting").to_string()
             };
-            ui.painter().text(avail.center(), Align2::CENTER_CENTER, msg, FontId::proportional(12.5), muted);
+            ui.painter().text(avail.center(), Align2::CENTER_CENTER, msg, FontId::proportional(ui_kit::TEXT_LEAD), muted);
         }
 
         if let Some(sess) = self.browser.session.as_ref() {

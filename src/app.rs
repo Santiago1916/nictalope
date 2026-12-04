@@ -93,8 +93,8 @@ mod workspace_view;
 
 use dev_view::has_demo_env;
 use helpers::{
-    build_keymap, clean_title, fmt_age, hyperlink_at, install_fonts, is_shell, leaves, lift, luminance, notify_done, short_path,
-    spawn_bg_watcher, truncate, until,
+    build_keymap, clean_title, fit_tail, fmt_age, folder_name, hyperlink_at, install_fonts, is_shell, leaves, lift, luminance,
+    notify_done, short_path, spawn_bg_watcher, text_width, truncate, until,
 };
 pub use helpers::{fmt_tokens, write_bmp};
 
@@ -145,12 +145,15 @@ struct Ui {
 impl Ui {
     fn from_config(cfg: &Config) -> Self {
         let c = &cfg.colors;
+        let (bg, surface) = (hex(&c.ui_background), hex(&c.ui_surface));
         Self {
-            bg: hex(&c.ui_background),
-            chrome: crate::translucency::chrome_fill(hex(&c.ui_background), &cfg.window),
-            surface: hex(&c.ui_surface),
+            bg,
+            chrome: crate::translucency::chrome_fill(bg, &cfg.window),
+            surface,
             text: hex(&c.ui_text),
-            muted: hex(&c.ui_muted),
+            // El texto secundario de varios temas (el color de comentarios: nord, dracula, tokyo-night…)
+            // quedaba en 2:1 sobre las tarjetas; se aclara u oscurece lo justo para leerse.
+            muted: crate::ui_kit::readable_on(hex(&c.ui_muted), &[bg, surface], crate::ui_kit::MIN_TEXT_CONTRAST),
             accent: hex(&c.accent),
             working: hex(&c.working),
             waiting: hex(&c.waiting),
@@ -242,6 +245,7 @@ pub struct App {
     dev: DevHooks,
 
     pets: Vec<Pet>,
+    pet_watch: pets_view::PetWatch,
     last_user_input: Instant,
     /// Tema que se está previsualizando con el mouse (en memoria; no toca `config.toml`).
     theme_preview: Option<String>,
@@ -459,6 +463,7 @@ impl App {
             pending_restore: None,
             dev: DevHooks { shot: std::env::var_os("NICTALOPE_SCREENSHOT").map(PathBuf::from), ..Default::default() },
             pets: Vec::new(),
+            pet_watch: Default::default(),
             last_user_input: Instant::now(),
             theme_preview: None,
             tip_idx: (std::process::id() as usize) % TIPS.len(),
@@ -524,7 +529,7 @@ impl App {
             app.update_rx = Some(updates::spawn_check(wake.clone()));
         }
         if app.error.is_none() {
-            app.error = config::insecure_permissions();
+            app.error = config::insecure_permissions().or_else(config::unknown_sections);
         }
         app.rebuild_pets();
         app.quick_apply_config();
@@ -1108,7 +1113,6 @@ impl App {
                 return;
             }
         };
-        self.error = None;
         self.translucency_reload(&cfg);
         let font_changed = cfg.font.path != self.cfg.font.path
             || cfg.font.ligatures != self.cfg.font.ligatures
@@ -1123,6 +1127,8 @@ impl App {
         if self.lang_override.is_none() {
             i18n::set(i18n::resolve(&cfg.ui.language));
         }
+        // Recargó bien: el aviso anterior se va y queda, si hay, el de secciones mal escritas.
+        self.error = config::unknown_sections();
         self.cfg = cfg;
         self.theme = Theme::from_config(&self.cfg);
         self.ui = Ui::from_config(&self.cfg);
@@ -1338,16 +1344,21 @@ impl App {
         let terminals_shown = self.main_view() == workspace_view::MainView::Terminals;
         let pets_visible =
             !self.pets.is_empty() && if self.cfg.pet.place == "terminal" { terminals_shown } else { self.sidebar_visible };
-        if pets_visible && self.cfg.ui.animations && window_focused {
-            let now = self.ctx.input(|i| i.time);
+        // Un globo o el confeti se animan hasta el final aunque la ventana esté atrás (si no, un
+        // aviso quedaría a medio aparecer); el resto, solo con la ventana al frente.
+        let now = self.ctx.input(|i| i.time);
+        let fx = pets_visible && self.pets.iter().any(|p| p.is_active_fx(now));
+        if pets_visible && self.cfg.ui.animations && (window_focused || fx) {
             let mood = self.pet_mood(window_focused);
-            let fx = self.pets.iter().any(|p| p.is_active_fx(now));
             let idle_for = self.last_user_input.elapsed();
             let sleep_after = Duration::from_secs(self.cfg.pet.sleep_after_secs);
-            if matches!(mood, Mood::Working | Mood::Done) || fx || idle_for < Duration::from_secs(3) {
+            if fx
+                || (window_focused && matches!(mood, Mood::Working | Mood::Done | Mood::Asking | Mood::Worried))
+                || idle_for < Duration::from_secs(3)
+            {
                 let fps = self.cfg.pet.fps.clamp(1.0, 60.0);
                 self.ctx.request_repaint_after(Duration::from_millis((1000.0 / fps) as u64));
-            } else if mood != Mood::Sleeping && idle_for < sleep_after {
+            } else if window_focused && mood != Mood::Sleeping && idle_for < sleep_after {
                 self.ctx.request_repaint_after(sleep_after - idle_for);
             }
         }
@@ -1758,6 +1769,10 @@ impl eframe::App for App {
             self.reload_config();
         }
         self.drain_events();
+        // Un hilo de fondo que entró en pánico ya no manda datos: se avisa en vez de mostrar los viejos.
+        for (thread, msg) in crate::crash::take_pending() {
+            self.toast(tf("crash.notice", &[("thread", &thread), ("msg", &msg)]));
+        }
         let focused_now = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if focused_now != self.window_focus {
             self.window_focus = focused_now;
@@ -1778,6 +1793,7 @@ impl eframe::App for App {
         self.update_status(focused_now);
         self.shell_marks_tick(focused_now);
         self.stuck_tick(focused_now);
+        self.pet_tick(focused_now);
         self.verify_tick(focused_now);
         self.flight_tick();
         self.unattended_tick();

@@ -117,11 +117,11 @@ impl App {
                         Problem::NoResult => *key == "done" || *key == "qa",
                     });
                     let color = if flagged { danger } else { muted };
-                    ui.label(RichText::new(format!("{key} · {}", t(label))).size(11.0).color(color));
+                    ui.label(RichText::new(format!("{key} · {}", t(label))).size(ui_kit::TEXT_SMALL).color(color));
                     if *key == "tests" {
                         for (id, what) in &f.criteria {
                             let what = if what.is_empty() { String::new() } else { format!(" — {what}") };
-                            ui.label(RichText::new(format!("{id}{what}")).size(10.5).color(muted));
+                            ui.label(RichText::new(format!("{id}{what}")).size(ui_kit::TEXT_TINY).color(muted));
                         }
                     }
                     let rows = match *key {
@@ -153,11 +153,13 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         for p in &f.problems {
-                            ui.label(RichText::new(format!("✗ {}", Self::problem_text(p))).size(11.5).color(danger));
+                            ui.label(
+                                RichText::new(format!("✗ {}", Self::problem_text(p))).size(ui_kit::TEXT_SMALL).color(danger),
+                            );
                         }
                         if let Some(e) = &f.error {
-                            ui.label(RichText::new(t("cauce.rejected")).size(11.0).color(danger));
-                            ui.label(RichText::new(e).monospace().size(11.0).color(text));
+                            ui.label(RichText::new(t("cauce.rejected")).size(ui_kit::TEXT_SMALL).color(danger));
+                            ui.label(RichText::new(e).monospace().size(ui_kit::TEXT_SMALL).color(text));
                         }
                     });
             }
@@ -171,12 +173,12 @@ impl App {
                 if (ui.add_enabled(!busy, btn).clicked() || enter) && !busy {
                     submit = true;
                 }
-                if ui.add_enabled(!busy, egui::Button::new(RichText::new(t("common.cancel")).size(12.0))).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY))).clicked() {
                     cancel = true;
                 }
                 if busy {
                     ui.spinner();
-                    ui.label(RichText::new(t("cauce.closing")).size(11.0).color(muted));
+                    ui.label(RichText::new(t("cauce.closing")).size(ui_kit::TEXT_SMALL).color(muted));
                 }
             });
             // Solo Esc o Cancelar lo cierran: un clic afuera no tira la evidencia escrita.

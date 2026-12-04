@@ -97,9 +97,9 @@ impl App {
         let (text, muted, accent) = (self.ui.text, self.ui.muted, self.ui.accent);
         let resp = egui::Modal::new(Id::unique("workflow-run")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(480.0);
-            ui.label(ui_kit::bold(format!("▶ {}", d.workflow.name), 15.0).color(text));
+            ui.label(ui_kit::bold(format!("▶ {}", d.workflow.name), ui_kit::TEXT_HEADING).color(text));
             if !d.workflow.description.is_empty() {
-                ui.label(RichText::new(&d.workflow.description).size(11.5).color(muted));
+                ui.label(RichText::new(&d.workflow.description).size(ui_kit::TEXT_SMALL).color(muted));
             }
             ui.add_space(8.0);
             let focus = std::mem::take(&mut d.focus);
@@ -109,34 +109,35 @@ impl App {
                 } else {
                     format!("{} · {}", param.name, param.description)
                 };
-                ui.label(RichText::new(label).size(11.0).color(muted));
+                ui.label(RichText::new(label).size(ui_kit::TEXT_SMALL).color(muted));
                 let r = ui.add(egui::TextEdit::singleline(value).hint_text(&param.name).desired_width(f32::INFINITY));
                 if focus && i == 0 {
                     r.request_focus();
                 }
             }
             ui.add_space(8.0);
-            ui.label(RichText::new(t("wf.preview")).size(10.5).color(muted));
+            ui.label(RichText::new(t("wf.preview")).size(ui_kit::TEXT_TINY).color(muted));
             egui::Frame::new().fill(self.theme.bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(8)).show(
                 ui,
                 |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(d.rendered()).monospace().size(12.0).color(self.theme.fg));
+                    ui.label(RichText::new(d.rendered()).monospace().size(ui_kit::TEXT_BODY).color(self.theme.fg));
                 },
             );
             ui.add_space(4.0);
             let hint = if d.workflow.confirm { t("wf.hint_confirm") } else { t("wf.hint_run") };
-            ui.label(RichText::new(hint).size(10.5).color(muted));
+            ui.label(RichText::new(hint).size(ui_kit::TEXT_TINY).color(muted));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = if d.workflow.confirm { t("wf.write") } else { t("wf.run") };
-                let btn = egui::Button::new(RichText::new(ok).size(12.0).color(self.ui.bg)).fill(accent);
+                let btn = egui::Button::new(RichText::new(ok).size(ui_kit::TEXT_BODY).color(crate::ui_kit::ink_on(accent)))
+                    .fill(accent);
                 // Enter se consume: si no, también llegaría al panel, que recupera el foco en este cuadro.
                 let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
                 if ui.add(btn).clicked() || enter {
                     done = Some(true);
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                     done = Some(false);
                 }
             });
@@ -161,26 +162,30 @@ impl App {
         let (text, muted) = (self.ui.text, self.ui.muted);
         let resp = egui::Modal::new(Id::unique("workflow-save")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(480.0);
-            ui.label(ui_kit::bold(format!("+ {}", t("wf.save_title")), 15.0).color(text));
-            ui.label(RichText::new(t("wf.save_body")).size(11.5).color(muted));
+            ui.label(ui_kit::bold(format!("+ {}", t("wf.save_title")), ui_kit::TEXT_HEADING).color(text));
+            ui.label(RichText::new(t("wf.save_body")).size(ui_kit::TEXT_SMALL).color(muted));
             ui.add_space(8.0);
-            ui.label(RichText::new(t("wf.name")).size(11.0).color(muted));
+            ui.label(RichText::new(t("wf.name")).size(ui_kit::TEXT_SMALL).color(muted));
             let r = ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(t("wf.name_hint")).desired_width(f32::INFINITY));
             if std::mem::take(&mut d.focus) {
                 r.request_focus();
             }
-            ui.label(RichText::new(t("wf.description")).size(11.0).color(muted));
+            ui.label(RichText::new(t("wf.description")).size(ui_kit::TEXT_SMALL).color(muted));
             ui.add(egui::TextEdit::singleline(&mut d.description).desired_width(f32::INFINITY));
-            ui.label(RichText::new(t("wf.command")).size(11.0).color(muted));
+            ui.label(RichText::new(t("wf.command")).size(ui_kit::TEXT_SMALL).color(muted));
             ui.add(
                 egui::TextEdit::multiline(&mut d.command)
-                    .font(FontId::monospace(12.0))
+                    .font(FontId::monospace(ui_kit::TEXT_BODY))
                     .desired_rows(2)
                     .desired_width(f32::INFINITY),
             );
             let params = workflows::params_in(&d.command);
             if !params.is_empty() {
-                ui.label(RichText::new(tf("wf.params", &[("names", &params.join(", "))])).size(10.5).color(self.ui.accent));
+                ui.label(
+                    RichText::new(tf("wf.params", &[("names", &params.join(", "))]))
+                        .size(ui_kit::TEXT_TINY)
+                        .color(self.ui.accent),
+                );
             }
             if d.repo.is_some() {
                 self.kit().toggle(ui, &mut d.in_repo, t("wf.in_repo"), None);
@@ -190,10 +195,13 @@ impl App {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(t("wf.save")).size(12.0)).fill(lift(self.ui.surface, 0.05))).clicked() {
+                if ui
+                    .add(egui::Button::new(RichText::new(t("wf.save")).size(ui_kit::TEXT_BODY)).fill(lift(self.ui.surface, 0.05)))
+                    .clicked()
+                {
                     done = Some(true);
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                     done = Some(false);
                 }
             });

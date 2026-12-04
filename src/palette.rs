@@ -210,7 +210,7 @@ impl Palette {
                             let edit = egui::TextEdit::singleline(&mut self.query)
                                 .id(Id::unique("palette-input"))
                                 .hint_text(t("palette.hint"))
-                                .font(FontId::proportional(16.0))
+                                .font(FontId::proportional(ui_kit::TEXT_INPUT))
                                 .frame(egui::Frame::new())
                                 .desired_width(f32::INFINITY);
                             let r = ui.add(edit);
@@ -230,7 +230,7 @@ impl Palette {
                         );
                         ui.add_space(6.0);
                         if scored.is_empty() {
-                            ui.label(RichText::new(t("palette.empty")).size(13.0).color(c.muted));
+                            ui.label(RichText::new(t("palette.empty")).size(ui_kit::TEXT_BODY).color(c.muted));
                         }
                         let mut clicked = None;
                         for (i, (_, it)) in scored.iter().enumerate() {
@@ -267,7 +267,7 @@ impl Palette {
                                 rect.left_center() + vec2(104.0, 0.0),
                                 Align2::LEFT_CENTER,
                                 truncate(&it.title, 48),
-                                FontId::proportional(14.0),
+                                FontId::proportional(ui_kit::TEXT_TITLE),
                                 c.text,
                             );
                             p.text(

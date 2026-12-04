@@ -555,11 +555,13 @@ impl App {
                     .color(self.ui.text),
                 )
                 .on_hover_text(&set.prompt);
-                ui.label(RichText::new(body).size(10.5).color(self.ui.muted));
+                ui.label(RichText::new(body).size(ui_kit::TEXT_TINY).color(self.ui.muted));
                 ui.add_space(4.0);
-                let btn = egui::Button::new(RichText::new(t("attempts.compare")).size(11.5).color(self.ui.bg))
-                    .fill(self.ui.accent)
-                    .min_size(vec2(ui.available_width(), 22.0));
+                let btn = egui::Button::new(
+                    RichText::new(t("attempts.compare")).size(ui_kit::TEXT_BODY).color(crate::ui_kit::ink_on(self.ui.accent)),
+                )
+                .fill(self.ui.accent)
+                .min_size(vec2(ui.available_width(), 22.0));
                 if ui.add(btn).clicked() {
                     open = Some(set.id);
                 }
@@ -616,23 +618,23 @@ impl App {
         let frame = self.modal_frame(false);
         let resp = egui::Modal::new(Id::unique("attempts-dialog")).frame(frame).show(&ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(ui_kit::bold(t("attempts.title"), 15.0).color(text_c));
+            ui.label(ui_kit::bold(t("attempts.title"), ui_kit::TEXT_HEADING).color(text_c));
             let base = &d.base[..d.base.len().min(7)];
             let branch = d.branch.clone().unwrap_or_else(|| t("attempts.detached").to_string());
             ui.label(
                 RichText::new(tf("attempts.where", &[("repo", &repo_name), ("branch", &branch), ("base", base)]))
-                    .size(11.5)
+                    .size(ui_kit::TEXT_SMALL)
                     .color(muted),
             )
             .on_hover_text(short_path(&attempts::attempts_dir(&d.repo)));
             if d.dirty {
-                ui.label(RichText::new(t("attempts.dirty_warn")).size(11.0).color(self.ui.working));
+                ui.label(RichText::new(t("attempts.dirty_warn")).size(ui_kit::TEXT_SMALL).color(self.ui.working));
             }
             ui.add_space(6.0);
             let out = egui::TextEdit::multiline(&mut d.text)
                 .id(text_id)
                 .hint_text(t("attempts.hint"))
-                .font(FontId::proportional(13.5))
+                .font(FontId::proportional(ui_kit::TEXT_BODY))
                 .desired_rows(4)
                 .desired_width(f32::INFINITY)
                 .lock_focus(true)
@@ -646,7 +648,10 @@ impl App {
                     |ui| {
                         ui.set_width(ui.available_width());
                         for (i, m) in matches.iter().enumerate() {
-                            if ui.selectable_label(i == d.pick, RichText::new(format!("@{m}")).monospace().size(12.0)).clicked() {
+                            if ui
+                                .selectable_label(i == d.pick, RichText::new(format!("@{m}")).monospace().size(ui_kit::TEXT_BODY))
+                                .clicked()
+                            {
                                 accept = Some(i);
                             }
                         }
@@ -655,9 +660,9 @@ impl App {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t("attempts.count")).size(12.0).color(text_c));
+                ui.label(RichText::new(t("attempts.count")).size(ui_kit::TEXT_BODY).color(text_c));
                 for n in attempts::MIN..=attempts::MAX {
-                    if ui.selectable_label(d.count == n, RichText::new(n.to_string()).size(12.5)).clicked() {
+                    if ui.selectable_label(d.count == n, RichText::new(n.to_string()).size(ui_kit::TEXT_LEAD)).clicked() {
                         d.count = n;
                     }
                 }
@@ -665,7 +670,7 @@ impl App {
             ui.add_space(4.0);
             for (i, row) in d.rows.iter_mut().take(d.count).enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("#{}", i + 1)).monospace().size(12.0).color(accent));
+                    ui.label(RichText::new(format!("#{}", i + 1)).monospace().size(ui_kit::TEXT_BODY).color(accent));
                     egui::ComboBox::from_id_salt(("attempt-agent", i))
                         .selected_text(agent_label(&row.command))
                         .width(100.0)
@@ -679,7 +684,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut row.command)
                             .id(Id::unique(("attempt-cmd", i)))
-                            .font(FontId::monospace(12.0))
+                            .font(FontId::monospace(ui_kit::TEXT_BODY))
                             .desired_width(230.0),
                     )
                     .on_hover_text(t("attempts.command_hint"));
@@ -707,24 +712,24 @@ impl App {
                         ("branch", &attempts::branch(&slug, 0).replace("-0", "-N")),
                     ],
                 ))
-                .size(11.0)
+                .size(ui_kit::TEXT_SMALL)
                 .color(muted),
             );
             if let Some(e) = &d.error {
-                ui.label(RichText::new(e).size(11.5).color(self.kit().danger));
+                ui.label(RichText::new(e).size(ui_kit::TEXT_SMALL).color(self.kit().danger));
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let btn = egui::Button::new(
                     RichText::new(format!("{}  {}⏎", tf("attempts.go", &[("n", &d.count.to_string())]), mod_key()))
-                        .size(12.0)
+                        .size(ui_kit::TEXT_BODY)
                         .color(if has { self.ui.bg } else { muted }),
                 )
                 .fill(if has { accent } else { surface });
                 if ui.add_enabled(has, btn).clicked() {
                     go = true;
                 }
-                if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                     cancel = true;
                 }
             });
@@ -869,10 +874,10 @@ impl App {
             egui::Frame::new().fill(bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if cmds.is_empty() {
-                    ui.label(RichText::new("—").monospace().size(11.5).color(fg));
+                    ui.label(RichText::new("—").monospace().size(ui_kit::TEXT_SMALL).color(fg));
                 }
                 for c in cmds {
-                    ui.add(egui::Label::new(RichText::new(c.display()).monospace().size(11.5).color(fg)).wrap());
+                    ui.add(egui::Label::new(RichText::new(c.display()).monospace().size(ui_kit::TEXT_SMALL).color(fg)).wrap());
                 }
             });
         };
@@ -890,17 +895,19 @@ impl App {
             match &mut p {
                 Pending::Keep { set, i, cmds, warnings, error } => {
                     let n = self.set_index(*set).map(|si| self.attempts.sets[si].attempts[*i].n).unwrap_or(0);
-                    ui.label(ui_kit::bold(tf("attempts.keep_title", &[("n", &n.to_string())]), 15.0).color(text_c));
-                    ui.label(RichText::new(t("attempts.keep_body")).size(11.5).color(muted));
+                    ui.label(
+                        ui_kit::bold(tf("attempts.keep_title", &[("n", &n.to_string())]), ui_kit::TEXT_HEADING).color(text_c),
+                    );
+                    ui.label(RichText::new(t("attempts.keep_body")).size(ui_kit::TEXT_SMALL).color(muted));
                     ui.add_space(6.0);
                     mono_box(ui, cmds, bg, fg);
                     ui.add_space(4.0);
                     for w in warnings.iter() {
-                        ui.label(RichText::new(w).size(11.0).color(muted));
+                        ui.label(RichText::new(w).size(ui_kit::TEXT_SMALL).color(muted));
                     }
-                    ui.label(RichText::new(t("attempts.keep_conflict")).size(11.0).color(muted));
+                    ui.label(RichText::new(t("attempts.keep_conflict")).size(ui_kit::TEXT_SMALL).color(muted));
                     if let Some(e) = error {
-                        ui.add(egui::Label::new(RichText::new(e.as_str()).size(11.5).color(red)).wrap());
+                        ui.add(egui::Label::new(RichText::new(e.as_str()).size(ui_kit::TEXT_SMALL).color(red)).wrap());
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -913,37 +920,37 @@ impl App {
                     });
                 }
                 Pending::Discard { items, error, .. } => {
-                    ui.label(ui_kit::bold(t("attempts.discard_title"), 15.0).color(text_c));
-                    ui.label(RichText::new(t("attempts.discard_body")).size(11.5).color(muted));
+                    ui.label(ui_kit::bold(t("attempts.discard_title"), ui_kit::TEXT_HEADING).color(text_c));
+                    ui.label(RichText::new(t("attempts.discard_body")).size(ui_kit::TEXT_SMALL).color(muted));
                     ui.add_space(6.0);
                     for x in items.iter_mut() {
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut x.on, RichText::new(&x.label).size(12.0).color(text_c));
+                            ui.checkbox(&mut x.on, RichText::new(&x.label).size(ui_kit::TEXT_BODY).color(text_c));
                         });
                         if x.kept && x.on && !x.dirty {
                             ui.horizontal(|ui| {
                                 ui.add_space(24.0);
-                                ui.label(RichText::new(t("attempts.kept_offer")).size(11.0).color(muted));
+                                ui.label(RichText::new(t("attempts.kept_offer")).size(ui_kit::TEXT_SMALL).color(muted));
                             });
                         }
                         if x.dirty && x.on {
                             ui.horizontal(|ui| {
                                 ui.add_space(24.0);
-                                ui.checkbox(&mut x.force, RichText::new(t("attempts.force")).size(11.0).color(red));
+                                ui.checkbox(&mut x.force, RichText::new(t("attempts.force")).size(ui_kit::TEXT_SMALL).color(red));
                             });
                             if !x.force {
                                 ui.horizontal(|ui| {
                                     ui.add_space(24.0);
-                                    ui.label(RichText::new(t("attempts.dirty_kept")).size(11.0).color(muted));
+                                    ui.label(RichText::new(t("attempts.dirty_kept")).size(ui_kit::TEXT_SMALL).color(muted));
                                 });
                             }
                         }
                     }
                     ui.add_space(6.0);
                     mono_box(ui, &discard_cmds, bg, fg);
-                    ui.label(RichText::new(t("attempts.discard_panes")).size(11.0).color(muted));
+                    ui.label(RichText::new(t("attempts.discard_panes")).size(ui_kit::TEXT_SMALL).color(muted));
                     if let Some(e) = error {
-                        ui.add(egui::Label::new(RichText::new(e.as_str()).size(11.5).color(red)).wrap());
+                        ui.add(egui::Label::new(RichText::new(e.as_str()).size(ui_kit::TEXT_SMALL).color(red)).wrap());
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -951,20 +958,24 @@ impl App {
                         if ui.add_enabled(any, self.kit().danger_button(t("attempts.discard_ok"))).clicked() {
                             choice = Some(true);
                         }
-                        if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                        if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                             choice = Some(false);
                         }
                     });
                 }
                 Pending::Sweep { repo, days, items, error } => {
                     let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    ui.label(ui_kit::bold(tf("attempts.sweep_title", &[("repo", &name)]), 15.0).color(text_c));
-                    ui.label(RichText::new(tf("attempts.sweep_body", &[("days", &days.to_string())])).size(11.5).color(muted));
+                    ui.label(ui_kit::bold(tf("attempts.sweep_title", &[("repo", &name)]), ui_kit::TEXT_HEADING).color(text_c));
+                    ui.label(
+                        RichText::new(tf("attempts.sweep_body", &[("days", &days.to_string())]))
+                            .size(ui_kit::TEXT_SMALL)
+                            .color(muted),
+                    );
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                         for x in items.iter_mut() {
                             ui.horizontal(|ui| {
-                                let label = RichText::new(&x.label).size(12.0).color(text_c);
+                                let label = RichText::new(&x.label).size(ui_kit::TEXT_BODY).color(text_c);
                                 let r = ui.add_enabled(x.blocked.is_none(), egui::Checkbox::new(&mut x.on, label));
                                 if let Some(p) = &x.found.path {
                                     r.on_hover_text(p.display().to_string());
@@ -980,7 +991,7 @@ impl App {
                             if let Some((note, color)) = note {
                                 ui.horizontal(|ui| {
                                     ui.add_space(24.0);
-                                    ui.label(RichText::new(note).size(11.0).color(color));
+                                    ui.label(RichText::new(note).size(ui_kit::TEXT_SMALL).color(color));
                                 });
                             }
                         }
@@ -988,7 +999,7 @@ impl App {
                     ui.add_space(6.0);
                     mono_box(ui, &discard_cmds, bg, fg);
                     if let Some(e) = error {
-                        ui.add(egui::Label::new(RichText::new(e.as_str()).size(11.5).color(red)).wrap());
+                        ui.add(egui::Label::new(RichText::new(e.as_str()).size(ui_kit::TEXT_SMALL).color(red)).wrap());
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -996,7 +1007,7 @@ impl App {
                         if ui.add_enabled(any, self.kit().danger_button(t("attempts.sweep_ok"))).clicked() {
                             choice = Some(true);
                         }
-                        if ui.button(RichText::new(t("common.cancel")).size(12.0)).clicked() {
+                        if ui.button(RichText::new(t("common.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                             choice = Some(false);
                         }
                     });
@@ -1253,8 +1264,13 @@ impl App {
             &tf("attempts.compare_title", &[("name", &truncate(first_line(&set.prompt), 60))]),
             t("review.close"),
             |ui| {
-                ui.label(RichText::new(tf("review.since", &[("base", set.short_base())])).size(11.5).monospace().color(muted))
-                    .on_hover_text(short_path(&set.repo));
+                ui.label(
+                    RichText::new(tf("review.since", &[("base", set.short_base())]))
+                        .size(ui_kit::TEXT_SMALL)
+                        .monospace()
+                        .color(muted),
+                )
+                .on_hover_text(short_path(&set.repo));
             },
             |ui| {
                 if kit.icon_button(ui, "↻", t("review.reload")).clicked() {
@@ -1288,7 +1304,7 @@ impl App {
                             rect.left_top() + vec2(10.0, 7.0),
                             Align2::LEFT_TOP,
                             format!("#{}  {}", a.n, agent_label(&a.command)),
-                            FontId::proportional(13.0),
+                            FontId::proportional(ui_kit::TEXT_BODY),
                             dim(text),
                         );
                         let (state, color) = if a.removed {
@@ -1310,7 +1326,7 @@ impl App {
                             rect.right_top() + vec2(-10.0, 8.0),
                             Align2::RIGHT_TOP,
                             state,
-                            FontId::proportional(10.5),
+                            FontId::proportional(ui_kit::TEXT_TINY),
                             color,
                         );
                         let totals = if let Some(e) = &v.error {
@@ -1326,7 +1342,7 @@ impl App {
                             rect.left_top() + vec2(10.0, 27.0),
                             Align2::LEFT_TOP,
                             format!("+{} −{}", v.totals.added, v.totals.removed),
-                            FontId::monospace(11.5),
+                            FontId::monospace(ui_kit::TEXT_SMALL),
                             dim(if v.totals.added >= v.totals.removed { green } else { red }),
                         );
                         let mut extra = totals;
@@ -1345,7 +1361,7 @@ impl App {
                             g.right_top() + vec2(10.0, 1.0),
                             Align2::LEFT_TOP,
                             extra,
-                            FontId::proportional(10.5),
+                            FontId::proportional(ui_kit::TEXT_TINY),
                             dim(muted),
                         );
                         if resp.clicked() && !sel {
@@ -1371,11 +1387,9 @@ impl App {
                     let kept = set.kept.is_some();
                     if !kept && !a.missing {
                         let btn = egui::Button::new(
-                            RichText::new(tf("attempts.keep", &[("n", &a.n.to_string())])).size(12.5).color(if has {
-                                bg
-                            } else {
-                                muted
-                            }),
+                            RichText::new(tf("attempts.keep", &[("n", &a.n.to_string())]))
+                                .size(ui_kit::TEXT_LEAD)
+                                .color(if has { bg } else { muted }),
                         )
                         .fill(if has { accent } else { surface });
                         if ui.add_enabled(has, btn).on_hover_text(tf("attempts.keep_hint", &[("into", &into)])).clicked() {
@@ -1386,7 +1400,7 @@ impl App {
                         discard = true;
                     }
                     if let Some(id) = a.pane.filter(|id| self.panes.contains_key(id))
-                        && ui.button(RichText::new(t("attempts.goto")).size(12.0)).clicked()
+                        && ui.button(RichText::new(t("attempts.goto")).size(ui_kit::TEXT_BODY)).clicked()
                     {
                         goto = Some(id);
                     }
@@ -1394,7 +1408,7 @@ impl App {
                         && !a.missing
                         && a.sent
                         && ui
-                            .button(RichText::new(t("attempts.mark_done")).size(12.0))
+                            .button(RichText::new(t("attempts.mark_done")).size(ui_kit::TEXT_BODY))
                             .on_hover_text(t("attempts.mark_done_hint"))
                             .clicked()
                     {
@@ -1442,7 +1456,7 @@ impl App {
             area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if let FileStatus::Renamed(from) = &f.status {
-                    ui.label(RichText::new(tf("review.renamed", &[("from", from)])).size(11.0).color(muted));
+                    ui.label(RichText::new(tf("review.renamed", &[("from", from)])).size(ui_kit::TEXT_SMALL).color(muted));
                 }
                 if f.binary {
                     ui.add_space(20.0);
@@ -1464,7 +1478,7 @@ impl App {
                 }
                 if f.truncated {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(t("review.truncated")).size(11.0).color(muted));
+                    ui.label(RichText::new(t("review.truncated")).size(ui_kit::TEXT_SMALL).color(muted));
                 }
                 ui.add_space(24.0);
             });

@@ -352,7 +352,7 @@ impl Pane {
         ctx: egui::Context,
     ) -> anyhow::Result<Self> {
         let (cols, rows) = (size.0.max(2), size.1.max(1));
-        let shell = cfg.terminal.shell.clone().filter(|s| !s.is_empty()).unwrap_or_else(default_shell);
+        let shell = configured_shell(cfg);
         let mut env = HashMap::new();
         env.insert("TERM_PROGRAM".into(), "nictalope".into());
         env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
@@ -414,7 +414,7 @@ impl Pane {
         let size = crate::daemon::Size { cols: cols as u16, rows: rows as u16, cell_w: 8, cell_h: 16 };
         let remote = crate::daemon::attach(daemon_id, key, size)?;
         let mut pane = Self::start(id, cfg, Opened::Remote(remote), (cols, rows), tx, ctx)?;
-        pane.shell = cfg.terminal.shell.clone().filter(|s| !s.is_empty()).unwrap_or_else(default_shell);
+        pane.shell = configured_shell(cfg);
         Ok(pane)
     }
 
@@ -1179,6 +1179,22 @@ fn default_shell() -> String {
         .unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/bash".into() })
 }
 
+/// El shell con el que se abren los paneles: el de `[terminal] shell` o el del sistema.
+pub fn configured_shell(cfg: &crate::config::Config) -> String {
+    cfg.terminal.shell.clone().filter(|s| !s.is_empty()).unwrap_or_else(default_shell)
+}
+
+/// Línea que ejecuta el programa `exe` (una ruta que puede tener espacios) con `args` en ese shell:
+/// PowerShell pide `&` delante de una ruta entre comillas y cmd solo entiende comillas dobles.
+pub fn program_line(shell: &str, exe: &str, args: &str) -> String {
+    let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell).to_lowercase();
+    match name.trim_end_matches(".exe") {
+        "powershell" | "pwsh" => format!("& '{}' {args}", exe.replace('\'', "''")),
+        "cmd" => format!("\"{exe}\" {args}"),
+        _ => format!("'{}' {args}", exe.replace('\'', "'\\''")),
+    }
+}
+
 /// Argumentos para abrir el shell, con un comando opcional que corre primero y deja el shell abierto.
 pub fn shell_args(shell: &str, command: Option<&str>) -> Vec<String> {
     let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell).to_lowercase();
@@ -1279,6 +1295,18 @@ mod tests {
         std::thread::sleep(Duration::from_millis(OUTPUT_FRAME_IDLE + 5));
         assert_eq!(clock.output_delay(true), Duration::ZERO, "a frame long ago: repaint now");
         assert_eq!(clock.output_delay(false), OFFSCREEN_REPAINT);
+    }
+
+    #[test]
+    fn program_line_quotes_the_path_for_each_shell() {
+        let exe = r"C:\Users\Ana María\nictalope.exe";
+        assert_eq!(program_line("powershell.exe", exe, "demo-agent"), r"& 'C:\Users\Ana María\nictalope.exe' demo-agent");
+        assert_eq!(
+            program_line(r"C:\Windows\System32\cmd.exe", exe, "demo-agent"),
+            r#""C:\Users\Ana María\nictalope.exe" demo-agent"#
+        );
+        assert_eq!(program_line("pwsh", r"C:\a'b\n.exe", "x"), r"& 'C:\a''b\n.exe' x");
+        assert_eq!(program_line("/bin/zsh", "/Apps/it's/nictalope", "demo-agent"), r"'/Apps/it'\''s/nictalope' demo-agent");
     }
 
     #[test]
