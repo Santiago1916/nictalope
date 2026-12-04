@@ -73,6 +73,7 @@ SCENARIOS=(
     "lector|Lector de la respuesta|NICTALOPE_DEMO_READER=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=reader;NICTALOPE_DEMO_ACTION_MS=3000"
     "metricas|Métricas de uso|NICTALOPE_DEMO_ACTION=metrics;NICTALOPE_DEMO_ACTION_MS=3000"
     "vuelo|Grabadora de vuelo|NICTALOPE_DEMO_FLIGHT=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=flight;NICTALOPE_DEMO_ACTION_MS=3000"
+    "intentos-viejos|Limpiar intentos viejos: la confirmación con un worktree y una rama sueltos|NICTALOPE_DEMO_ATTEMPTS=sweep:0;NICTALOPE_DEMO_ATTEMPTS_MS=3000"
     "revision|Revisión del diff con un comentario|NICTALOPE_DEMO_ACTION=review:src/carrito.rs:3:¿Y si la lista viene vacía?;NICTALOPE_DEMO_ACTION_MS=3500"
     "split|Vista dividida con dos paneles|NICTALOPE_DEMO_ARRANGE=1;NICTALOPE_DEMO_SECOND=echo panel derecho"
     "navegador-notas|Navegador y después Notas (pestañas del inspector derecho)|$DOCK=ctrl+alt+b,ctrl+alt+n"
@@ -120,6 +121,9 @@ git -C "$REPO_GIT" config commit.gpgsign false
 printf '# carrito\n\nDemo de nictalope.\n' >"$REPO/README.md"
 printf 'pub fn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n}\n' >"$REPO/src/carrito.rs"
 git -C "$REPO_GIT" add -A && git -C "$REPO_GIT" commit -qm "carrito inicial"
+# Un intento olvidado (worktree en `carrito-intentos` y su rama) y una rama de intento suelta.
+git -C "$REPO_GIT" worktree add -q "$(native "$WORK/carrito-intentos/cupon-1")" -b intento/cupon-1
+git -C "$REPO_GIT" branch intento/envio-2
 printf 'const ENVIO: u32 = 5;\n\npub fn total(items: &[u32]) -> u32 {\n    items.iter().sum::<u32>() + ENVIO\n}\n' >"$REPO/src/carrito.rs"
 printf 'pub fn aplicar_cupon(total: u32, pct: u32) -> u32 {\n    total - total * pct / 100\n}\n' >"$REPO/src/descuentos.rs"
 

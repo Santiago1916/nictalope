@@ -67,6 +67,20 @@ enum Check {
         dirty: Vec<bool>,
         error: Option<String>,
     },
+    /// The attempts of a repo, for the sweep confirmation (`error`: what the last sweep could not
+    /// remove).
+    Sweep {
+        days: u64,
+        found: Result<(PathBuf, Vec<Found>), String>,
+        error: Option<String>,
+    },
+    /// A sweep that ran: the (folder, branch) of each attempt that is gone, and git's errors.
+    Swept {
+        repo: PathBuf,
+        days: u64,
+        gone: Vec<(Option<PathBuf>, Option<String>)>,
+        errors: Vec<String>,
+    },
 }
 
 /// What the dialog needs from the repo of the focused pane.
@@ -268,6 +282,8 @@ impl App {
                 self.confirm_keep(set, i, dirty, commits, branch, repo_dirty)
             }
             Check::Discard { set, keep, offer_kept, dirty, error } => self.confirm_discard(set, keep, offer_kept, &dirty, error),
+            Check::Sweep { days, found, error } => self.confirm_sweep(days, found, error),
+            Check::Swept { repo, days, gone, errors } => self.finish_sweep(repo, days, gone, errors),
         }
     }
 
@@ -1091,7 +1107,7 @@ impl App {
                     self.ask_discard(set, keep, false, Some(error));
                 }
             }
-            Pending::Sweep { repo, days, items, .. } => self.run_sweep(&repo, days, &items),
+            Pending::Sweep { repo, days, items, .. } => self.run_sweep(repo, days, items),
         }
     }
 
@@ -1106,11 +1122,26 @@ impl App {
             self.toast(t("attempts.no_repo"));
             return;
         };
-        self.ask_sweep_in(&dir, attempts::STALE_DAYS);
+        self.ask_sweep_in(&dir, attempts::STALE_DAYS, None);
     }
 
-    fn ask_sweep_in(&mut self, dir: &Path, days: u64) {
-        let (repo, found) = match attempts::find_attempts(dir) {
+    /// Busca los intentos del repo de `dir` off the UI thread (`git worktree list` plus a few calls
+    /// per branch); [`Self::confirm_sweep`] arma la confirmación con los de más de `days` días.
+    /// `error` es lo que no se pudo quitar la vez anterior.
+    fn ask_sweep_in(&mut self, dir: &Path, days: u64, error: Option<String>) {
+        if self.attempts.check.is_some() {
+            return;
+        }
+        let dir = dir.to_path_buf();
+        self.attempts.check = Some(Job::spawn("nictalope-attempts", &self.ctx, move || Check::Sweep {
+            days,
+            found: attempts::find_attempts(&dir),
+            error,
+        }));
+    }
+
+    fn confirm_sweep(&mut self, days: u64, found: Result<(PathBuf, Vec<Found>), String>, error: Option<String>) {
+        let (repo, found) = match found {
             Ok(r) => r,
             Err(e) => {
                 self.toast(tf("attempts.error", &[("e", &e)]));
@@ -1121,7 +1152,8 @@ impl App {
         let old = attempts::stale(found, now, days);
         let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if old.is_empty() {
-            self.toast(tf("attempts.sweep_none", &[("days", &days.to_string()), ("repo", &name)]));
+            // Lo que falló ya no está entre los viejos: el error se dice igual.
+            self.toast(error.unwrap_or_else(|| tf("attempts.sweep_none", &[("days", &days.to_string()), ("repo", &name)])));
             return;
         }
         let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -1167,48 +1199,58 @@ impl App {
             })
             .collect();
         self.hints = None;
-        self.attempts.confirm = Some(Pending::Sweep { repo, days, items, error: None });
+        self.attempts.confirm = Some(Pending::Sweep { repo, days, items, error });
     }
 
-    /// Quita los intentos viejos elegidos. Cada comando corre aunque otro falle (git se niega a lo
-    /// que no es seguro), y lo que quedó vuelve a la confirmación con el error.
-    fn run_sweep(&mut self, repo: &Path, days: u64, items: &[SweepItem]) {
-        let chosen: Vec<&Found> = items.iter().filter(|x| x.on && x.blocked.is_none()).map(|x| &x.found).collect();
-        let errors: Vec<String> = attempts::sweep_plan(repo, &chosen)
-            .iter()
-            .filter_map(|c| c.run().err().map(|e| format!("{}: {e}", c.display())))
-            .collect();
+    /// Quita los intentos viejos elegidos off the UI thread. Cada comando corre aunque otro falle
+    /// (git se niega a lo que no es seguro); [`Self::finish_sweep`] vuelve a la confirmación con
+    /// lo que quedó y el error.
+    fn run_sweep(&mut self, repo: PathBuf, days: u64, items: Vec<SweepItem>) {
+        if self.attempts.check.is_some() {
+            return;
+        }
+        let chosen: Vec<Found> = items.into_iter().filter(|x| x.on && x.blocked.is_none()).map(|x| x.found).collect();
+        self.attempts.check = Some(Job::spawn("nictalope-attempts", &self.ctx, move || {
+            let refs: Vec<&Found> = chosen.iter().collect();
+            let errors = attempts::sweep_plan(&repo, &refs)
+                .iter()
+                .filter_map(|c| c.run().err().map(|e| format!("{}: {e}", c.display())))
+                .collect();
+            let gone = chosen
+                .into_iter()
+                .filter(|f| {
+                    let path_gone = f.path.as_deref().is_none_or(|p| !p.exists());
+                    let branch_gone = f.branch.as_deref().is_none_or(|b| !attempts::branch_exists(&repo, b));
+                    path_gone && branch_gone
+                })
+                .map(|f| (f.path, f.branch))
+                .collect();
+            attempts::tidy(&repo);
+            Check::Swept { repo, days, gone, errors }
+        }));
+    }
+
+    fn finish_sweep(&mut self, repo: PathBuf, days: u64, gone: Vec<(Option<PathBuf>, Option<String>)>, errors: Vec<String>) {
         let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-        let mut gone = 0;
-        for f in &chosen {
-            let path_gone = f.path.as_deref().is_none_or(|p| !p.exists());
-            let branch_gone = f.branch.as_deref().is_none_or(|b| !attempts::branch_exists(repo, b));
-            if !(path_gone && branch_gone) {
-                continue;
-            }
-            gone += 1;
-            // Si era de un grupo que nictalope sigue mirando, deja de estar vivo ahí también.
+        // Si era de un grupo que nictalope sigue mirando, deja de estar vivo ahí también.
+        for (path, branch) in &gone {
             for a in self.attempts.sets.iter_mut().flat_map(|s| s.attempts.iter_mut()) {
-                let same_path = f.path.as_deref().is_some_and(|p| a.path == p || canon(&a.path) == canon(p));
-                if same_path || f.branch.as_deref() == Some(a.branch.as_str()) {
+                let same_path = path.as_deref().is_some_and(|p| a.path == p || canon(&a.path) == canon(p));
+                if same_path || branch.as_deref() == Some(a.branch.as_str()) {
                     a.removed = true;
                 }
             }
         }
-        attempts::tidy(repo);
         self.attempts.sets.retain(|s| s.live().next().is_some());
         if self.attempts.compare.as_ref().is_some_and(|c| self.set_index(c.set).is_none()) {
             self.attempts.compare = None;
         }
         self.reload_compare();
-        if gone > 0 {
-            self.toast(tf("attempts.swept", &[("n", &gone.to_string())]));
+        if !gone.is_empty() {
+            self.toast(tf("attempts.swept", &[("n", &gone.len().to_string())]));
         }
         if !errors.is_empty() {
-            self.ask_sweep_in(repo, days);
-            if let Some(Pending::Sweep { error, .. }) = self.attempts.confirm.as_mut() {
-                *error = Some(tf("attempts.error", &[("e", &errors.join("\n"))]));
-            }
+            self.ask_sweep_in(&repo, days, Some(tf("attempts.error", &[("e", &errors.join("\n"))])));
         }
     }
 
@@ -1578,7 +1620,7 @@ impl App {
             _ if s.starts_with("sweep") => {
                 let days = s.strip_prefix("sweep:").and_then(|d| d.parse().ok()).unwrap_or(attempts::STALE_DAYS);
                 if let Some(dir) = self.focused_cwd() {
-                    self.ask_sweep_in(&dir, days);
+                    self.ask_sweep_in(&dir, days, None);
                 }
             }
             "force" => {
