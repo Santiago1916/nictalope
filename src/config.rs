@@ -1001,6 +1001,7 @@ width = 400.0
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
 # browser = "cmd+shift+i"        # visor integrado por CDP (Playwright headless y localhost)
 # notes = "cmd+shift+j"          # notas y checklists de procesos (del proyecto y generales)
+# system_metrics = ""            # sin atajo de fábrica: panel lateral de RAM, CPU, disco y tiempos
 # checkpoints = ""               # sin atajo de fábrica: puntos de control del panel (ver y restaurar)
 # quick_terminal = ""            # sin atajo de fábrica dentro de la app (el global va en [quick_terminal])
 # settings = "cmd+,"             # panel de Ajustes: diseños, colores, mascota y transparencia

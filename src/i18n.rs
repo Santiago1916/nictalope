@@ -1356,6 +1356,7 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("checkpoints.cli_deleted", "{path}: {n} puntos borrados", "{path}: deleted {n} checkpoints", "{path}: {n} pontos apagados"),
     ("act.browser", "Navegador integrado (Playwright / localhost)", "Embedded browser (Playwright / localhost)", "Navegador integrado (Playwright / localhost)"),
     ("act.notes", "Notas y procesos", "Notes and runbooks", "Notas e processos"),
+    ("act.system_metrics", "Métricas y espacio (RAM, disco y tiempos)", "Metrics & storage (RAM, disk, and timings)", "Métricas e espaço (RAM, disco e tempos)"),
     ("cat.notes", "Notas", "Notes", "Notas"),
     ("browser.disabled", "El visor de navegador está apagado ([browser] enabled = false)", "The embedded browser is disabled ([browser] enabled = false)", "O navegador integrado está desativado ([browser] enabled = false)"),
     ("browser.back", "Atrás", "Back", "Voltar"),

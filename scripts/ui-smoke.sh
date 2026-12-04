@@ -53,8 +53,14 @@ done
 SHOT_PY=$(native "$ROOT/scripts/ui-shot.py")
 
 # ------------------------------------------------------------------ escenarios
-# nombre | descripción | variables (separadas por `;`). Todos teclean lo mismo en el panel, así la
-# captura del arranque sirve de referencia: cada escenario tiene que cambiar la pantalla.
+# nombre | descripción | variables (separadas por `;`) | config extra, opcional (TOML que se agrega al
+# config base solo en ese escenario, `\n` = salto de línea; sin repetir tablas del base). Todos teclean
+# lo mismo en el panel, así la captura del arranque sirve de referencia: cada escenario tiene que
+# cambiar la pantalla.
+# Los paneles acoplados (Navegador, Notas, Métricas de sistema) se abren con los atajos ctrl+alt+… del
+# [keys] del config base, todos en el mismo cuadro: varios `at:x:y` en un cuadro solo registran el último.
+DOCK="NICTALOPE_DEMO_INPUT_MS=2500;NICTALOPE_DEMO_INPUT"
+BROWSER_BOTTOM="[browser]\ndock = 'bottom'"
 SCENARIOS=(
     "arranque|Arranque con un panel y texto|"
     "paleta|Paleta de comandos (⌘P)|NICTALOPE_DEMO_INPUT=$PALETTE_KEY;NICTALOPE_DEMO_INPUT_MS=2500"
@@ -66,6 +72,12 @@ SCENARIOS=(
     "vuelo|Grabadora de vuelo|NICTALOPE_DEMO_FLIGHT=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=flight;NICTALOPE_DEMO_ACTION_MS=3000"
     "revision|Revisión del diff con un comentario|NICTALOPE_DEMO_ACTION=review:src/carrito.rs:3:¿Y si la lista viene vacía?;NICTALOPE_DEMO_ACTION_MS=3500"
     "split|Vista dividida con dos paneles|NICTALOPE_DEMO_ARRANGE=1;NICTALOPE_DEMO_SECOND=echo panel derecho"
+    "navegador-notas|Navegador y después Notas (pestañas del inspector derecho)|$DOCK=ctrl+alt+b,ctrl+alt+n"
+    "notas-navegador|Notas y después Navegador|$DOCK=ctrl+alt+n,ctrl+alt+b"
+    "sys-notas|Métricas de sistema y Notas|$DOCK=ctrl+alt+m,ctrl+alt+n"
+    "sys-navegador-notas|Métricas de sistema, Navegador y Notas|$DOCK=ctrl+alt+m,ctrl+alt+b,ctrl+alt+n"
+    "abajo-notas|Navegador acoplado abajo y Notas|$DOCK=ctrl+alt+b,ctrl+alt+n|$BROWSER_BOTTOM"
+    "abajo-sys|Navegador acoplado abajo y Métricas de sistema|$DOCK=ctrl+alt+b,ctrl+alt+m|$BROWSER_BOTTOM"
 )
 if [[ $LIST == 1 ]]; then
     for s in "${SCENARIOS[@]}"; do IFS='|' read -r n d _ <<<"$s"; printf '%-22s %s\n' "$n" "$d"; done
@@ -132,6 +144,12 @@ enabled = false
 [metrics]
 home = false
 dirs = ['$(native "$CLAUDE_DIR")']
+# Atajos de los escenarios de paneles acoplados: los de fábrica llevan ⌘, que fuera de macOS se vuelve
+# Ctrl+Shift(+Alt) y no coincide con lo que inyecta NICTALOPE_DEMO_INPUT.
+[keys]
+browser = "ctrl+alt+b"
+notes = "ctrl+alt+n"
+system_metrics = "ctrl+alt+m"
 [[profiles]]
 name = "demo"
 default = true
@@ -145,11 +163,15 @@ ROWS=()
 BASELINE=""
 
 run_case() {
-    local name=$1 desc=$2 vars=$3
-    local data="$WORK/data-$name" shot="$WORK/shots/$name.bmp" log="$OUT/$name.log"
+    local name=$1 desc=$2 vars=$3 conf=$4
+    local data="$WORK/data-$name" shot="$WORK/shots/$name.bmp" log="$OUT/$name.log" config=$CONFIG
     mkdir -p "$data"
+    if [[ -n "$conf" ]]; then
+        config="$WORK/config-$name.toml"
+        { cat "$CONFIG"; printf '%b\n' "$conf"; } >"$config"
+    fi
     local envs=(
-        "NICTALOPE_CONFIG=$(native "$CONFIG")"
+        "NICTALOPE_CONFIG=$(native "$config")"
         "NICTALOPE_DATA_DIR=$(native "$data")"
         "NICTALOPE_CWD=$(native "$REPO")"
         "NICTALOPE_TYPE=echo hola desde nictalope\\n"
@@ -219,9 +241,9 @@ run_case() {
 echo "ui-smoke: $BIN"
 echo "ui-smoke: capturas en $OUT (captura a los $DELAY ms)"
 for s in "${SCENARIOS[@]}"; do
-    IFS='|' read -r name desc vars <<<"$s"
+    IFS='|' read -r name desc vars conf <<<"$s"
     [[ -n "$ONLY" && "$ONLY" != *",$name,"* ]] && continue
-    run_case "$name" "$desc" "$vars"
+    run_case "$name" "$desc" "$vars" "$conf"
 done
 
 {

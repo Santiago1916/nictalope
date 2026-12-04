@@ -1475,6 +1475,7 @@ impl App {
             Action::Awake => self.awake_cycle(),
             Action::Browser => self.toggle_browser(),
             Action::Notes => self.toggle_notes(),
+            Action::SystemMetrics => self.with_features(|fs, cx| fs.sysmetrics.toggle(cx)),
             Action::Remote => self.features.remote.toggle_modal(),
             Action::Voice => self.features.voice.toggle_modal(),
             Action::CheckUpdates => self.check_updates_now(),
