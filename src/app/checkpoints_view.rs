@@ -106,6 +106,12 @@ fn run_job(job: Job, cfg: &CheckpointsConfig, lock: &std::sync::Mutex<()>) -> Do
             let _g = held();
             // El plazo cuenta desde que se empieza, no desde que se pidió.
             let r = cp::snapshot(&cwd, &key, &prompt, &Limits::from_config(cfg));
+            // Remember the repo so the startup sweep prunes it even after you stop using it.
+            if matches!(r, Ok(Snap::Created(_)))
+                && let Some(root) = cp::repo_root(&cwd, Instant::now() + Duration::from_secs(5))
+            {
+                cp::remember(&cp::registry_path(), &root, crate::metrics::now());
+            }
             Done::Snapshot(pane, cwd, r)
         }
         Job::List { pane, cwd, key } => Done::List(pane, cp::list(&cwd, &key, &Limits::from_config(cfg))),

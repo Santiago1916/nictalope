@@ -121,6 +121,10 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some("daemon") {
         std::process::exit(daemon::cli(&args[2..]));
     }
+    // `nictalope checkpoints prune [--all] [--dry-run]`: retention of the checkpoint refs (see checkpoints.rs).
+    if args.get(1).map(String::as_str) == Some("checkpoints") {
+        std::process::exit(checkpoints::cli(&args[2..]));
+    }
     if args.get(1).map(String::as_str) == Some("--version") {
         println!("nictalope {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -134,6 +138,8 @@ fn main() -> eframe::Result {
     // Migrate theme/pets from an older state.json before reading or creating config.toml.
     let _ = state::load();
     let cfg = config::load(None).unwrap_or_default();
+    // Repos you stopped using still get their old checkpoint refs pruned.
+    checkpoints::sweep_in_background(cfg.checkpoints.clone());
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("nictalope")
         .with_app_id("nictalope")

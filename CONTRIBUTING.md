@@ -64,7 +64,7 @@ docs: explain account profiles
 
 ## Estructura
 
-- `src/main.rs` — punto de entrada y subcomandos del CLI (`hook`, `statusline`, `split|send|read-screen|notify|list`, `secret`, `plugin`, `schedule`, `daemon`, `--export-icon`, `--version`).
+- `src/main.rs` — punto de entrada y subcomandos del CLI (`hook`, `statusline`, `split|send|read-screen|notify|list`, `secret`, `plugin`, `schedule`, `daemon`, `checkpoints`, `--export-icon`, `--version`).
 - `src/app.rs` y `src/app/*_view.rs` — ventana `eframe`/`egui`, sidebar y cada vista en su módulo.
 - `src/*.rs` — lógica por dominio sin acoplarse a `egui` donde es posible (`pane`, `daemon`, `layout`, `distribution`, `config`, `settings`, `bridge`, `agent_bridge`, `api`, `plugins`, `plugin_files`, `mcp`, `secrets`, `secrets_guard`, `vault`, `schedule`, `awake`, `workflows`, `project`, `metrics`, `flight`, `attempts`, `i18n`, `platform`…). Detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - `plugins/` — plugins incluidos en el binario (`archify`, `playwright`; ver [docs/PLUGINS.md](docs/PLUGINS.md)).
