@@ -165,7 +165,7 @@ fn queue_limit(buffer: usize) -> usize {
 
 /// Carpeta del socket: `<datos>/daemon` (respeta `NICTALOPE_DATA_DIR`).
 pub fn dir() -> PathBuf {
-    crate::config::data_dir().join("daemon")
+    crate::paths::data_dir().join("daemon")
 }
 
 /// Crea la carpeta en 0700 y comprueba que sea tuya y no un enlace, dentro de una carpeta que otro

@@ -175,7 +175,7 @@ impl App {
             ui.close();
         }
         if !has_marks {
-            ui.label(RichText::new(t("marks.hint")).size(11.0).color(self.ui.muted));
+            ui.label(RichText::new(t("marks.hint")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
         }
         if let Some(b) = self.budget_menu(ui, id) {
             self.budget_apply(b);
@@ -189,6 +189,9 @@ impl App {
         let mut done: Vec<(PaneId, Finished)> = Vec::new();
         for (id, p) in &self.panes {
             done.extend(p.marks.take_finished().into_iter().map(|f| (*id, f)));
+        }
+        for (id, f) in &done {
+            self.pet_note_failed(*id, f);
         }
         if min == 0 {
             return;

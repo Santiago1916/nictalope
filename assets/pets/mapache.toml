@@ -1,0 +1,135 @@
+# Mapache: 24x24 en 3/4 mirando a la derecha, antifaz negro y cola anillada que se menea.
+name = "mapache"
+floats = false
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+...........DD......DD...
+..........DWWD....DWWD..
+..DD.....DWKKGDDDDGKKwD.
+.DkkD....DLGGGGGGGGGGgD.
+DkkkkD...DLWWGGggGGWWgD.
+DLGGgD...DGKKKKggKKKKgD.
+DLGGgD...DKKEEKggKEEKKD.
+DkkkkD..DKKEHPEggEHPEKKD
+DLGGgD..DKKEPPEggEPPEKKD
+DLGGgD..DgKKEEKggKEEKKgD
+DkkkkDDDDLWWWWWNNWWWWwgD
+.DLGGgLLLDWWWWDWWDWWwwD.
+..DGgLLGGGGwWWWDDWWwgD..
+..DLGGGGGGGGgwwwwwwggD..
+..DLGGgGGGgGGGLLLLGgD...
+..DLGGGgGGGgGLLLLLLggD..
+..DGGGGGGGGGGLLLLLLggD..
+..DgGGGGGGGGGGLLLLgggD..
+...DggggggggggggggggD...
+...DLGDggDDDDLGDggDD....
+...DLGDggD..DLGDggD.....
+...DkkDKKD..DkkDKKD.....
+...DkkDKKD..DkkDKKD.....
+....DD.DD....DD.DD......
+'''
+
+[colors]
+D = "#1e1e22"  # contorno
+L = "#b8b8c0"  # gris claro: luz y barriga
+G = "#8e8e96"  # pelaje gris
+g = "#6a6a74"  # gris en sombra
+W = "#eeeeee"  # blanco de la cara
+w = "#c4c4cc"  # blanco en sombra
+K = "#2b2b31"  # antifaz y patas
+k = "#4a4a54"  # anillos de la cola y patas
+E = "#e2e2ea"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+N = "#111111"  # nariz
+m = "#6e2a30"  # boca abierta
+t = "#e88a96"  # lengua
+
+[blink]
+at = 6
+rows = '''
+            KK    KK
+           KKKK  KKKK
+           LKKL  LKKL
+            LL    LL
+'''
+
+[yawn]
+at = 6
+rows = '''
+            KK    KK
+           KKKK  KKKK
+           gLLg  gLLg
+            KK    KK
+
+               DD
+             DmmmmD
+             DmttmD
+              DDDD
+'''
+
+[[walk]]
+at = 21
+rows = '''
+   .D kDD. Dk D.D KD
+   .D kDD. Dk D.D KD
+    . D .   D . . D
+'''
+
+[[walk]]
+at = 20
+rows = '''
+       KK    kk
+
+       DD.  .DD
+       ..    ..
+'''
+
+[[walk]]
+at = 21
+rows = '''
+  Dk D.D KD .D kDD.
+  Dk D.D KD .D kDD.
+   D . . D   . D .
+'''
+
+[[walk]]
+at = 20
+rows = '''
+    kk          KK
+
+   .DD          DD.
+    ..          ..
+'''
+
+[[part]]
+at = 2
+rows = '''
+  . D
+ .D kD
+.D   kD
+.DL GgD
+.DL GgD
+'''
+
+[[part]]
+at = 2
+rows = '''
+  ..DD
+ ..DkkD
+..D  kkD
+..DLGGgD
+.DL GgD
+.D   kD
+.DL GgD
+'''
+
+[[part]]
+at = 2
+rows = '''
+  . D
+ .D kD
+.D   kD
+.DL GgD
+'''

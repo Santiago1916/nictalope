@@ -212,6 +212,12 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("sysmetrics.clean_tip", "Borra solo caché o temporales regenerables de Níctalope", "Deletes only safe, regenerable Níctalope cache/temp files", "Remove apenas cache ou temporários regeneráveis do Níctalope"),
     ("sysmetrics.cleaned", "Limpiado {name} ({size} liberados)", "Cleaned {name} ({size} freed)", "Limpo {name} ({size} liberados)"),
     ("sysmetrics.clean_failed", "No se pudo limpiar: {e}", "Could not clean: {e}", "Não foi possível limpar: {e}"),
+    ("sysmetrics.clean_title", "¿Limpiar {name}?", "Clean {name}?", "Limpar {name}?"),
+    ("sysmetrics.clean_body", "Se borra para siempre ({size}); nictalope lo vuelve a crear cuando lo necesite. No se puede deshacer.", "It is deleted for good ({size}); nictalope creates it again when it needs it. This cannot be undone.", "É apagado para sempre ({size}); o nictalope o cria de novo quando precisar. Não dá para desfazer."),
+    ("sysmetrics.clean_body_log", "Se vacía el registro del daemon ({size}); el daemon sigue escribiendo en él. No se puede deshacer.", "The daemon log is emptied ({size}); the daemon keeps writing to it. This cannot be undone.", "O registro do daemon é esvaziado ({size}); o daemon continua escrevendo nele. Não dá para desfazer."),
+    ("sysmetrics.clean_body_leftovers", "Se borran {n} restos que ya nadie usa ({size}). Antes se comprueba otra vez cada uno. No se puede deshacer.", "{n} leftovers nothing uses any more are deleted ({size}). Each one is checked again first. This cannot be undone.", "São apagados {n} restos que ninguém usa mais ({size}). Cada um é verificado de novo antes. Não dá para desfazer."),
+    ("sysmetrics.leftovers", "Restos temporales", "Leftover temp files", "Restos temporários"),
+    ("sysmetrics.leftovers_tip", "Descargas de actualizaciones a medias, el registro del daemon, perfiles del navegador integrado sin Chromium vivo e índices temporales de puntos de control. Solo aparecen los de más de 1 h.", "Unfinished update downloads, the daemon log, embedded browser profiles whose Chromium is gone, and temporary checkpoint indexes. Only those older than 1 h show up.", "Downloads de atualizações pela metade, o registro do daemon, perfis do navegador integrado sem Chromium vivo e índices temporários de pontos de controle. Só aparecem os com mais de 1 h."),
     ("sysmetrics.none", "Sin datos todavía.", "No data yet.", "Sem dados ainda."),
     (
         "toast.daemon_local",
@@ -297,6 +303,58 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("pet.say.ajolote", "¡Ji, ji! {s}", "Hehe! {s}", "Hihi! {s}"),
     ("pet.say.mapache", "Shh, revisé todo: {s}", "Shh, I checked everything: {s}", "Shh, revirei tudo: {s}"),
     ("pet.say.dragon", "¡Grrr! Mi tesoro: {s}", "Rawr! My hoard: {s}", "Grrr! Meu tesouro: {s}"),
+    ("demo.title", "Agente de demostración", "Demo agent", "Agente de demonstração"),
+    ("demo.sub", "Es una simulación: no toca tus archivos. Mira la barra lateral mientras trabaja.", "It's a simulation: it doesn't touch your files. Watch the sidebar while it works.", "É uma simulação: não mexe nos seus arquivos. Olhe a barra lateral enquanto ele trabalha."),
+    ("demo.prompt", "Agrega un test para parse_duration", "Add a test for parse_duration", "Adicione um teste para parse_duration"),
+    ("demo.step1", "Leyendo src/time.rs", "Reading src/time.rs", "Lendo src/time.rs"),
+    ("demo.step2", "Buscando casos límite", "Looking for edge cases", "Procurando casos-limite"),
+    ("demo.step3", "Escribiendo tests/time_test.rs (+24 líneas)", "Writing tests/time_test.rs (+24 lines)", "Escrevendo tests/time_test.rs (+24 linhas)"),
+    ("demo.ask", "Quiero ejecutar: {cmd}", "I want to run: {cmd}", "Quero executar: {cmd}"),
+    ("demo.ask_where", "Apruébalo desde la tarjeta «Te necesitan» de la barra lateral: así responderás a tus agentes de verdad.", "Approve it from the «Needs approval» card in the sidebar: that's how you'll answer your real agents.", "Aprove pelo cartão «Precisam de você» da barra lateral: é assim que você vai responder aos seus agentes de verdade."),
+    ("demo.ask_here", "¿Lo ejecuto? [s/N] ", "Run it? [y/N] ", "Executo? [s/N] "),
+    ("demo.running", "Ejecutando {cmd}", "Running {cmd}", "Executando {cmd}"),
+    ("demo.passed", "Los 3 tests pasan.", "All 3 tests pass.", "Os 3 testes passam."),
+    ("demo.denied", "Entendido: no lo ejecuto.", "Got it: I won't run it.", "Entendido: não vou executar."),
+    ("demo.summary", "Agregué 3 tests para parse_duration y pasan.", "Added 3 tests for parse_duration and they pass.", "Adicionei 3 testes para parse_duration e eles passam."),
+    ("demo.end1", "Eso es nictalope: la tarjeta pasó a «Trabajando», te pidió permiso con un aviso y la mascota te contó cuando terminó.", "That's nictalope: the card went to «Working», asked your permission with a notice, and the pet told you when it finished.", "Isso é o nictalope: o cartão passou para «Trabalhando», pediu sua permissão com um aviso e o mascote contou quando terminou."),
+    ("demo.end2", "Con Claude Code, Codex, agy u OpenCode pasa lo mismo, sin configurar nada.", "Claude Code, Codex, agy and OpenCode work the same way, with nothing to set up.", "Com Claude Code, Codex, agy ou OpenCode é igual, sem configurar nada."),
+    ("demo.enter", "Pulsa Enter para cerrar la demo.", "Press Enter to close the demo.", "Pressione Enter para fechar a demo."),
+    ("welcome.demo", "▶ Ver un agente en acción (30 s)", "▶ Watch an agent in action (30 s)", "▶ Ver um agente em ação (30 s)"),
+    ("welcome.demo_hint", "Un agente de mentira trabaja, pide permiso y termina: ves la barra lateral, los avisos y la mascota antes de usar uno real.", "A pretend agent works, asks for permission and finishes: you see the sidebar, the notices and the pet before using a real one.", "Um agente de mentira trabalha, pede permissão e termina: você vê a barra lateral, os avisos e o mascote antes de usar um de verdade."),
+    ("pet.say.conejo", "Salto a contarte: {s}", "Hopping by to say: {s}", "Pulei pra contar: {s}"),
+    ("pet.say.panda", "Mmm, bambú… {s}", "Mmm, bamboo… {s}", "Hmm, bambu… {s}"),
+    ("pet.say.tortuga", "Despacio pero seguro: {s}", "Slow and steady: {s}", "Devagar e sempre: {s}"),
+    ("pet.say.abeja", "Bzzz, ocupada como tus agentes: {s}", "Bzzz, busy as your agents: {s}", "Bzzz, ocupada como seus agentes: {s}"),
+    ("pet.asking", "¡{agent} necesita tu permiso!", "{agent} needs your permission!", "{agent} precisa da sua permissão!"),
+    ("pet.asking_tool", "¡{agent} quiere usar {tool}!", "{agent} wants to use {tool}!", "{agent} quer usar {tool}!"),
+    ("pet.finished", "¡{agent} terminó!", "{agent} is done!", "{agent} terminou!"),
+    ("pet.stuck", "{agent} parece trabado: {why}", "{agent} looks stuck: {why}", "{agent} parece travado: {why}"),
+    ("pet.go", "Te llevo con {agent}", "Taking you to {agent}", "Te levo até {agent}"),
+    ("pet.morning", "¡Buenos días! ¿Qué construimos hoy?", "Good morning! What are we building today?", "Bom dia! O que vamos construir hoje?"),
+    ("pet.afternoon", "¡Buenas tardes! Aquí estoy si me necesitas", "Good afternoon! I'm here if you need me", "Boa tarde! Estou aqui se precisar"),
+    ("pet.evening", "¡Buenas noches! Yo vigilo a los agentes", "Good evening! I'll keep an eye on the agents", "Boa noite! Eu fico de olho nos agentes"),
+    ("pet.late", "Ya es tarde… ¿un último commit y a dormir?", "It's late… one last commit and off to bed?", "Já é tarde… um último commit e cama?"),
+    ("pet.hint", "Clic: te lleva a quien te necesita · clic derecho: opciones · pásale el cursor por encima para acariciarla", "Click: takes you to whoever needs you · right-click: options · rub it with the cursor to pet it", "Clique: te leva a quem precisa de você · botão direito: opções · passe o cursor por cima para fazer carinho"),
+    ("pet.failed", "«{cmd}» falló en {agent} (código {code})", "“{cmd}” failed in {agent} (exit {code})", "“{cmd}” falhou em {agent} (código {code})"),
+    ("pet.ci_red", "El CI de #{n} está en rojo", "CI is red on #{n}", "O CI de #{n} está vermelho"),
+    ("pet.ci_green", "CI en verde en #{n}", "CI is green on #{n}", "CI verde em #{n}"),
+    ("pet.context", "A {agent} se le llena el contexto ({pct} %): mándale /compact", "{agent}'s context is filling up ({pct}%): send it /compact", "O contexto de {agent} está enchendo ({pct} %): mande /compact"),
+    ("pet.card.today", "Hoy: {tokens} tokens · {cost}", "Today: {tokens} tokens · {cost}", "Hoje: {tokens} tokens · {cost}"),
+    ("pet.card.context", "Contexto más lleno: {agent}, {pct} %", "Fullest context: {agent}, {pct}%", "Contexto mais cheio: {agent}, {pct} %"),
+    ("pet.card.ci", "CI en rojo: #{n} {title}", "CI red: #{n} {title}", "CI vermelho: #{n} {title}"),
+    ("pet.card.muted", "Silenciada hasta las {t}", "Muted until {t}", "Silenciada até {t}"),
+    ("pet.mood.sleeping", "durmiendo", "sleeping", "dormindo"),
+    ("pet.mood.idle", "tranquila", "relaxed", "tranquila"),
+    ("pet.mood.working", "vigilando a los que trabajan", "watching the agents work", "de olho nos agentes"),
+    ("pet.mood.waiting", "esperando tu mensaje", "waiting for your message", "esperando sua mensagem"),
+    ("pet.mood.asking", "¡alguien pide permiso!", "someone needs permission!", "alguém pede permissão!"),
+    ("pet.mood.worried", "preocupada: algo se trabó", "worried: something is stuck", "preocupada: algo travou"),
+    ("pet.mood.done", "contenta: ¡terminaron!", "happy: they're done!", "feliz: terminaram!"),
+    ("pet.menu.go", "Ir a {agent}", "Go to {agent}", "Ir para {agent}"),
+    ("pet.menu.mute", "Silenciar una hora", "Mute for an hour", "Silenciar por uma hora"),
+    ("pet.menu.unmute", "Volver a avisar", "Unmute", "Voltar a avisar"),
+    ("pet.menu.change", "Cambiar por", "Swap for", "Trocar por"),
+    ("pet.menu.remove", "Quitar esta mascota", "Remove this pet", "Remover este pet"),
     ("notify.done", "{agent} terminó", "{agent} finished", "{agent} terminou"),
     ("tip.next", "Otra ›", "Next ›", "Outra ›"),
     ("paste.title", "¿Pegar {n} líneas en el shell?", "Paste {n} lines into the shell?", "Colar {n} linhas no shell?"),
@@ -747,6 +805,7 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("act.project_layout", "Abrir el layout del proyecto", "Open project layout", "Abrir o layout do projeto"),
     ("act.attempts", "Mismo prompt a varios agentes", "Send same prompt to multiple agents", "Mesmo prompt para vários agentes"),
     ("act.compare_attempts", "Comparar intentos", "Compare attempts", "Comparar tentativas"),
+    ("act.sweep_attempts", "Limpiar intentos viejos", "Clean up old attempts", "Limpar tentativas antigas"),
     ("act.reveal_secrets", "Mostrar los secretos tapados (unos segundos)", "Reveal masked secrets briefly", "Mostrar segredos mascarados brevemente"),
     ("broadcast.pick_first", "Elige paneles con {key} + clic en el sidebar", "Select panes with {key} + click in the sidebar", "Selecione painéis com {key} + clique na barra lateral"),
     ("broadcast.picked", "{n} elegidos", "{n} selected", "{n} selecionados"),
@@ -931,6 +990,21 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("attempts.discard_panes", "Sus paneles se cierran antes.", "Their panes will be closed first.", "Os painéis são fechados antes."),
     ("attempts.discard_ok", "Descartar", "Discard", "Descartar"),
     ("attempts.discarded", "{n} intentos descartados", "{n} attempts discarded", "{n} tentativas descartadas"),
+    ("attempts.kept_offer", "Ya está en tu rama: su rama se borra con -d, y git se niega si le quedó algo sin fusionar.", "Already in your branch — its branch is deleted with -d, which git refuses if anything is left unmerged.", "Já está na sua branch: a branch é apagada com -d, e o git se recusa se algo ficou sem mesclar."),
+    ("attempts.sweep_title", "¿Quitar intentos viejos de {repo}?", "Remove old attempts from {repo}?", "Remover tentativas antigas de {repo}?"),
+    ("attempts.sweep_body", "Intentos sin actividad hace {days} días o más: se quita su worktree y se borra su rama. Vienen marcados solo los ya fusionados, que no pierden nada.", "Attempts with no activity for {days} days or more: their worktree is removed and their branch deleted. Only already-merged ones are pre-selected, since nothing is lost.", "Tentativas sem atividade há {days} dias ou mais: o worktree é removido e a branch apagada. Só vêm marcadas as já mescladas, que não perdem nada."),
+    ("attempts.sweep_none", "No hay intentos de {days} días o más en {repo}", "No attempts {days} days or older in {repo}", "Não há tentativas de {days} dias ou mais em {repo}"),
+    ("attempts.sweep_age", "hace {n} días", "{n} days ago", "há {n} dias"),
+    ("attempts.sweep_branch_only", "solo la rama", "branch only", "só a branch"),
+    ("attempts.sweep_not_merged", "sin fusionar", "not merged", "não mesclada"),
+    ("attempts.sweep_unmerged", "Sin fusionar: sus commits se pierden (branch -D).", "Not merged — its commits will be lost (branch -D).", "Não mesclada: os commits se perdem (branch -D)."),
+    ("attempts.sweep_dirty", "Tiene cambios sin commitear: se queda.", "Has uncommitted changes — will be kept.", "Tem mudanças sem commit: fica."),
+    ("attempts.sweep_locked", "Bloqueado con git worktree lock: se queda.", "Locked with git worktree lock — will be kept.", "Bloqueado com git worktree lock: fica."),
+    ("attempts.sweep_open", "Hay un panel abierto en su carpeta: se queda.", "A pane is open in its folder — will be kept.", "Há um painel aberto na pasta: fica."),
+    ("attempts.sweep_ok", "Quitar", "Remove", "Remover"),
+    ("attempts.swept", "{n} intentos viejos quitados", "{n} old attempts removed", "{n} tentativas antigas removidas"),
+    ("sysmetrics.attempts_tip", "Worktrees de «Mismo prompt a varios agentes» en {path}. Revisar lista los de {days} días o más y muestra los comandos antes de quitar nada.", "Worktrees from “Send same prompt to multiple agents” in {path}. Review lists those {days} days or older and shows the commands before removing anything.", "Worktrees de “Mesmo prompt para vários agentes” em {path}. Revisar lista as de {days} dias ou mais e mostra os comandos antes de remover algo."),
+    ("sysmetrics.review", "Revisar", "Review", "Revisar"),
     // Git y red en las tarjetas del sidebar (git_info_view.rs).
     ("git.branch", "Rama {b} de {repo}", "Branch {b} of {repo}", "Branch {b} de {repo}"),
     ("git.detached", "Sin rama (commit {sha})", "No branch (commit {sha})", "Sem branch (commit {sha})"),
@@ -1326,8 +1400,15 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("checkpoints.plan_undo_same", "el estado actual ya es el punto #{n}", "the current state is already checkpoint #{n}", "o estado atual já é o ponto #{n}"),
     ("checkpoints.plan_delete", "borrar lo que el punto no tenía", "delete what the checkpoint did not have", "apagar o que o ponto não tinha"),
     ("checkpoints.plan_write", "escribir los archivos del punto con un índice temporal (el tuyo no se toca)", "write the checkpoint files through a temporary index (yours is not touched)", "escrever os arquivos do ponto com um índice temporário (o seu não é tocado)"),
+    ("checkpoints.cli_usage", "uso: nictalope checkpoints prune [--all] [--dry-run]\n  poda los puntos según [checkpoints] keep y max_age_days en el repo de esta carpeta, o con --all en todos los repos donde nictalope guardó puntos", "usage: nictalope checkpoints prune [--all] [--dry-run]\n  prunes checkpoints by [checkpoints] keep and max_age_days in the repo of this folder, or with --all in every repo where nictalope saved checkpoints", "uso: nictalope checkpoints prune [--all] [--dry-run]\n  poda os pontos segundo [checkpoints] keep e max_age_days no repo desta pasta, ou com --all em todos os repos onde o nictalope salvou pontos"),
+    ("checkpoints.cli_no_repo", "esta carpeta no está en un repo de git", "this folder is not in a git repo", "esta pasta não está em um repo git"),
+    ("checkpoints.cli_no_repos", "nictalope todavía no guardó puntos en ningún repo.", "nictalope has not saved checkpoints in any repo yet.", "O nictalope ainda não salvou pontos em nenhum repo."),
+    ("checkpoints.cli_nothing", "{path}: nada que podar", "{path}: nothing to prune", "{path}: nada para podar"),
+    ("checkpoints.cli_would", "{path}: se borrarían {n} puntos", "{path}: would delete {n} checkpoints", "{path}: seriam apagados {n} pontos"),
+    ("checkpoints.cli_deleted", "{path}: {n} puntos borrados", "{path}: deleted {n} checkpoints", "{path}: {n} pontos apagados"),
     ("act.browser", "Navegador integrado (Playwright / localhost)", "Embedded browser (Playwright / localhost)", "Navegador integrado (Playwright / localhost)"),
     ("act.notes", "Notas y procesos", "Notes and runbooks", "Notas e processos"),
+    ("act.system_metrics", "Métricas y espacio (RAM, disco y tiempos)", "Metrics & storage (RAM, disk, and timings)", "Métricas e espaço (RAM, disco e tempos)"),
     ("cat.notes", "Notas", "Notes", "Notas"),
     ("browser.disabled", "El visor de navegador está apagado ([browser] enabled = false)", "The embedded browser is disabled ([browser] enabled = false)", "O navegador integrado está desativado ([browser] enabled = false)"),
     ("browser.back", "Atrás", "Back", "Voltar"),
@@ -1403,6 +1484,8 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("voice.speak_approvals", "Avisar por voz cuando un agente pida permiso", "Announce permission requests aloud", "Avisar por voz quando um agente pedir permissão"),
     ("voice.auto_send", "Enviar automáticamente al terminar de dictar", "Auto-send prompt when dictation finishes", "Enviar automaticamente ao terminar de ditar"),
     ("voice.mobile_hint", "En el celular, abre Voz desde la barra superior (requiere HTTPS, p. ej. tailscale serve --bg 7681).", "On mobile, open Voice from the top bar (requires HTTPS, e.g. tailscale serve --bg 7681).", "No celular, abra Voz na barra superior (requer HTTPS, ex. tailscale serve --bg 7681)."),
+    ("config.unknown_sections", "config.toml: no existe {names} y se ignora (¿un error de tipeo?)", "config.toml: {names} doesn't exist and is ignored (a typo?)", "config.toml: {names} não existe e é ignorada (erro de digitação?)"),
+    ("crash.notice", "Falló un proceso interno ({thread}): {msg}. El detalle quedó en crash.log", "An internal task failed ({thread}): {msg}. Details are in crash.log", "Um processo interno falhou ({thread}): {msg}. O detalhe está em crash.log"),
 ];
 
 #[cfg(test)]
@@ -1426,6 +1509,63 @@ mod tests {
             assert_eq!(vars(es), vars(en), "{k}: variables distintas en inglés");
             assert_eq!(vars(es), vars(pt), "{k}: variables distintas en portugués");
         }
+    }
+
+    /// Claves literales de `t("…")` / `tf("…")` en una línea (sin contar `set(`, `fit(`…).
+    fn literal_keys(line: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        for pat in ["t(\"", "tf(\""] {
+            let mut from = 0;
+            while let Some(i) = line[from..].find(pat) {
+                let start = from + i;
+                from = start + pat.len();
+                if line[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let Some(end) = line[from..].find('"') else { continue };
+                let key = &line[from..from + end];
+                let looks_like_key = key.contains('.')
+                    && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.');
+                if looks_like_key {
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
+
+    /// Una clave que falta no rompe nada: `t` la devuelve tal cual y la interfaz muestra «common.close».
+    /// Este test recorre `src/` y exige que toda clave literal exista en `MESSAGES`.
+    #[test]
+    fn every_key_used_in_the_code_exists() {
+        // Comillas escapadas para que este mismo archivo no cuente como uso de «a.b».
+        assert_eq!(literal_keys("x(t(\"a.b\"), tf(\"c.d\", &[]), set(\"e.f\"), t(\"no_dot\"))"), vec!["a.b", "c.d"]);
+        let mut missing = Vec::new();
+        let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    for key in literal_keys(line) {
+                        if !table().contains_key(key) {
+                            missing.push(format!("{}:{}: {key}", path.display(), n + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "claves sin traducción en MESSAGES:\n{}", missing.join("\n"));
     }
 
     #[test]

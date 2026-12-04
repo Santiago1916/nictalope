@@ -224,7 +224,7 @@ impl App {
         let total = self.ide.queue.iter().filter(|p| p.pane == pane).count();
         let name = self.display_name(pane);
         let c = &self.ui;
-        let (text, muted, accent, surface, bg) = (c.text, c.muted, c.accent, c.surface, c.bg);
+        let (text, muted, accent, surface) = (c.text, c.muted, c.accent, c.surface);
         let (green, red) = (self.theme.ansi[2], self.theme.ansi[1]);
         let mut decision = None;
 
@@ -237,10 +237,14 @@ impl App {
                 &tf(title, &[("agent", &name)]),
                 t("ide.hide"),
                 |ui| {
-                    ui.label(RichText::new(&f.path).size(12.5).monospace().color(accent));
-                    ui.label(RichText::new(format!("+{} −{}", f.added, f.removed)).size(11.5).monospace().color(muted));
+                    ui.label(RichText::new(&f.path).size(ui_kit::TEXT_LEAD).monospace().color(accent));
+                    ui.label(
+                        RichText::new(format!("+{} −{}", f.added, f.removed)).size(ui_kit::TEXT_SMALL).monospace().color(muted),
+                    );
                     if total > 1 {
-                        ui.label(RichText::new(tf("ide.queue", &[("n", &total.to_string())])).size(11.5).color(muted));
+                        ui.label(
+                            RichText::new(tf("ide.queue", &[("n", &total.to_string())])).size(ui_kit::TEXT_SMALL).color(muted),
+                        );
                     }
                 },
                 |ui| {
@@ -257,11 +261,13 @@ impl App {
                 kit.hint(ui, t("ide.hint"));
             },
             |ui| {
-                let ok = egui::Button::new(RichText::new(t("ide.accept")).size(13.0).color(bg)).fill(green);
+                let ok =
+                    egui::Button::new(RichText::new(t("ide.accept")).size(ui_kit::TEXT_BODY).color(crate::ui_kit::ink_on(green)))
+                        .fill(green);
                 if ui.add(ok).clicked() {
                     decision = Some(true);
                 }
-                let no = egui::Button::new(RichText::new(t("ide.reject")).size(13.0).color(text)).fill(surface);
+                let no = egui::Button::new(RichText::new(t("ide.reject")).size(ui_kit::TEXT_BODY).color(text)).fill(surface);
                 if ui.add(no).clicked() {
                     decision = Some(false);
                 }
@@ -315,7 +321,7 @@ impl App {
                 }
                 if f.truncated {
                     ui.add_space(ui_kit::SPACE_M);
-                    ui.label(RichText::new(t("review.truncated")).size(11.0).color(muted));
+                    ui.label(RichText::new(t("review.truncated")).size(ui_kit::TEXT_SMALL).color(muted));
                 }
                 ui.add_space(ui_kit::SPACE_XL);
             });
@@ -351,12 +357,16 @@ impl App {
             for (i, pane, file, added, removed) in &items {
                 ui.add_space(ui_kit::SPACE_S);
                 let label = format!("{} · {}", self.display_name(*pane), truncate(file, 34));
-                let r = ui.add(egui::Label::new(RichText::new(label).size(11.5).color(self.ui.text)).sense(Sense::click()));
+                let r = ui.add(
+                    egui::Label::new(RichText::new(label).size(ui_kit::TEXT_SMALL).color(self.ui.text)).sense(Sense::click()),
+                );
                 if r.on_hover_text(t("ide.card_open")).clicked() {
                     open = Some(*pane);
                 }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("+{added} −{removed}")).size(10.5).monospace().color(self.ui.muted));
+                    ui.label(
+                        RichText::new(format!("+{added} −{removed}")).size(ui_kit::TEXT_TINY).monospace().color(self.ui.muted),
+                    );
                     if ui.small_button(t("ide.accept")).clicked() {
                         answer = Some((*i, true));
                     }

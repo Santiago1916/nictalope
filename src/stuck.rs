@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use eframe::egui;
+use crate::waker::Waker;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -596,7 +596,7 @@ impl Drop for Monitor {
 }
 
 impl Monitor {
-    pub fn spawn(ctx: egui::Context) -> Monitor {
+    pub fn spawn(wake: Waker) -> Monitor {
         let shared: Arc<Mutex<Shared>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let (sh, st) = (shared.clone(), stop.clone());
@@ -622,7 +622,7 @@ impl Monitor {
                         && s.found != found
                     {
                         s.found = found;
-                        ctx.request_repaint();
+                        wake();
                     }
                     std::thread::sleep(POLL);
                 }

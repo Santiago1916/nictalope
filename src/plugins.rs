@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::mcp::McpServer;
+use crate::waker::Waker;
 
 pub const MANIFEST: &str = "plugin.toml";
 /// Eventos de plugins corriendo a la vez (lo demás se descarta: un agente que edita 200 archivos
@@ -350,7 +351,7 @@ pub fn dir() -> PathBuf {
 }
 
 fn approvals_path() -> PathBuf {
-    crate::config::data_dir().join("plugins-approved.json")
+    crate::paths::data_dir().join("plugins-approved.json")
 }
 
 /// Plugins aprobados: nombre → sha256 de su carpeta al aprobarlo.
@@ -926,7 +927,7 @@ type Segments = Arc<Mutex<Vec<(String, Option<String>)>>>;
 /// Plugins cargados y lo que corre en segundo plano (segmentos de estado, eventos).
 pub struct Runtime {
     pub list: Vec<Plugin>,
-    ctx: eframe::egui::Context,
+    wake: Waker,
     /// (plugin, texto) de cada segmento de la barra de estado, en orden.
     segments: Segments,
     /// Sube en cada recarga: los hilos de una generación anterior terminan solos.
@@ -967,12 +968,12 @@ pub enum TabOp {
 }
 
 impl Runtime {
-    pub fn new(ctx: eframe::egui::Context) -> Self {
-        let (watcher, rx) = watch(ctx.clone());
-        let files = crate::plugin_files::Watcher::new(ctx.clone());
+    pub fn new(wake: Waker) -> Self {
+        let (watcher, rx) = watch(wake.clone());
+        let files = crate::plugin_files::Watcher::new(wake.clone());
         Self {
             list: Vec::new(),
-            ctx,
+            wake,
             segments: Arc::default(),
             generation: Arc::default(),
             cwd: Arc::default(),
@@ -1037,8 +1038,8 @@ impl Runtime {
             *seg = slots.iter().map(|(p, _)| (p.id.clone(), None)).collect();
         }
         for (slot, (plugin, seg)) in slots.into_iter().enumerate() {
-            let (segments, gen_now, cwd, ctx) =
-                (self.segments.clone(), self.generation.clone(), self.cwd.clone(), self.ctx.clone());
+            let (segments, gen_now, cwd, wake) =
+                (self.segments.clone(), self.generation.clone(), self.cwd.clone(), self.wake.clone());
             let _ = std::thread::Builder::new().name(format!("plugin-{}", plugin.id)).spawn(move || {
                 let command = plugin.expand(&seg.command);
                 let env = plugin_env(&plugin, "status");
@@ -1054,7 +1055,7 @@ impl Runtime {
                         && entry.1 != out
                     {
                         entry.1 = out;
-                        ctx.request_repaint();
+                        wake();
                     }
                     // Se duerme en tramos cortos para terminar enseguida al recargar.
                     let until = Instant::now() + Duration::from_secs(seg.interval_secs);
@@ -1119,7 +1120,7 @@ fn plugin_env(p: &Plugin, event: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Observa la carpeta de plugins (recursiva) y el archivo de aprobaciones.
-fn watch(ctx: eframe::egui::Context) -> (Option<notify::RecommendedWatcher>, Receiver<()>) {
+fn watch(wake: Waker) -> (Option<notify::RecommendedWatcher>, Receiver<()>) {
     use notify::{RecursiveMode, Watcher};
     let (tx, rx) = mpsc::channel();
     let plugins = dir();
@@ -1131,7 +1132,7 @@ fn watch(ctx: eframe::egui::Context) -> (Option<notify::RecommendedWatcher>, Rec
             && ev.paths.iter().any(|p| p.starts_with(&p2) || p.file_name() == a2.file_name())
         {
             let _ = tx.send(());
-            ctx.request_repaint();
+            wake();
         }
     });
     let watcher = match watcher {
@@ -1285,7 +1286,7 @@ fn cli_add(src: &str, yes: bool) -> i32 {
     }
     let mut cloned = None;
     let source = if is_git_url(src) {
-        let tmp = crate::config::data_dir().join("plugins-tmp").join(uuid::Uuid::new_v4().simple().to_string());
+        let tmp = crate::paths::data_dir().join("plugins-tmp").join(uuid::Uuid::new_v4().simple().to_string());
         let _ = std::fs::create_dir_all(tmp.parent().unwrap_or(&tmp));
         println!("Clonando {src}…");
         let ok = std::process::Command::new("git")

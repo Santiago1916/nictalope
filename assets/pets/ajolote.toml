@@ -1,0 +1,151 @@
+# Ajolote: en 3/4 mirando a la derecha, mueve las branquias. 24x24, luz arriba a la izquierda.
+name = "ajolote"
+part_mode = "loop"
+part_fps = 4.0
+frame = '''
+........................
+........................
+...rr................rr.
+...rRr..............rRr.
+....rRr............rRr..
+.....qRR.DDDDDDDD.RRq...
+..rr..qRDlllbbbbsDRq..rr
+..rRRr.DllbbbbbbbsD.rRRr
+...qRRRDlbbbbbbbbsDRRRq.
+....qq.DbEEbbbbEEsD.qq..
+..rRr..DEHPEbbEHPED..rRr
+...qRRRDEPPEbbEPPEDRRRq.
+DD.....DbEEbbbbEEsD.....
+DlD....DCCMbbbbMCCD.....
+DllDD..DbbbMMMMbssD.....
+DlllbDDDDLLLLLLLsD......
+.DlbbllbDDDDDDDDD.......
+..DsbbbbbLLLLLLLsD......
+...DssbbsLLLLLLssD......
+....DDDDDDDDDDDDDD......
+...DsDbbD..DsDbbD.......
+...DsDbbD..DsDbbD.......
+...DsDbbbD.DsDbbbD......
+...DDDDDDD.DDDDDDD......
+'''
+
+[colors]
+D = "#9c3d5e"  # contorno
+l = "#ffd6e2"  # piel, luz
+b = "#ffb6cb"  # piel
+s = "#f08aa8"  # piel en sombra, patas
+L = "#ffe0ea"  # vientre
+R = "#e0457b"  # branquias
+r = "#f77fa6"  # branquias, luz
+q = "#b02f5e"  # branquias, sombra
+E = "#fff6f8"  # blanco del ojo
+P = "#1a1a1a"  # pupila
+H = "#ffffff"  # brillo
+C = "#ff7aa2"  # mejillas
+M = "#9c3d5e"  # boca
+m = "#b0284f"  # boca abierta
+
+[blink]
+at = 9
+rows = '''
+         bb    bb
+        bbbb  bbbb
+        DbbD  DbbD
+         DD    DD
+'''
+
+[yawn]
+at = 9
+rows = '''
+         bb    bb
+        bbbb  bbbb
+        DbbD  DbbD
+         DD    DD
+           MMMM
+          MmmmmM
+           MMMM
+'''
+
+[[walk]]
+at = 20
+rows = '''
+
+
+  Ds  D  bD.Db  D.
+  D       D.     .
+'''
+
+[[walk]]
+at = 20
+rows = '''
+
+
+
+   ..        .....
+'''
+
+[[walk]]
+at = 20
+rows = '''
+
+
+   .Db  D.Ds  D  bD
+   .     .D       D
+'''
+
+[[walk]]
+at = 20
+rows = '''
+
+
+
+     ..... ..
+'''
+
+[[part]]
+at = 1
+rows = '''
+   rr                rr
+    R                R
+   .r                r.
+    .                .
+  rr                  rr
+   RR                RR
+  .q                  q.
+   .q                q.
+  rRr                rRr
+  .qR                Rq.
+   ..                ..
+
+
+'''
+
+[[part]]
+at = 2
+rows = '''
+...rr................rr
+'''
+
+[[part]]
+at = 1
+rows = '''
+
+   .                  .
+
+   r                  r
+
+  ..                  ..
+   r                  r
+  rR                  Rr
+   q                  q
+  ..                  ..
+  rR                  Rr
+   q                  q
+
+'''
+
+[[part]]
+at = 2
+rows = '''
+...rr................rr
+'''

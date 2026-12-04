@@ -17,11 +17,11 @@ pub(super) struct GitSide {
 
 impl GitSide {
     pub(super) fn watcher_ports(&self, id: PaneId) -> Option<Vec<u16>> {
-        self.watcher.as_ref()?.get(id).map(|g| g.ports)
+        self.watcher.as_ref()?.get(id).map(|g| g.ports.clone())
     }
 
     pub(super) fn branch(&self, id: PaneId) -> Option<String> {
-        self.watcher.as_ref()?.get(id).and_then(|g| g.repo).and_then(|r| r.branch)
+        self.watcher.as_ref()?.get(id).and_then(|g| g.repo.as_ref()?.branch.clone())
     }
 }
 
@@ -44,7 +44,7 @@ impl App {
                 self.git.last_roots_at = Some(Instant::now());
                 let roots = crate::metrics::roots(&self.cfg);
                 if self.git.indexer.as_ref().is_none_or(|i| i.roots != roots) {
-                    self.git.indexer = Some(crate::metrics::shared_indexer(&self.cfg, &self.ctx));
+                    self.git.indexer = Some(crate::metrics::shared_indexer(&self.cfg, &self.wake));
                     self.git.last_reqs.clear();
                 }
             }
@@ -65,7 +65,7 @@ impl App {
         }
         let watcher = self.git.watcher.get_or_insert_with(|| {
             self.git.last_reqs.clear();
-            Watcher::spawn(self.ctx.clone())
+            Watcher::spawn(self.wake.clone())
         });
         if reqs != self.git.last_reqs {
             self.git.last_reqs = reqs.clone();
@@ -74,24 +74,15 @@ impl App {
         }
     }
 
-    /// Lo que hay que mostrar de un panel, filtrado por lo que está prendido en la config.
-    pub(super) fn git_of(&self, id: PaneId) -> Option<PaneGit> {
+    /// Lo que hay que mostrar de un panel, filtrado por lo que está prendido en la config. Shared
+    /// with the watcher (no copy) unless the config hides something it still carries.
+    pub(super) fn git_of(&self, id: PaneId) -> Option<Arc<PaneGit>> {
         let cfg = self.git_cfg();
-        let mut g = self.git.watcher.as_ref()?.get(id)?;
-        if !cfg.branch && !cfg.pr && !cfg.cost {
-            g.repo = None;
-        }
-        if !cfg.pr {
-            g.pr = None;
-            g.pr_cost = None;
-        }
-        if !cfg.ports {
-            g.ports.clear();
-        }
-        if !cfg.cost {
-            g.cost = None;
-            g.pr_cost = None;
-        }
+        let shared = self.git.watcher.as_ref()?.get(id)?;
+        let g = match visible_git(&shared, cfg) {
+            Some(filtered) => Arc::new(filtered),
+            None => shared,
+        };
         (!g.is_empty()).then_some(g)
     }
 
@@ -100,7 +91,7 @@ impl App {
     /// dividido de nictalope.
     pub(super) fn git_chips(&self, ui: &egui::Ui, rect: Rect, y: f32, id: PaneId, g: &PaneGit) -> Option<(PaneId, u16, bool)> {
         let mut open_in_panel: Option<(PaneId, u16, bool)> = None;
-        let font = FontId::proportional(10.0);
+        let font = FontId::proportional(ui_kit::TEXT_TINY);
         let left = rect.left() + 24.0;
         let right = rect.right() - 8.0;
         let top = rect.top() + y;
@@ -150,7 +141,7 @@ impl App {
         if let Some(pr) = &g.pr {
             let (mark, color) = match pr.checks {
                 Checks::Pass => (" ✓", self.ui.done),
-                Checks::Fail => (" ✗", ui_kit::FAIL_RED),
+                Checks::Fail => (" ✗", self.kit().danger),
                 Checks::Pending => (" ●", self.ui.working),
                 Checks::None => ("", self.ui.accent),
             };
@@ -237,4 +228,32 @@ impl App {
         }
         open_in_panel
     }
+}
+
+/// `g` without what `cfg` hides, or `None` if it already shows nothing hidden (right after a config
+/// change the watcher may still carry data from the previous one).
+fn visible_git(g: &PaneGit, cfg: &GitConfig) -> Option<PaneGit> {
+    let hide_repo = !cfg.branch && !cfg.pr && !cfg.cost && g.repo.is_some();
+    let hide_pr = !cfg.pr && (g.pr.is_some() || g.pr_cost.is_some());
+    let hide_ports = !cfg.ports && !g.ports.is_empty();
+    let hide_cost = !cfg.cost && (g.cost.is_some() || g.pr_cost.is_some());
+    if !(hide_repo || hide_pr || hide_ports || hide_cost) {
+        return None;
+    }
+    let mut g = g.clone();
+    if hide_repo {
+        g.repo = None;
+    }
+    if !cfg.pr {
+        g.pr = None;
+        g.pr_cost = None;
+    }
+    if !cfg.ports {
+        g.ports.clear();
+    }
+    if !cfg.cost {
+        g.cost = None;
+        g.pr_cost = None;
+    }
+    Some(g)
 }

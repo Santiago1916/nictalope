@@ -175,7 +175,7 @@ impl App {
         let visible_max = rows.iter().flat_map(|r| pi::find_markers(r)).filter_map(|m| m.number).max().unwrap_or(0);
         let key = session_key(p);
         let session = p.session_id.clone();
-        let base = pi::base_dir(&config::data_dir());
+        let base = pi::base_dir(&crate::paths::data_dir());
         let st = self.images.panes.entry(id).or_insert_with(|| PaneImages {
             store: Pasted::new(session),
             dir: pi::session_dir(&base, &key),
@@ -215,7 +215,7 @@ impl App {
             st.store.reset(session.map(str::to_string));
             st.tex.clear();
             if let Some(s) = session {
-                st.dir = pi::session_dir(&pi::base_dir(&config::data_dir()), s);
+                st.dir = pi::session_dir(&pi::base_dir(&crate::paths::data_dir()), s);
             }
         } else if st.store.session.is_none() {
             st.store.session = session.map(str::to_string);

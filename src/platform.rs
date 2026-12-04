@@ -5,6 +5,18 @@ use std::process::Command;
 
 pub const IS_MAC: bool = cfg!(target_os = "macos");
 
+/// Launches a process nobody waits on (opening a link, the editor, a notification) and reaps it on a
+/// short-lived thread. A `Child` dropped without `wait` stays as a zombie until the app exits, and an
+/// agent that notifies on every turn would pile up thousands of them over a long session.
+fn spawn_reaped(cmd: &mut Command) -> Option<u32> {
+    let mut child = cmd.spawn().ok()?;
+    let pid = child.id();
+    let _ = std::thread::Builder::new().name("nictalope-reap".into()).spawn(move || {
+        let _ = child.wait();
+    });
+    Some(pid)
+}
+
 /// System monospace fonts, in order of preference.
 pub fn mono_fonts() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
@@ -92,7 +104,7 @@ pub fn open(target: &str) {
     };
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(&safe).spawn();
+        spawn_reaped(Command::new("open").arg(&safe));
     }
     #[cfg(windows)]
     {
@@ -100,7 +112,7 @@ pub fn open(target: &str) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = Command::new("xdg-open").arg(&safe).spawn();
+        spawn_reaped(Command::new("xdg-open").arg(&safe));
     }
 }
 
@@ -113,7 +125,7 @@ pub fn open_at(path: &Path, line: Option<u32>, col: Option<u32>, editor: Option<
         let mut parts = tpl.split_whitespace().map(|p| p.replace("{file}", &file).replace("{line}", &l).replace("{col}", &c));
         if let Some(prog) = parts.next() {
             let prog = which(&prog).map(|p| p.to_string_lossy().to_string()).unwrap_or(prog);
-            let _ = Command::new(prog).args(parts).spawn();
+            spawn_reaped(Command::new(prog).args(parts));
             return;
         }
     }
@@ -125,7 +137,7 @@ pub fn open_at(path: &Path, line: Option<u32>, col: Option<u32>, editor: Option<
                 if goto {
                     cmd.arg("-g");
                 }
-                let _ = cmd.arg(target).spawn();
+                spawn_reaped(cmd.arg(target));
                 return;
             }
         }
@@ -159,13 +171,16 @@ fn editor_cli(bin: &str) -> Option<std::path::PathBuf> {
 
 /// Opens a text file in the system editor.
 pub fn open_text(path: &Path) {
-    let _ = if cfg!(target_os = "macos") {
-        Command::new("open").arg("-t").arg(path).spawn()
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg("-t");
+        c
     } else if cfg!(windows) {
-        Command::new("notepad").arg(path).spawn()
+        Command::new("notepad")
     } else {
-        Command::new("xdg-open").arg(path).spawn()
+        Command::new("xdg-open")
     };
+    spawn_reaped(cmd.arg(path));
 }
 
 /// Sanitizes outbound text (desktop notification, push): strips control characters and redacts
@@ -219,7 +234,7 @@ pub fn notify(title: &str, body: &str) {
         "linux"
     };
     let (program, args, envs) = notify_command(os, title, body);
-    let _ = Command::new(program).args(args).envs(envs).spawn();
+    spawn_reaped(Command::new(program).args(args).envs(envs));
 }
 
 /// Reads text from the clipboard (for Ctrl+Shift+V on Linux and Windows; macOS delivers it as an event).
@@ -461,6 +476,19 @@ mod tests {
         let s = tmp.to_string_lossy().into_owned();
         assert_eq!(sanitize_open_target(&s).as_deref(), Some(s.as_str()));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// A zombie still answers `kill(pid, 0)`; once reaped the pid stops existing.
+    #[cfg(unix)]
+    #[test]
+    fn detached_processes_are_reaped() {
+        let pid = spawn_reaped(&mut Command::new("true")).expect("spawn true");
+        let gone = (0..300).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            // SAFETY: signal 0 only checks that the pid exists; nothing is sent.
+            unsafe { libc::kill(pid as libc::pid_t, 0) != 0 }
+        });
+        assert!(gone, "el proceso {pid} quedó como zombi");
     }
 
     /// End-to-end check: `osascript` returns the argument verbatim without evaluating it.

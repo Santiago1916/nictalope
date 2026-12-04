@@ -1,0 +1,125 @@
+# Pulpo: de frente sobre sus tentáculos. 24x24, luz arriba a la izquierda.
+name = "pulpo"
+part_mode = "loop"
+part_fps = 4.0
+frame = '''
+........DDDDDDDD........
+......DDLLLBBFFFDD......
+.....DLLLBBBBBBFFFD.....
+....DLLBBBBBBBBBBFFD....
+...DLLBBBBBBBBBBBBFFD...
+...DLBBBBBBBBBBBBBBFD...
+..DLBBBBEEBBBBEEBBBBFD..
+..DLBBBEHPEBBEHPEBBBFD..
+..DLBBBEPPEBBEPPEBBBFD..
+..DLBBBEPPEBBEPPEBBBFD..
+..DLBBBBEEBBBBEEBBBBFD..
+..DBBCCBBBMBBMBBBCCBBD..
+..DBBBBBBBBMMBBBBBBBBD..
+..DFBBBBBBBBBBBBBBBBFD..
+.DBBFBBBFBBFFBBFBBBFBBD.
+DLBDDLBDDLBDDBFDDBFDDBFD
+DLD.DLBD.DLBBFD.DBFD.DFD
+DLD.DLBD.DLBBFD.DBFD.DFD
+DLBD.DLD.DLBBFD.DFD.DBFD
+.DLD.DLD.DLBBFD.DFD.DFD.
+..D..DLD.DLBBFD.DFD..D..
+.....DLBD.DLFD.DBFD.....
+....DLBBD.DLFD.DBBFD....
+....DDDD..DDDD..DDDD....
+'''
+
+[colors]
+D = "#3a1650"  # contorno
+L = "#e0b3f5"  # luz
+B = "#b06ad6"  # piel
+F = "#8a4bb0"  # sombra
+E = "#fbf4ff"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+C = "#ff8fc0"  # mejillas
+M = "#3a1650"  # boca
+m = "#ff6f9f"  # boca abierta
+
+[blink]
+at = 6
+rows = '''
+        BB    BB
+       BBBB  BBBB
+       DBBD  DBBD
+       BDDB  BDDB
+        BB    BB
+'''
+
+[yawn]
+at = 6
+rows = '''
+        BB    BB
+       BBBB  BBBB
+       DBBD  DBBD
+       BDDB  BDDB
+        BB    BB
+           MM
+          MmmM
+           MM
+'''
+
+[[walk]]
+at = 20
+rows = '''
+       BD
+    DLB
+     DDD.
+    ....
+'''
+
+[[walk]]
+at = 21
+rows = '''
+.....DLBD.DLFD.DBFD
+'''
+
+[[walk]]
+at = 20
+rows = '''
+               DB
+                 BFD
+               .DDD
+                ....
+'''
+
+[[walk]]
+at = 21
+rows = '''
+.....DLBD.DLFD.DBFD
+'''
+
+[[part]]
+at = 17
+rows = '''
+                    D
+  D.                 F
+DLD.                .D
+ D.                  .
+'''
+
+[[part]]
+at = 18
+rows = '''
+                     F
+'''
+
+[[part]]
+at = 17
+rows = '''
+   D
+  L                 .D
+  D.                .DFD
+  .                  .D
+'''
+
+[[part]]
+at = 18
+rows = '''
+                     F
+'''

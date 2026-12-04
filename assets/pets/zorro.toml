@@ -1,0 +1,137 @@
+# Zorro rojo: 24x24 en 3/4 mirando a la derecha, cola tupida con punta blanca que se menea.
+name = "zorro"
+floats = false
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+..........D..........D..
+..DD.....DkD........DkD.
+.DWWD....DkkD......DkkD.
+DWWWWD...DLWOD....DOWSD.
+DWWWWwD..DLWWODDDDOWWSD.
+DLOWWwD..DLOWOOOOOOWOSD.
+DLOOOOD..DLODDOOOODDOSD.
+DLOOOSD..DLDEEDOODEEDSD.
+DLOOOSD.DLOEHPEOOEHPEOSD
+DLOOOSD.DLOEPPEOOEPPEOSD
+DLOOSSD.DWWOEEOOOOEEOWwD
+.DLOSSD.DWWWOWWNNWWOWWwD
+..DOOSDDDDWWWWDWWDWWWwD.
+...DLLLLLLLLwWWDDWWwDD..
+..DLOOOOOOOOOwwwwwwSD...
+..DLOOOOOOOOOWWWWWwSD...
+..DOOOOOOOOOOOWWWwSSD...
+..DSOOOOOOOOOOOwwSSSD...
+...DSSSSSSSSSSSSSSSSD...
+...DLODSSDDDDLODSSDD....
+...DLODSSD..DLODSSD.....
+...DkkDKKD..DkkDKKD.....
+...DkkDKKD..DkkDKKD.....
+....DD.DD....DD.DD......
+'''
+
+[colors]
+D = "#3a1f0f"  # contorno
+L = "#ffb46a"  # pelaje con luz
+O = "#ff8c3b"  # pelaje
+S = "#cc5f24"  # pelaje en sombra
+W = "#fff3e6"  # blanco
+w = "#e3cdb8"  # blanco en sombra
+k = "#6e4128"  # patas y orejas oscuras
+K = "#4a2a17"  # patas lejanas
+E = "#ffd36b"  # ojo (iris ámbar)
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+N = "#111111"  # nariz
+m = "#7a2a22"  # boca abierta
+t = "#ff8f8f"  # lengua
+
+[blink]
+at = 6
+rows = '''
+            OO    OO
+           OOOO  OOOO
+           DOOD  DOOD
+           ODDO  ODDO
+            OO    OO
+'''
+
+[yawn]
+at = 6
+rows = '''
+            OO    OO
+           OOOO  OOOO
+           SDDS  SDDS
+           OOOO  OOOO
+            OO    OO
+
+               DD
+             DmmmmD
+             DmttmD
+              DDDD
+'''
+
+[[walk]]
+at = 21
+rows = '''
+   .D kDD. Dk D.D KD
+   .D kDD. Dk D.D KD
+    . D .   D . . D
+'''
+
+[[walk]]
+at = 20
+rows = '''
+       KK    kk
+
+       DD.  .DD
+       ..    ..
+'''
+
+[[walk]]
+at = 21
+rows = '''
+  Dk D.D KD .D kDD.
+  Dk D.D KD .D kDD.
+   D . . D   . D .
+'''
+
+[[walk]]
+at = 20
+rows = '''
+    kk          KK
+
+   .DD          DD.
+    ..          ..
+'''
+
+[[part]]
+at = 1
+rows = '''
+  . D
+ .D WD
+.D   WD
+.D   WwD
+.DLO WwD
+'''
+
+[[part]]
+at = 1
+rows = '''
+  ..DD
+ ..DWWD
+..D  WWD
+..D  WWwD
+.DLO WwD
+.DL   OD
+.DL  OSD
+'''
+
+[[part]]
+at = 1
+rows = '''
+  . D
+ .D WD
+.D   WD
+.D   WwD
+'''

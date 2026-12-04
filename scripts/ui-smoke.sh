@@ -53,19 +53,35 @@ done
 SHOT_PY=$(native "$ROOT/scripts/ui-shot.py")
 
 # ------------------------------------------------------------------ escenarios
-# nombre | descripción | variables (separadas por `;`). Todos teclean lo mismo en el panel, así la
-# captura del arranque sirve de referencia: cada escenario tiene que cambiar la pantalla.
+# nombre | descripción | variables (separadas por `;`) | config extra, opcional (TOML que se agrega al
+# config base solo en ese escenario, `\n` = salto de línea; sin repetir tablas del base). Todos teclean
+# lo mismo en el panel, así la captura del arranque sirve de referencia: cada escenario tiene que
+# cambiar la pantalla.
+# Los paneles acoplados (Navegador, Notas, Métricas de sistema) se abren con los atajos ctrl+alt+… del
+# [keys] del config base, todos en el mismo cuadro: varios `at:x:y` en un cuadro solo registran el último.
+DOCK="NICTALOPE_DEMO_INPUT_MS=2500;NICTALOPE_DEMO_INPUT"
+BROWSER_BOTTOM="[browser]\ndock = 'bottom'"
+ALL_PETS="[pet]\nkinds = ['buho', 'gato', 'zorro', 'fantasma', 'robot', 'perro', 'pinguino', 'rana', 'pulpo', 'capibara', 'ajolote', 'mapache', 'dragon', 'conejo', 'panda', 'tortuga', 'abeja']"
 SCENARIOS=(
     "arranque|Arranque con un panel y texto|"
     "paleta|Paleta de comandos (⌘P)|NICTALOPE_DEMO_INPUT=$PALETTE_KEY;NICTALOPE_DEMO_INPUT_MS=2500"
     "ajustes-diseno|Ajustes: Diseño|NICTALOPE_DEMO_SETTINGS=design;NICTALOPE_DEMO_SETTINGS_MS=2500"
     "ajustes-distribucion|Ajustes: Distribución|NICTALOPE_DEMO_SETTINGS=layout;NICTALOPE_DEMO_SETTINGS_MS=2500"
     "bienvenida|Bienvenida: paso de diseño con vista previa|NICTALOPE_WELCOME=1;NICTALOPE_DEMO_WELCOME=design:hover=paper"
+    "demo-permiso|Agente de demostración pidiendo permiso|NICTALOPE_TYPE=;NICTALOPE_WELCOME=1;NICTALOPE_DEMO_WELCOME=start:demo;NICTALOPE_SHOT_DELAY_MS=9500"
+    "mascotas|Las 17 mascotas y su tarjeta (como con el cursor encima)|NICTALOPE_DEMO_PET_CARD=1|$ALL_PETS"
     "lector|Lector de la respuesta|NICTALOPE_DEMO_READER=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=reader;NICTALOPE_DEMO_ACTION_MS=3000"
     "metricas|Métricas de uso|NICTALOPE_DEMO_ACTION=metrics;NICTALOPE_DEMO_ACTION_MS=3000"
     "vuelo|Grabadora de vuelo|NICTALOPE_DEMO_FLIGHT=@TRANSCRIPT@;NICTALOPE_DEMO_ACTION=flight;NICTALOPE_DEMO_ACTION_MS=3000"
+    "intentos-viejos|Limpiar intentos viejos: la confirmación con un worktree y una rama sueltos|NICTALOPE_DEMO_ATTEMPTS=sweep:0;NICTALOPE_DEMO_ATTEMPTS_MS=3000"
     "revision|Revisión del diff con un comentario|NICTALOPE_DEMO_ACTION=review:src/carrito.rs:3:¿Y si la lista viene vacía?;NICTALOPE_DEMO_ACTION_MS=3500"
     "split|Vista dividida con dos paneles|NICTALOPE_DEMO_ARRANGE=1;NICTALOPE_DEMO_SECOND=echo panel derecho"
+    "navegador-notas|Navegador y después Notas (pestañas del inspector derecho)|$DOCK=ctrl+alt+b,ctrl+alt+n"
+    "notas-navegador|Notas y después Navegador|$DOCK=ctrl+alt+n,ctrl+alt+b"
+    "sys-notas|Métricas de sistema y Notas|$DOCK=ctrl+alt+m,ctrl+alt+n"
+    "sys-navegador-notas|Métricas de sistema, Navegador y Notas|$DOCK=ctrl+alt+m,ctrl+alt+b,ctrl+alt+n"
+    "abajo-notas|Navegador acoplado abajo y Notas|$DOCK=ctrl+alt+b,ctrl+alt+n|$BROWSER_BOTTOM"
+    "abajo-sys|Navegador acoplado abajo y Métricas de sistema|$DOCK=ctrl+alt+b,ctrl+alt+m|$BROWSER_BOTTOM"
 )
 if [[ $LIST == 1 ]]; then
     for s in "${SCENARIOS[@]}"; do IFS='|' read -r n d _ <<<"$s"; printf '%-22s %s\n' "$n" "$d"; done
@@ -105,6 +121,9 @@ git -C "$REPO_GIT" config commit.gpgsign false
 printf '# carrito\n\nDemo de nictalope.\n' >"$REPO/README.md"
 printf 'pub fn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n}\n' >"$REPO/src/carrito.rs"
 git -C "$REPO_GIT" add -A && git -C "$REPO_GIT" commit -qm "carrito inicial"
+# Un intento olvidado (worktree en `carrito-intentos` y su rama) y una rama de intento suelta.
+git -C "$REPO_GIT" worktree add -q "$(native "$WORK/carrito-intentos/cupon-1")" -b intento/cupon-1
+git -C "$REPO_GIT" branch intento/envio-2
 printf 'const ENVIO: u32 = 5;\n\npub fn total(items: &[u32]) -> u32 {\n    items.iter().sum::<u32>() + ENVIO\n}\n' >"$REPO/src/carrito.rs"
 printf 'pub fn aplicar_cupon(total: u32, pct: u32) -> u32 {\n    total - total * pct / 100\n}\n' >"$REPO/src/descuentos.rs"
 
@@ -132,6 +151,12 @@ enabled = false
 [metrics]
 home = false
 dirs = ['$(native "$CLAUDE_DIR")']
+# Atajos de los escenarios de paneles acoplados: los de fábrica llevan ⌘, que fuera de macOS se vuelve
+# Ctrl+Shift(+Alt) y no coincide con lo que inyecta NICTALOPE_DEMO_INPUT.
+[keys]
+browser = "ctrl+alt+b"
+notes = "ctrl+alt+n"
+system_metrics = "ctrl+alt+m"
 [[profiles]]
 name = "demo"
 default = true
@@ -145,11 +170,15 @@ ROWS=()
 BASELINE=""
 
 run_case() {
-    local name=$1 desc=$2 vars=$3
-    local data="$WORK/data-$name" shot="$WORK/shots/$name.bmp" log="$OUT/$name.log"
+    local name=$1 desc=$2 vars=$3 conf=$4
+    local data="$WORK/data-$name" shot="$WORK/shots/$name.bmp" log="$OUT/$name.log" config=$CONFIG
     mkdir -p "$data"
+    if [[ -n "$conf" ]]; then
+        config="$WORK/config-$name.toml"
+        { cat "$CONFIG"; printf '%b\n' "$conf"; } >"$config"
+    fi
     local envs=(
-        "NICTALOPE_CONFIG=$(native "$CONFIG")"
+        "NICTALOPE_CONFIG=$(native "$config")"
         "NICTALOPE_DATA_DIR=$(native "$data")"
         "NICTALOPE_CWD=$(native "$REPO")"
         "NICTALOPE_TYPE=echo hola desde nictalope\\n"
@@ -219,9 +248,9 @@ run_case() {
 echo "ui-smoke: $BIN"
 echo "ui-smoke: capturas en $OUT (captura a los $DELAY ms)"
 for s in "${SCENARIOS[@]}"; do
-    IFS='|' read -r name desc vars <<<"$s"
+    IFS='|' read -r name desc vars conf <<<"$s"
     [[ -n "$ONLY" && "$ONLY" != *",$name,"* ]] && continue
-    run_case "$name" "$desc" "$vars"
+    run_case "$name" "$desc" "$vars" "$conf"
 done
 
 {

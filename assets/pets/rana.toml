@@ -1,0 +1,127 @@
+# Rana: sentada de frente, infla el saco vocal. 24x24, luz arriba a la izquierda.
+name = "rana"
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+........................
+....DDDD........DDDD....
+...DgGGGD......DGGGFD...
+..DgEEEEGD....DGEEEEFD..
+..DEEHPEEDDDDDDEEHPEED..
+..DEEPPEEDggFFDEEPPEED..
+.DgGEEEEGGGGGGGGEEEEGFD.
+.DgGGGGGGGGGGGGGGGGGGFD.
+.DgGGGGGGGGGGGGGGGGGGFD.
+.DGDCCGGGGGGGGGGGGCCDGD.
+.DGGDDDDDDDDDDDDDDDDGGD.
+.DGGGGLLLLLLLLLLLLGGGGD.
+..DGGGLLLLLLLLLLLLGGGD..
+.DDDGGLLLLLLLLLLLLGGDDD.
+DggGDGGLLLLLLLLLLGGDGFFD
+DgGGDgGLLLLLLLLLLGFDGGFD
+DgGGDgGLLLLLLLLLLGFDGGFD
+DGGGDgGlLLLLLLLLlGFDGGGD
+DGGFDgGllLLLLLLllGFDFGGD
+DGFFDgGDllllllllDGFDFFGD
+.DFFDgGDDDDDDDDDDGFDFFD.
+..DDDgGD........DGFDDD..
+.DFFDgGGD......DGGFDFFD.
+DFFFDgGgGD....DGFGFDFFFD
+'''
+
+[colors]
+D = "#123b16"  # contorno
+g = "#8ee07a"  # piel, luz
+G = "#5cc45a"  # piel
+F = "#3f9a3f"  # piel en sombra, patas
+L = "#c8eba0"  # vientre
+l = "#9fcf7f"  # vientre en sombra
+v = "#eef8d8"  # saco vocal inflado
+w = "#fbfff2"  # saco vocal, brillo
+E = "#f4f7d0"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+C = "#ff9db5"  # mejillas
+m = "#a83250"  # boca abierta
+
+[blink]
+at = 3
+rows = '''
+    gGGG        gGGG
+   DGGGGD      DGGGGD
+   GDDDDG      GDDDDG
+    GGGG        GGGG
+'''
+
+[yawn]
+at = 3
+rows = '''
+    gGGG        gGGG
+   DGGGGD      DGGGGD
+   GDDDDG      GDDDDG
+    GGGG        GGGG
+
+
+
+
+     DmmmmmmmmmmmmD
+      DmmmCCCCmmmD
+        DDDDDDDD
+'''
+
+[[walk]]
+at = 20
+rows = '''
+       gG
+     DD D            FD
+    .....             FD
+    ......          ....
+'''
+
+[[walk]]
+at = 20
+rows = '''
+.DFFDgGDDDDDDDDDDGFDFFD
+'''
+
+[[walk]]
+at = 20
+rows = '''
+               GF
+ DF            D DD
+DF             .....
+....          ......
+'''
+
+[[walk]]
+at = 20
+rows = '''
+.DFFDgGDDDDDDDDDDGFDFFD
+'''
+
+[[part]]
+at = 11
+rows = '''
+       vvvvvvvvvv
+       lvvvvvvvvl
+        DllllllD
+'''
+
+[[part]]
+at = 11
+rows = '''
+      vvvvvvvvvvvv
+     DvwwvvvvvvvvvD
+     DvwvvvvvvvvvlD
+     DvvvvvvvvvvllD
+      DlvvvvvvvllD
+       DDllllllDD
+'''
+
+[[part]]
+at = 11
+rows = '''
+       vvvvvvvvvv
+       lvvvvvvvvl
+        DllllllD
+'''

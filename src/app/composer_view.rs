@@ -160,23 +160,27 @@ impl App {
                                 if kit.dismiss_button(ui, t("compose.close")) {
                                     close = true;
                                 }
-                                ui.menu_button(RichText::new(t("compose.history")).size(11.5).color(muted), |ui| {
+                                ui.menu_button(RichText::new(t("compose.history")).size(ui_kit::TEXT_BODY).color(muted), |ui| {
                                     ui.set_max_width(460.0);
                                     if history.is_empty() {
-                                        ui.label(RichText::new(t("compose.history_empty")).size(11.5).color(muted));
+                                        ui.label(RichText::new(t("compose.history_empty")).size(ui_kit::TEXT_BODY).color(muted));
                                     }
                                     for h in &history {
                                         let first = h.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-                                        if ui.button(RichText::new(truncate(first, 70)).size(12.0)).on_hover_text(h).clicked() {
+                                        if ui
+                                            .button(RichText::new(truncate(first, 70)).size(ui_kit::TEXT_BODY))
+                                            .on_hover_text(h)
+                                            .clicked()
+                                        {
                                             replace = Some(h.clone());
                                             ui.close();
                                         }
                                     }
                                 });
-                                ui.menu_button(RichText::new(t("compose.library")).size(11.5).color(muted), |ui| {
+                                ui.menu_button(RichText::new(t("compose.library")).size(ui_kit::TEXT_BODY).color(muted), |ui| {
                                     ui.set_max_width(460.0);
                                     if c.library.is_empty() {
-                                        ui.label(RichText::new(t("compose.library_empty")).size(11.5).color(muted));
+                                        ui.label(RichText::new(t("compose.library_empty")).size(ui_kit::TEXT_BODY).color(muted));
                                     }
                                     let mut last = None;
                                     for s in &c.library {
@@ -188,13 +192,13 @@ impl App {
                                                 Source::Project => t("compose.project_cmds"),
                                                 Source::User => t("compose.user_cmds"),
                                             };
-                                            ui.label(RichText::new(head).size(10.5).color(muted));
+                                            ui.label(RichText::new(head).size(ui_kit::TEXT_TINY).color(muted));
                                         }
                                         let label = match s.source {
                                             Source::Mine | Source::Plugin => s.name.clone(),
                                             _ => format!("/{}", s.name),
                                         };
-                                        let r = ui.button(RichText::new(label).size(12.0));
+                                        let r = ui.button(RichText::new(label).size(ui_kit::TEXT_BODY));
                                         let r = if s.description.is_empty() { r } else { r.on_hover_text(&s.description) };
                                         if r.clicked() {
                                             insert = Some(s.insertion());
@@ -202,7 +206,7 @@ impl App {
                                         }
                                     }
                                     ui.separator();
-                                    if ui.button(RichText::new(t("compose.open_dir")).size(11.5)).clicked() {
+                                    if ui.button(RichText::new(t("compose.open_dir")).size(ui_kit::TEXT_BODY)).clicked() {
                                         open_dir = true;
                                         ui.close();
                                     }
@@ -214,7 +218,7 @@ impl App {
                         let out = egui::TextEdit::multiline(&mut c.text)
                             .id(text_id)
                             .hint_text(t("compose.hint"))
-                            .font(FontId::proportional(13.5))
+                            .font(FontId::proportional(ui_kit::TEXT_BODY))
                             .desired_rows(5)
                             .desired_width(f32::INFINITY)
                             .lock_focus(true)
@@ -230,14 +234,17 @@ impl App {
                                 ui.set_width(ui.available_width());
                                 for (i, m) in matches.iter().enumerate() {
                                     let sel = i == c.pick;
-                                    let r = ui.selectable_label(sel, RichText::new(format!("@{m}")).monospace().size(12.0));
+                                    let r = ui.selectable_label(
+                                        sel,
+                                        RichText::new(format!("@{m}")).monospace().size(ui_kit::TEXT_BODY),
+                                    );
                                     if r.clicked() {
                                         click_mention = Some(i);
                                     }
                                 }
                             });
                         } else if mention.is_some() && c.cwd.is_some() {
-                            ui.label(RichText::new(t("compose.no_files")).size(11.0).color(muted));
+                            ui.label(RichText::new(t("compose.no_files")).size(ui_kit::TEXT_SMALL).color(muted));
                         }
 
                         ui.add_space(ui_kit::SPACE_M);
@@ -254,25 +261,26 @@ impl App {
                                         r.request_focus();
                                     }
                                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                                    if ui.button(RichText::new(t("compose.save")).size(12.0)).clicked() || enter {
+                                    if ui.button(RichText::new(t("compose.save")).size(ui_kit::TEXT_BODY)).clicked() || enter {
                                         save_now = true;
                                     }
-                                    if ui.button(RichText::new(t("review.cancel")).size(12.0)).clicked() {
+                                    if ui.button(RichText::new(t("review.cancel")).size(ui_kit::TEXT_BODY)).clicked() {
                                         c.saving = None;
                                     }
                                 }
                                 None => {
-                                    ui.label(RichText::new(t("compose.keys")).size(11.0).color(muted));
+                                    ui.label(RichText::new(t("compose.keys")).size(ui_kit::TEXT_SMALL).color(muted));
                                 }
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let has = !c.text.trim().is_empty();
-                                let btn = egui::Button::new(RichText::new(t("compose.send")).size(12.5).color(if has {
-                                    bg
-                                } else {
-                                    muted
-                                }))
-                                .fill(if has { accent } else { surface });
+                                let btn =
+                                    egui::Button::new(RichText::new(t("compose.send")).size(ui_kit::TEXT_LEAD).color(if has {
+                                        bg
+                                    } else {
+                                        muted
+                                    }))
+                                    .fill(if has { accent } else { surface });
                                 if ui.add_enabled(has, btn).clicked() {
                                     send = true;
                                 }
@@ -280,7 +288,9 @@ impl App {
                                     && ui
                                         .add_enabled(
                                             has,
-                                            egui::Button::new(RichText::new(format!("{}  ⌘⇧⏎", t("compose.queue"))).size(12.0)),
+                                            egui::Button::new(
+                                                RichText::new(format!("{}  ⌘⇧⏎", t("compose.queue"))).size(ui_kit::TEXT_BODY),
+                                            ),
                                         )
                                         .on_hover_text(tf("compose.queue_hint", &[("agent", &name)]))
                                         .clicked()
@@ -290,20 +300,23 @@ impl App {
                                 if queued > 0 {
                                     ui.label(
                                         RichText::new(tf("compose.queued", &[("n", &queued.to_string())]))
-                                            .size(10.5)
+                                            .size(ui_kit::TEXT_TINY)
                                             .color(accent),
                                     );
                                 }
                                 if c.saving.is_none()
                                     && ui
-                                        .add_enabled(has, egui::Button::new(RichText::new(t("compose.save_btn")).size(12.0)))
+                                        .add_enabled(
+                                            has,
+                                            egui::Button::new(RichText::new(t("compose.save_btn")).size(ui_kit::TEXT_BODY)),
+                                        )
                                         .clicked()
                                 {
                                     c.saving = Some(String::new());
                                 }
                                 let n = c.text.chars().count();
                                 if n > 0 {
-                                    ui.label(RichText::new(n.to_string()).size(10.5).color(muted));
+                                    ui.label(RichText::new(n.to_string()).size(ui_kit::TEXT_TINY).color(muted));
                                 }
                             });
                         });

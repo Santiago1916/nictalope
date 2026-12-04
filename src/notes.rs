@@ -80,7 +80,7 @@ pub fn project_notes_dir(root: &Path) -> PathBuf {
     hasher.update(canon.to_string_lossy().as_bytes());
     let digest = hasher.finalize();
     let short_hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    config::data_dir().join("notes").join(format!("{name}-{short_hex}"))
+    crate::paths::data_dir().join("notes").join(format!("{name}-{short_hex}"))
 }
 
 pub fn repo_shared_notes_dir(root: &Path) -> PathBuf {
@@ -173,11 +173,29 @@ pub fn create_note(title: &str, scope: NoteScope, cwd: Option<&Path>) -> Result<
     Ok(candidate)
 }
 
+/// Saves a note atomically: the text goes to a temporary file next to it that is then renamed over
+/// the note, so a crash or a full disk never leaves it half written. A note that is a link is
+/// written where the link points, and an existing note keeps its permissions.
 pub fn save_note(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(path, content).map_err(|e| e.to_string())
+    use std::io::Write;
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let parent = target.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "nota".into());
+    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        if let Ok(meta) = std::fs::metadata(&target) {
+            std::fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        std::fs::rename(&tmp, &target)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 /// Extrae las tareas `- [ ]` / `- [x]` (fuera de bloques de código) para poder marcarlas con un clic.
@@ -266,6 +284,36 @@ pub fn extract_code_blocks(markdown: &str) -> Vec<CodeSnippet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_are_saved_whole_and_keep_their_permissions() {
+        let dir = std::env::temp_dir().join(format!("nictalope-notes-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let note = dir.join("deploy.md");
+        save_note(&note, "# uno\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "# uno\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        save_note(&note, "# dos\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "# dos\n");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "no temporary file left behind: {left:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&note).unwrap().permissions().mode() & 0o777, 0o600);
+            // A note that is a link is written where it points; the link stays a link.
+            let link = dir.join("link.md");
+            std::os::unix::fs::symlink(&note, &link).unwrap();
+            save_note(&link, "# tres\n").unwrap();
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read_to_string(&note).unwrap(), "# tres\n");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tasks_and_toggle_preserve_markdown_and_ignore_fences() {

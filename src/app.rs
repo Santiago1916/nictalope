@@ -18,6 +18,7 @@ use egui::{
 use crate::config::{self, Config, hex};
 use crate::finder::{self, Found, HintResult, Hints, Kind, Patterns, Search};
 use crate::i18n::{self, Lang, t, tf};
+use crate::job::{Job, Poll};
 use crate::keys::{Action, Combo, parse_list};
 use crate::layout::{
     Dir, Divider, Node, PaneId, Tab, Zone, attach_node_to_active, attach_tab, detach_pane_from_tabs, reorder_tabs,
@@ -27,7 +28,7 @@ use crate::pane::{Mark, Pane, Status, Theme, View};
 use crate::pet::{self, Mood, Pet};
 use crate::platform::{self, IS_MAC};
 use crate::profiles;
-use crate::sessions::{self, PaneProc, Snapshot, Target, Targets};
+use crate::sessions::{self, PaneProc, Target, Targets};
 use crate::state::{self, SavedNode, State};
 use crate::themes;
 use crate::tips::{TIPS, TipAction};
@@ -49,6 +50,7 @@ mod composer_view;
 mod daemon_view;
 mod dev_view;
 mod distribution_view;
+mod feature;
 mod flight_view;
 mod git_info_view;
 mod helpers;
@@ -87,11 +89,12 @@ mod verify_view;
 mod voice_view;
 mod welcome_view;
 mod workflow_view;
+mod workspace_view;
 
 use dev_view::has_demo_env;
 use helpers::{
-    build_keymap, clean_title, fmt_age, hyperlink_at, install_fonts, is_shell, leaves, lift, luminance, notify_done, short_path,
-    spawn_bg_watcher, truncate, until,
+    build_keymap, clean_title, fit_tail, fmt_age, folder_name, hyperlink_at, install_fonts, is_shell, leaves, lift, luminance,
+    notify_done, short_path, spawn_bg_watcher, text_width, truncate, until,
 };
 pub use helpers::{fmt_tokens, write_bmp};
 
@@ -142,12 +145,15 @@ struct Ui {
 impl Ui {
     fn from_config(cfg: &Config) -> Self {
         let c = &cfg.colors;
+        let (bg, surface) = (hex(&c.ui_background), hex(&c.ui_surface));
         Self {
-            bg: hex(&c.ui_background),
-            chrome: crate::translucency::chrome_fill(hex(&c.ui_background), &cfg.window),
-            surface: hex(&c.ui_surface),
+            bg,
+            chrome: crate::translucency::chrome_fill(bg, &cfg.window),
+            surface,
             text: hex(&c.ui_text),
-            muted: hex(&c.ui_muted),
+            // El texto secundario de varios temas (el color de comentarios: nord, dracula, tokyo-night…)
+            // quedaba en 2:1 sobre las tarjetas; se aclara u oscurece lo justo para leerse.
+            muted: crate::ui_kit::readable_on(hex(&c.ui_muted), &[bg, surface], crate::ui_kit::MIN_TEXT_CONTRAST),
             accent: hex(&c.accent),
             working: hex(&c.working),
             waiting: hex(&c.waiting),
@@ -158,6 +164,8 @@ impl Ui {
 
 pub struct App {
     ctx: egui::Context,
+    /// Asks for a frame; what background threads get instead of the egui context.
+    wake: crate::waker::Waker,
     cfg: Config,
     theme: Theme,
     ui: Ui,
@@ -174,7 +182,11 @@ pub struct App {
     cfg_rx: Receiver<()>,
     _watcher: Option<notify::RecommendedWatcher>,
     targets: Targets,
-    mon_rx: Receiver<Snapshot>,
+    /// The process monitor's latest snapshot (see `sessions::Latest`).
+    mon_slot: sessions::Latest,
+    /// When `sync_targets` last ran, and for which panes.
+    targets_at: Option<Instant>,
+    targets_ids: Vec<PaneId>,
     procs: HashMap<PaneId, PaneProc>,
     rss_kb: u64,
 
@@ -233,6 +245,7 @@ pub struct App {
     dev: DevHooks,
 
     pets: Vec<Pet>,
+    pet_watch: pets_view::PetWatch,
     last_user_input: Instant,
     /// Tema que se está previsualizando con el mouse (en memoria; no toca `config.toml`).
     theme_preview: Option<String>,
@@ -257,6 +270,10 @@ pub struct App {
     /// Servidores de mcp.toml.
     mcp: Vec<crate::mcp::McpServer>,
     confirm: Option<Confirm>,
+    /// Confirmed cauce and agy actions running off the UI thread.
+    confirm_jobs: Vec<Job<palette_view::ConfirmDone>>,
+    /// Review base (repo root, HEAD) of a `SessionStart`, found off the UI thread.
+    review_bases: Vec<(PaneId, Job<ReviewBase>)>,
     /// Canal local con los hooks de los agentes.
     bridge: Option<crate::bridge::Bridge>,
     bridge_rx: Option<Receiver<crate::bridge::BridgeEvent>>,
@@ -278,6 +295,15 @@ pub struct App {
     checkpoints: checkpoints_view::Checkpoints,
     /// Último cuadro pedido con la ventana escondida (ver `logic`).
     hidden_tick: Instant,
+    /// Panes painted in this frame: at the end of `ui` they become the on-screen ones, whose output
+    /// repaints right away (the rest wake the UI at most every `pane::OFFSCREEN_REPAINT`).
+    painted: Vec<PaneId>,
+    /// Bumped when something the sidebar cards show may have changed (see `sidebar_dirty`).
+    side_gen: u64,
+    /// The sidebar cards from the last rebuild.
+    side_cards: sidebar_view::SideCards,
+    /// `NICTALOPE_FRAME_LOG`: frames counted in the current second (prints frames/s to stderr).
+    frame_log: Option<(Instant, u32)>,
     /// Rama, PR, puertos y costo de la rama de cada panel (hilos de `git_info`).
     git: git_info_view::GitSide,
     /// Agente atascado: el hilo que lee los transcripts y lo que se detectó por panel.
@@ -296,26 +322,11 @@ pub struct App {
     daemon: daemon_view::DaemonSide,
     /// Visor de navegador headless por CDP (Playwright MCP y localhost).
     browser: browser_view::BrowserSide,
-    /// Panel lateral de notas y checklists de procesos.
-    notes: notes_view::NotesSide,
-    /// Pestaña activa cuando varios paneles comparten el inspector derecho (Navegador, Notas, Métricas).
-    inspector_tab: InspectorTab,
-    /// Panel lateral de métricas de sistema, RAM, disco y tiempos.
-    sysmetrics: system_metrics_view::SystemMetricsSide,
-    /// Terminal web remota local (LAN / Tailscale) para controlar sesiones desde el celular.
-    remote: remote_view::RemoteSide,
-    /// Modo voz: micrófono (dictado) y lectura en voz alta de respuestas de agentes.
-    voice: voice_view::VoiceSide,
-    /// Confirmación al cerrar la ventana (conservar o descartar datos de la sesión).
-    close: close_view::CloseSide,
-}
-
-/// Pestaña activa del inspector derecho cuando hay varios paneles abiertos a la vez.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(super) enum InspectorTab {
-    #[default]
-    Browser,
-    Notes,
+    /// The tab in front when docked panels share a slot (see `crate::dock`).
+    inspector_tab: crate::dock::Panel,
+    /// Self-contained parts of the window (metrics, notes, voice, remote, the close dialog); see
+    /// `feature.rs`.
+    features: feature::Features,
 }
 
 struct Approval {
@@ -361,6 +372,8 @@ struct DevHooks {
     injected: bool,
     review_sent: bool,
     shot: Option<PathBuf>,
+    /// The frame the capture came due on: it is taken two frames later (see `dev_hooks`).
+    shot_due: Option<u64>,
     /// Eventos de `hover:`/`at:` para la entrada cruda del cuadro siguiente (así los ven los widgets).
     raw: Vec<egui::Event>,
     /// NICTALOPE_DEMO_SETTINGS (ver settings_view.rs).
@@ -373,10 +386,15 @@ struct DevHooks {
 }
 
 const TERM_ID: &str = "nictalope-term";
+/// Repo root and HEAD when an agent session started (the base of its review).
+type ReviewBase = Option<(PathBuf, String)>;
+/// Most often `sync_targets` refreshes the monitor's list (4 Hz).
+const TARGETS_EVERY: Duration = Duration::from_millis(250);
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        let wake = crate::waker::repaint(&ctx);
         let saved = state::load();
         let (cfg, error) = match config::load(None) {
             Ok(c) => (c, None),
@@ -388,7 +406,7 @@ impl App {
             .cauce
             .enabled
             .then(|| crate::cauce::Watcher::spawn(Duration::from_secs(cfg.integrations.cauce.interval_secs.max(5))));
-        let (targets, mon_rx) = sessions::spawn(ctx.clone(), cauce_watcher);
+        let (targets, mon_slot) = sessions::spawn(wake.clone(), cauce_watcher);
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             theme: Theme::from_config(&cfg),
@@ -400,6 +418,7 @@ impl App {
             cfg,
             error,
             ctx: ctx.clone(),
+            wake: wake.clone(),
             panes: HashMap::new(),
             tabs: Vec::new(),
             active: 0,
@@ -409,7 +428,9 @@ impl App {
             cfg_rx,
             _watcher: watcher,
             targets,
-            mon_rx,
+            mon_slot,
+            targets_at: None,
+            targets_ids: Vec::new(),
             procs: HashMap::new(),
             rss_kb: 0,
             cell: vec2(8.0, 16.0),
@@ -444,6 +465,7 @@ impl App {
             pending_restore: None,
             dev: DevHooks { shot: std::env::var_os("NICTALOPE_SCREENSHOT").map(PathBuf::from), ..Default::default() },
             pets: Vec::new(),
+            pet_watch: Default::default(),
             last_user_input: Instant::now(),
             theme_preview: None,
             tip_idx: (std::process::id() as usize) % TIPS.len(),
@@ -467,20 +489,23 @@ impl App {
             lang_override: saved.as_ref().and_then(|s| s.language.clone()),
             mcp: Vec::new(),
             confirm: None,
+            confirm_jobs: Vec::new(),
+            review_bases: Vec::new(),
             bridge: None,
             bridge_rx: None,
             approvals: Vec::new(),
             quota_warned: Vec::new(),
             bg_sessions: Arc::default(),
-            plugins: crate::plugins::Runtime::new(ctx.clone()),
-            ide: crate::ide::Hub::new({
-                let ctx = ctx.clone();
-                Arc::new(move || ctx.request_repaint())
-            }),
+            plugins: crate::plugins::Runtime::new(wake.clone()),
+            ide: crate::ide::Hub::new(wake.clone()),
             share: None,
             cauce_done: None,
             checkpoints: Default::default(),
             hidden_tick: Instant::now(),
+            painted: Vec::new(),
+            side_gen: 0,
+            side_cards: Default::default(),
+            frame_log: std::env::var_os("NICTALOPE_FRAME_LOG").map(|_| (Instant::now(), 0)),
             git: Default::default(),
             stuck: Default::default(),
             budget: HashMap::new(),
@@ -490,14 +515,10 @@ impl App {
             unattended: Default::default(),
             daemon: Default::default(),
             browser: Default::default(),
-            notes: Default::default(),
-            inspector_tab: InspectorTab::Browser,
-            sysmetrics: Default::default(),
-            remote: Default::default(),
-            voice: Default::default(),
-            close: Default::default(),
+            inspector_tab: crate::dock::Panel::Browser,
+            features: Default::default(),
         };
-        if let Some((b, rx)) = crate::bridge::start(ctx.clone()) {
+        if let Some((b, rx)) = crate::bridge::start(wake.clone()) {
             app.bridge = Some(b);
             app.bridge_rx = Some(rx);
         }
@@ -507,16 +528,16 @@ impl App {
         app.load_mcp();
         i18n::set(i18n::resolve(app.lang_override.as_deref().unwrap_or(&app.cfg.ui.language)));
         if app.cfg.updates.check && std::env::var_os("NICTALOPE_SCREENSHOT").is_none() {
-            app.update_rx = Some(updates::spawn_check(ctx.clone()));
+            app.update_rx = Some(updates::spawn_check(wake.clone()));
         }
         if app.error.is_none() {
-            app.error = config::insecure_permissions();
+            app.error = config::insecure_permissions().or_else(config::unknown_sections);
         }
         app.rebuild_pets();
         app.quick_apply_config();
         app.unattended_apply_config();
-        app.remote_init();
-        app.voice_init();
+        app.with_features(|fs, cx| fs.remote.init(cx));
+        app.features.voice.init(&app.cfg);
         // El daemon arranca en segundo plano (y retira uno ajeno): la interfaz no lo espera.
         app.daemon_start(saved.as_ref());
         app.restore_rail(saved.as_ref().and_then(|s| s.sidebar_rail));
@@ -995,7 +1016,55 @@ impl App {
         }
     }
 
-    fn sync_targets(&self) {
+    /// Start of a frame: tell the panes' repaint clock (it caps output-driven frames) and count
+    /// frames for `NICTALOPE_FRAME_LOG`.
+    fn frame_start(&mut self, ctx: &egui::Context) {
+        // Typing, clicks and scrolling (not the pointer just moving over the window).
+        let input = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Ime(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::MouseWheel { .. }
+                )
+            })
+        });
+        crate::pane::repaint_clock().frame(input);
+        if input {
+            // Clicks, keys and menus can change what the cards show (filters, queue, renames…).
+            self.sidebar_dirty();
+        }
+        self.painted.clear();
+        if let Some((since, n)) = self.frame_log.as_mut() {
+            *n += 1;
+            if since.elapsed() >= Duration::from_secs(1) {
+                eprintln!("frame-log frames/s={n} panes={}", self.panes.len());
+                *since = Instant::now();
+                *n = 0;
+            }
+        }
+    }
+
+    /// End of a frame: the panes painted in it are the on-screen ones.
+    fn sync_pane_visibility(&self) {
+        for (id, p) in &self.panes {
+            p.wake.set_visible(self.painted.contains(id));
+        }
+    }
+
+    /// Tells the process monitor which panes to watch (with `tcgetpgrp` per pane). The monitor scans
+    /// every 1.5–3 s, so this runs at most 4 times per second, or right away when panes come or go.
+    fn sync_targets(&mut self) {
+        let same_panes = self.targets_ids.len() == self.panes.len() && self.panes.keys().all(|id| self.targets_ids.contains(id));
+        if same_panes && self.targets_at.is_some_and(|t| t.elapsed() < TARGETS_EVERY) {
+            return;
+        }
+        self.targets_at = Some(Instant::now());
+        self.targets_ids = self.panes.keys().copied().collect();
         let list: Vec<Target> = self
             .panes
             .values()
@@ -1030,6 +1099,7 @@ impl App {
     }
 
     fn reload_config(&mut self) {
+        self.sidebar_dirty();
         self.load_mcp();
         if let Some(m) = self.metrics.as_mut() {
             m.invalidate();
@@ -1045,7 +1115,6 @@ impl App {
                 return;
             }
         };
-        self.error = None;
         self.translucency_reload(&cfg);
         let font_changed = cfg.font.path != self.cfg.font.path
             || cfg.font.ligatures != self.cfg.font.ligatures
@@ -1060,6 +1129,8 @@ impl App {
         if self.lang_override.is_none() {
             i18n::set(i18n::resolve(&cfg.ui.language));
         }
+        // Recargó bien: el aviso anterior se va y queda, si hay, el de secciones mal escritas.
+        self.error = config::unknown_sections();
         self.cfg = cfg;
         self.theme = Theme::from_config(&self.cfg);
         self.ui = Ui::from_config(&self.cfg);
@@ -1109,14 +1180,24 @@ impl App {
         let mut exited = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         let mut clips: Vec<String> = Vec::new();
+        let mut titled = false;
         while let Ok((id, ev)) = self.rx.try_recv() {
             let cell = self.cell;
             let Some(p) = self.panes.get_mut(&id) else { continue };
             match ev {
-                TermEvent::Wakeup => p.on_output(),
+                TermEvent::Wakeup => {
+                    p.wake.drained();
+                    p.on_output();
+                }
                 // El título lo pone cualquier programa: sin caracteres de control y con largo acotado.
-                TermEvent::Title(t) => p.title = t.chars().filter(|c| !c.is_control()).take(200).collect(),
-                TermEvent::ResetTitle => p.title.clear(),
+                TermEvent::Title(t) => {
+                    p.title = t.chars().filter(|c| !c.is_control()).take(200).collect();
+                    titled = true;
+                }
+                TermEvent::ResetTitle => {
+                    p.title.clear();
+                    titled = true;
+                }
                 TermEvent::Bell => p.bell = true,
                 TermEvent::ClipboardStore(_, s) => {
                     if self.cfg.security.allow_clipboard_write {
@@ -1142,6 +1223,9 @@ impl App {
                 TermEvent::ChildExit(_) | TermEvent::Exit => exited.push(id),
                 _ => {}
             }
+        }
+        if titled {
+            self.sidebar_dirty();
         }
         for s in clips {
             // OSC 52: si trae un secreto, pregunta antes de dejarlo en el portapapeles.
@@ -1199,7 +1283,8 @@ impl App {
                 self.close_pane(id);
             }
         }
-        while let Ok(snap) = self.mon_rx.try_recv() {
+        let snap = self.mon_slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(snap) = snap {
             for (id, pr) in &snap.panes {
                 if pr.agent == Some("claude")
                     && let Some(claude) = pr.claude.as_ref()
@@ -1217,6 +1302,7 @@ impl App {
             }
             self.procs = snap.panes;
             self.rss_kb = snap.rss_kb;
+            self.sidebar_dirty();
         }
     }
 
@@ -1225,6 +1311,7 @@ impl App {
         let visible = self.tabs.get(self.active).map(|t| leaves(&t.root)).unwrap_or_default();
         let focused = self.focused_id();
         let mut any_working = false;
+        let mut status_changed = false;
         for (id, p) in self.panes.iter_mut() {
             let agent = self.procs.get(id).and_then(|x| x.agent);
             // Con hooks, el estado es el que avisa el agente; si no, se deduce de la salida reciente.
@@ -1251,32 +1338,36 @@ impl App {
                 }
             }
             any_working |= p.status == Status::Working;
+            status_changed |= prev != p.status;
         }
-        let terminals_shown = !self.ide_diff_visible()
-            && self.review.is_none()
-            && !self.comparing()
-            && self.reader.is_none()
-            && self.metrics.is_none()
-            && self.flight.is_none()
-            && !self.schedule_open();
+        if status_changed {
+            self.sidebar_dirty();
+        }
+        let terminals_shown = self.main_view() == workspace_view::MainView::Terminals;
         let pets_visible =
             !self.pets.is_empty() && if self.cfg.pet.place == "terminal" { terminals_shown } else { self.sidebar_visible };
-        if pets_visible && self.cfg.ui.animations && window_focused {
-            let now = self.ctx.input(|i| i.time);
+        // Un globo o el confeti se animan hasta el final aunque la ventana esté atrás (si no, un
+        // aviso quedaría a medio aparecer); el resto, solo con la ventana al frente.
+        let now = self.ctx.input(|i| i.time);
+        let fx = pets_visible && self.pets.iter().any(|p| p.is_active_fx(now));
+        if pets_visible && self.cfg.ui.animations && (window_focused || fx) {
             let mood = self.pet_mood(window_focused);
-            let fx = self.pets.iter().any(|p| p.is_active_fx(now));
             let idle_for = self.last_user_input.elapsed();
             let sleep_after = Duration::from_secs(self.cfg.pet.sleep_after_secs);
-            if matches!(mood, Mood::Working | Mood::Done) || fx || idle_for < Duration::from_secs(3) {
+            if fx
+                || (window_focused && matches!(mood, Mood::Working | Mood::Done | Mood::Asking | Mood::Worried))
+                || idle_for < Duration::from_secs(3)
+            {
                 let fps = self.cfg.pet.fps.clamp(1.0, 60.0);
                 self.ctx.request_repaint_after(Duration::from_millis((1000.0 / fps) as u64));
-            } else if mood != Mood::Sleeping && idle_for < sleep_after {
+            } else if window_focused && mood != Mood::Sleeping && idle_for < sleep_after {
                 self.ctx.request_repaint_after(sleep_after - idle_for);
             }
         }
         if any_working {
-            // Con animaciones y sidebar visible, el punto de estado late (~20 fps); si no, cada 0,5 s.
-            let ms = if self.cfg.ui.animations && window_focused && self.sidebar_visible { 50 } else { 500 };
+            // With animations and the sidebar visible the status dot pulses at ~10 fps (it used to be
+            // ~20 fps, a full frame every 50 ms while any agent worked); otherwise every 0.5 s.
+            let ms = if self.cfg.ui.animations && window_focused && self.sidebar_visible { 100 } else { 500 };
             self.ctx.request_repaint_after(Duration::from_millis(ms));
         }
     }
@@ -1373,6 +1464,7 @@ impl App {
             Action::Broadcast => self.open_broadcast(String::new()),
             Action::Attempts => self.open_attempts(),
             Action::CompareAttempts => self.open_compare(None),
+            Action::SweepAttempts => self.ask_sweep(None),
             Action::RevealSecrets => self.toggle_reveal_secrets(),
             Action::ProjectLayout => {
                 let cwd = self.focused_cwd();
@@ -1396,8 +1488,9 @@ impl App {
             Action::Awake => self.awake_cycle(),
             Action::Browser => self.toggle_browser(),
             Action::Notes => self.toggle_notes(),
-            Action::Remote => self.toggle_remote_modal(),
-            Action::Voice => self.toggle_voice_modal(),
+            Action::SystemMetrics => self.with_features(|fs, cx| fs.sysmetrics.toggle(cx)),
+            Action::Remote => self.features.remote.toggle_modal(),
+            Action::Voice => self.features.voice.toggle_modal(),
             Action::CheckUpdates => self.check_updates_now(),
             Action::GotoTab(i) => {
                 if i < self.tabs.len() {
@@ -1434,22 +1527,7 @@ impl App {
     // ---------------------------------------------------------------- vistas
 
     fn display_name(&self, id: PaneId) -> String {
-        // Un cuadro o aviso puede seguir mostrando un panel que ya se cerró: nunca debe tumbar la app.
-        let Some(p) = self.panes.get(&id) else { return tf("pane.closed", &[("n", &id.to_string())]) };
-        let proc = self.procs.get(&id);
-        let title = clean_title(&p.title);
-        if proc.and_then(|x| x.agent).is_some() && !title.is_empty() {
-            return title;
-        }
-        if let Some(fg) = proc.and_then(|x| x.foreground.clone())
-            && !is_shell(&fg)
-        {
-            return fg;
-        }
-        if !title.is_empty() {
-            return title;
-        }
-        proc.and_then(|x| x.cwd.as_ref()).map(|c| short_path(c)).unwrap_or_else(|| "shell".into())
+        self.panes_view().display_name(id)
     }
 
     /// Intensidad del pulso para el estado Working (1.0 = sin animación).
@@ -1487,8 +1565,10 @@ impl App {
             }
         }
 
-        // Con el diálogo de cierre abierto, no mandar teclas al terminal.
-        if self.close_owns_keyboard() {
+        // A blocking dialog (closing the window) takes every key; one with fields only lets the
+        // global shortcuts through (checked below, after the composer, settings and attempts).
+        let feature_keys = self.features_keys();
+        if feature_keys == feature::Keys::Block {
             return;
         }
         // Con el compositor abierto, el teclado es suyo (Esc lo cierra y guarda el borrador).
@@ -1516,6 +1596,13 @@ impl App {
         }
         // Intentos: con su cuadro, la comparación o una confirmación abiertos, el teclado es suyo.
         if self.review.is_none() && self.attempts_own_keyboard(&events) {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
+        // A feature with a dialog open takes the keyboard the same way.
+        if feature_keys == feature::Keys::Shortcuts {
             for a in actions {
                 self.run_action(a);
             }
@@ -1670,33 +1757,25 @@ impl eframe::App for App {
     /// Corre antes de cada `ui` y también con la ventana minimizada, tapada o escondida (sin `ui`).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.quick_logic(ctx);
-        // Con la ventana escondida, minimizada o tapada eframe no corre `ui()`; los canales en segundo
-        // plano ya piden `request_repaint()` al recibir salida o hooks, así que solo se fuerza un cuadro
-        // por segundo cuando queda algún panel trabajando, envíos en cola o ganchos de prueba activos.
-        let needs_periodic = self.panes.values().any(|p| p.status == Status::Working)
-            || self.orch.outbox.next_wake().is_some()
-            || self.unattended_has_pending()
-            || has_demo_env();
-        if needs_periodic
-            && ctx.input(|i| i.viewport().visible() == Some(false))
-            && self.hidden_tick.elapsed() >= Duration::from_secs(1)
-        {
-            self.hidden_tick = Instant::now();
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
-            ctx.request_repaint_after(Duration::from_secs(1));
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            // Nothing is on screen: output only wakes the UI every `pane::OFFSCREEN_REPAINT`.
+            for p in self.panes.values() {
+                p.wake.set_visible(false);
+            }
         }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Channels, hooks and status are handled here, not in `ui()`: with the window hidden,
+        // minimized or covered eframe runs only `logic`, and the background threads' `request_repaint()`
+        // still gets here, so nothing piles up and notifications keep firing.
         if self.cfg_rx.try_recv().is_ok() {
             while self.cfg_rx.try_recv().is_ok() {}
             self.reload_config();
         }
-        self.window_fx(frame);
         self.drain_events();
-        self.a11y_frame(ui.ctx());
-        self.dev_inject(ui);
-        let focused_now = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
+        // Un hilo de fondo que entró en pánico ya no manda datos: se avisa en vez de mostrar los viejos.
+        for (thread, msg) in crate::crash::take_pending() {
+            self.toast(tf("crash.notice", &[("thread", &thread), ("msg", &msg)]));
+        }
+        let focused_now = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if focused_now != self.window_focus {
             self.window_focus = focused_now;
             // Modo 1004: el programa quiere saber cuándo la ventana gana o pierde el foco.
@@ -1713,20 +1792,41 @@ impl eframe::App for App {
         self.budget_tick();
         self.ide_tick(focused_now);
         self.tick_attempts();
-        let window_focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
-        self.update_status(window_focused);
-        self.shell_marks_tick(window_focused);
-        self.stuck_tick(window_focused);
-        self.verify_tick(window_focused);
+        self.update_status(focused_now);
+        self.shell_marks_tick(focused_now);
+        self.stuck_tick(focused_now);
+        self.pet_tick(focused_now);
+        self.verify_tick(focused_now);
         self.flight_tick();
         self.unattended_tick();
         self.browser_tick();
-        self.sysmetrics_tick();
-        self.remote_tick();
-        self.voice_tick();
-
-        self.measure_cell();
+        self.features_tick();
         self.sync_targets();
+        let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
+        if hidden {
+            // `ui()` saves at its end; hidden, there is no `ui()`.
+            self.save_state(false);
+            // Queued prompts and unattended runs schedule their own wakeups; this is a safety net.
+            if self.orch.outbox.next_wake().is_some() || self.unattended_has_pending() {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
+        // The test hooks (`NICTALOPE_DEMO_*`, screenshots) need real frames: with the window hidden,
+        // ask for one per second.
+        if has_demo_env() && hidden && self.hidden_tick.elapsed() >= Duration::from_secs(1) {
+            self.hidden_tick = Instant::now();
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Channels, hooks and status were already handled in `logic`, which runs right before.
+        self.frame_start(ui.ctx());
+        self.window_fx(frame);
+        self.a11y_frame(ui.ctx());
+        self.dev_inject(ui);
+        self.measure_cell();
 
         let ui_bg = self.ui.chrome;
         let sidebar = self.sidebar_panel(ui_bg);
@@ -1748,25 +1848,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.status_bar(ui));
         self.side_panels(ui);
         let term_bg = self.theme.fill;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| {
-            if self.ide_diff_visible() {
-                self.ide_diff_ui(ui)
-            } else if self.review.is_some() {
-                self.review_ui(ui)
-            } else if self.comparing() {
-                self.compare_ui(ui)
-            } else if self.reader.is_some() {
-                self.reader_ui(ui)
-            } else if self.metrics.is_some() {
-                self.metrics_ui(ui)
-            } else if self.flight.is_some() {
-                self.flight_ui(ui)
-            } else if self.schedule_open() {
-                self.schedule_ui(ui)
-            } else {
-                self.terminals(ui)
-            }
-        });
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(term_bg)).show(ui, |ui| self.main_view_ui(ui));
 
         self.first_frame();
         self.show_palette(ui);
@@ -1777,15 +1859,12 @@ impl eframe::App for App {
         self.daemon_notice(ui);
         self.paste_confirm(ui);
         self.confirm_modal(ui);
-        self.close_handle_request(ui);
-        self.close_confirm_modal(ui);
         self.plugins_frame(ui);
         self.broadcast_ui(ui);
         self.attempts_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
-        self.remote_modal(ui);
-        self.voice_modal(ui);
+        self.features_overlay(ui);
         self.stuck_ui(ui);
         self.workflow_modals(ui);
         self.cauce_done_ui(ui);
@@ -1795,16 +1874,16 @@ impl eframe::App for App {
         self.quick_frame(ui);
         self.paint_toast(ui);
         self.save_state(false);
+        self.sync_pane_visibility();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_recordings();
-        self.notes_shutdown();
+        // The flight log is written by its own thread: let it finish before the process ends.
+        self.flight_rec.flush();
         self.browser_shutdown();
-        self.sysmetrics_shutdown();
-        self.remote_shutdown();
-        self.voice_shutdown();
-        let keep = self.close_keep_on_exit();
+        self.features_shutdown();
+        let keep = self.features.close.keep_on_exit(&self.cfg);
         self.save_exit_state(keep);
         // Con el daemon, cerrar la ventana solo desconecta lo que va al estado guardado.
         self.daemon_on_exit(keep);

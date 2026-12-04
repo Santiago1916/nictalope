@@ -134,7 +134,7 @@ impl App {
         let arrow = if self.sidebar_on_right() { "»" } else { "«" };
         let mut clicked = false;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let btn = egui::Button::new(RichText::new(arrow).size(13.0).color(self.ui.muted)).frame(false).small();
+            let btn = egui::Button::new(RichText::new(arrow).size(ui_kit::TEXT_BODY).color(self.ui.muted)).frame(false).small();
             let r = ui.add(btn);
             a11y_view::name_node(ui.ctx(), r.id, Some(Role::Button), || t("rail.collapse").into(), None);
             clicked = r.on_hover_text(t("rail.collapse")).clicked();
@@ -213,7 +213,7 @@ impl App {
     /// El menú contextual de la tarjeta de un panel (el mismo en el riel).
     pub(super) fn card_menu(&self, ui: &mut egui::Ui, id: PaneId, acts: &mut CardActs) {
         self.stuck_menu(ui, id, &mut acts.stuck);
-        ui.label(RichText::new(t("menu.split_view")).size(11.0).color(self.ui.muted));
+        ui.label(RichText::new(t("menu.split_view")).size(ui_kit::TEXT_SMALL).color(self.ui.muted));
         for (label, z) in [("a la derecha", Zone::Right), ("abajo", Zone::Bottom)] {
             if ui.button(label).clicked() {
                 acts.side = Some(Arrange::Attach(DragItem::Pane(id), z));
@@ -287,7 +287,7 @@ impl App {
         let k = self.kit();
         match s {
             RailState::Permission => k.danger,
-            RailState::Stuck => ui_kit::STUCK_AMBER,
+            RailState::Stuck => k.stuck,
             RailState::Waiting => self.ui.waiting,
             RailState::Done => self.ui.done,
             RailState::ContextHigh => k.warn,
@@ -360,7 +360,7 @@ impl App {
             r.on_hover_text(t("rail.new"));
             launch = l;
             let arrow = if self.sidebar_on_right() { "«" } else { "»" };
-            let r = ui.add(egui::Button::new(RichText::new(arrow).size(14.0).color(self.ui.muted)).frame(false));
+            let r = ui.add(egui::Button::new(RichText::new(arrow).size(ui_kit::TEXT_TITLE).color(self.ui.muted)).frame(false));
             a11y_view::name_node(ui.ctx(), r.id, Some(Role::Button), || t("rail.expand").into(), None);
             expand = r.on_hover_text(t("rail.expand")).clicked();
         });
@@ -487,15 +487,15 @@ impl App {
             painter.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.2, self.ui.accent), egui::StrokeKind::Inside);
             let m = c + vec2(-AVATAR * 0.75, AVATAR * 0.75);
             painter.circle_filled(m, 5.0, self.ui.accent);
-            painter.text(m, Align2::CENTER_CENTER, "✓", FontId::proportional(8.0), self.ui.bg);
+            painter.text(m, Align2::CENTER_CENTER, "✓", FontId::proportional(8.0), crate::ui_kit::ink_on(self.ui.accent));
         }
 
         let resp = resp.on_hover_ui(|ui| {
             ui.set_max_width(280.0);
-            ui.label(ui_kit::bold(&tip.name, 12.5).color(self.ui.text));
+            ui.label(ui_kit::bold(&tip.name, ui_kit::TEXT_LEAD).color(self.ui.text));
             for (i, line) in tip.lines().into_iter().enumerate() {
                 let c = if i == 0 { color } else { self.ui.muted };
-                ui.label(RichText::new(line).size(11.0).color(c));
+                ui.label(RichText::new(line).size(ui_kit::TEXT_SMALL).color(c));
             }
         });
         if resp.hovered() {

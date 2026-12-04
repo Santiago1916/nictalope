@@ -1,0 +1,122 @@
+# Capibara: tranquila, de lado en 3/4 con su naranja en la cabeza. 24x24, mira a la derecha, luz arriba a la izquierda.
+name = "capibara"
+floats = false
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+.................GG.....
+................oyOo....
+...............oyOOqo...
+............oo..oOqo.oo.
+...........osoooooooooso
+...........oolllbbbbbso.
+...........ollbbbbbbbbso
+...........olboobbboobso
+....oooooooolEHPEbEHPEso
+..oolllllllobEPPEbEPPEso
+.olllllbbbbobbEEbbbEEbso
+ollllbbbbbbobSSSSSSSSSso
+ollbbbbbsbboSSSNSSSNSSSo
+olbbbbbsbbboSSSSSSSSSSso
+olbsbbbbbbbosSSSSNSSSSso
+obsbbbbbbbbosSSSNSNSSsso
+obbbbbbbbsbbossSSSSSsso.
+obbbbbbbsbbssooooooooo..
+osbbbbbbbbbbbbbbbsso....
+.osbbbbbbbbbbbbbbsso....
+..osssssssssssssssso....
+..obsosso...obsosso.....
+..obsosso...obsosso.....
+..oFFoFFo...oFFoFFo.....
+'''
+
+[colors]
+o = "#3b2414"  # contorno
+l = "#c4915f"  # pelo con luz
+b = "#a8744a"  # pelo
+s = "#7e5232"  # pelo en sombra
+S = "#c99a6e"  # hocico
+N = "#2a170b"  # nariz y boca
+E = "#f4ead8"  # blanco del ojo
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+O = "#ff9a1f"  # naranja
+q = "#d4740f"  # naranja en sombra
+y = "#ffc970"  # naranja con luz
+G = "#4caf50"  # hoja
+F = "#7a5030"  # patas
+m = "#6b2418"  # boca abierta
+w = "#f4ead8"  # dientes
+
+[blink]
+at = 7
+rows = '''
+              bb   bbs
+             lbbb bbbs
+             oooo oooo
+              bb   bbs
+'''
+
+[yawn]
+at = 7
+rows = '''
+              bb   bbs
+             boob boos
+             obbo obbo
+              bb   bbs
+
+
+
+                NwN
+               NmmmN
+               ommmo
+'''
+
+[[walk]]
+at = 22
+rows = '''
+  .obsoo.  obso.o so
+  .o Foo.  oF o.o Fo
+'''
+
+[[walk]]
+at = 22
+rows = '''
+   FF           FF
+  ...           ...
+'''
+
+[[walk]]
+at = 22
+rows = '''
+ obso.o so  .obsoo.
+ oF o.o Fo  .o Foo.
+'''
+
+[[walk]]
+at = 22
+rows = '''
+      FF     FF
+      ...   ...
+'''
+
+[[part]]
+at = 2
+rows = '''
+                     oo
+                      so
+'''
+
+[[part]]
+at = 2
+rows = '''
+                      oo
+                      so
+'''
+
+[[part]]
+at = 2
+rows = '''
+                     oo
+                      so
+'''

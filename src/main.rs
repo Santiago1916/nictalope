@@ -21,9 +21,12 @@ use epaint as _;
 mod composer;
 mod config;
 mod context;
+mod crash;
 mod cursor;
 mod daemon;
+mod demo_agent;
 mod distribution;
+mod dock;
 mod finder;
 mod flight;
 mod git_info;
@@ -32,6 +35,7 @@ mod graphics;
 mod i18n;
 mod ide;
 mod image;
+mod job;
 mod keys;
 mod layout;
 mod mcp;
@@ -42,6 +46,7 @@ mod osc_notify;
 mod palette;
 mod pane;
 mod pasted_images;
+mod paths;
 mod pet;
 mod platform;
 mod plugin_files;
@@ -75,10 +80,13 @@ mod updates;
 mod vault;
 mod verify;
 mod voice;
+mod waker;
 mod welcome;
 mod workflows;
 
 fn main() -> eframe::Result {
+    // A panic in any thread (UI, background workers, daemon, hooks) is written to <data>/crash.log.
+    crash::install();
     // `nictalope --export-icon icon.png 512` generates the icon (.png, .ico, or .bmp); used by installers.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--export-icon") {
@@ -102,6 +110,10 @@ fn main() -> eframe::Result {
     if let Some(cmd) = args.get(1).filter(|c| api::COMMANDS.contains(&c.as_str())) {
         std::process::exit(api::cli(cmd, &args[2..]));
     }
+    // `nictalope demo-agent`: the fake agent the welcome opens to show the flow in 30 seconds.
+    if args.get(1).map(String::as_str) == Some(demo_agent::COMMAND) {
+        std::process::exit(demo_agent::cli());
+    }
     if args.get(1).map(String::as_str) == Some("statusline") {
         std::process::exit(bridge::statusline_cli());
     }
@@ -121,12 +133,18 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some("daemon") {
         std::process::exit(daemon::cli(&args[2..]));
     }
+    // `nictalope checkpoints prune [--all] [--dry-run]`: retention of the checkpoint refs (see checkpoints.rs).
+    if args.get(1).map(String::as_str) == Some("checkpoints") {
+        std::process::exit(checkpoints::cli(&args[2..]));
+    }
     if args.get(1).map(String::as_str) == Some("--version") {
         println!("nictalope {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 
     updates::cleanup_old_binary();
+    // Flight logs: delete the old ones and keep the folder under its total cap.
+    flight::sweep_in_background();
     scrub_host_agent_env();
     // TERM / COLORTERM for child processes.
     alacritty_terminal::tty::setup_env();
@@ -134,6 +152,8 @@ fn main() -> eframe::Result {
     // Migrate theme/pets from an older state.json before reading or creating config.toml.
     let _ = state::load();
     let cfg = config::load(None).unwrap_or_default();
+    // Repos you stopped using still get their old checkpoint refs pruned.
+    checkpoints::sweep_in_background(cfg.checkpoints.clone());
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("nictalope")
         .with_app_id("nictalope")

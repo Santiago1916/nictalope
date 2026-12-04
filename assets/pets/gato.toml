@@ -1,0 +1,133 @@
+# Gato atigrado naranja: 24x24 en 3/4 mirando a la derecha, cola en alto que se menea.
+name = "gato"
+floats = false
+part_mode = "fidget"
+part_fps = 8.0
+frame = '''
+..........D..........D..
+.........DLD........DSD.
+..DD.....DLND......DNSD.
+.DBSD....DLNBDDDDDDBNSD.
+DLBSD....DLLBBSBBSBBSSD.
+DLBD.....DLBDDBSSBDDBSD.
+DSSD.....DLDEEDBBDEEDSD.
+DLBD....DLBEHPEBBEHPEBSD
+DLBD....DLBEPPEBBEPPEBSD
+DSSD....DLBBEEBBBBEEBSSD
+DLBD....DLBBWWWNNWWWBSSD
+DLBD.....DLBWWDWWDWWBSD.
+DSSDDDDDDDDBWWWDDWWWSD..
+.DLBLLSLLSLLBwwwwwwSD...
+.DLLBBSBBSBBBWWWWWWSD...
+..DLBBSBBSBBBWWWWWwSD...
+..DBBBBBBBBBBBWWWwSSD...
+..DSBBBBBBBBBBBwwSSSD...
+...DSSSSSSSSSSSSSSSSD...
+...DLBDSdDDDDLBDSdDD....
+...DLBDSdD..DLBDSdD.....
+...DLBDSdD..DLBDSdD.....
+...DWWDSdD..DWWDSdD.....
+....DD.DD....DD.DD......
+'''
+
+[colors]
+D = "#231a14"  # contorno
+L = "#f6b46c"  # pelaje con luz
+B = "#e8964a"  # pelaje
+S = "#b8662a"  # rayas y sombra
+d = "#8f4c1f"  # sombra profunda
+W = "#f4efe6"  # pecho y hocico
+w = "#d6c8b4"  # blanco en sombra
+E = "#9be35c"  # ojo (iris verde)
+P = "#111111"  # pupila
+H = "#ffffff"  # brillo
+N = "#ff8fa3"  # nariz y orejas
+m = "#7a2632"  # boca abierta
+
+[blink]
+at = 5
+rows = '''
+            BB    BB
+           BBBB  BBBB
+           DBBD  DBBD
+           BDDB  BDDB
+            BB    BB
+'''
+
+[yawn]
+at = 5
+rows = '''
+            BB    BB
+           BBBB  BBBB
+           SDDS  SDDS
+           BBBB  BBBB
+            BB    BB
+
+               DD
+             DmmmmD
+             DmNNmD
+              DDDD
+'''
+
+[[walk]]
+at = 21
+rows = '''
+   .DLBDD. DLBD.DSdD
+   .D WDD. DW D.DSdD
+    . D .   D . . D
+'''
+
+[[walk]]
+at = 21
+rows = '''
+             WW
+       DD.  .DD
+       ..    ..
+'''
+
+[[walk]]
+at = 21
+rows = '''
+  DLBD.DSdD .DLBDD.
+  DW D.DSdD .D WDD.
+   D . . D   . D .
+'''
+
+[[walk]]
+at = 21
+rows = '''
+    WW
+   .DD          DD.
+    ..          ..
+'''
+
+[[part]]
+at = 2
+rows = '''
+  . D
+ .DBSD
+.DLBSD
+.DLBD
+.D SD
+'''
+
+[[part]]
+at = 2
+rows = '''
+  ..DD
+ ..DBSD
+..DLBSD
+..DLBD
+.D SD
+.DLBD
+.DLBD
+'''
+
+[[part]]
+at = 2
+rows = '''
+  . D
+ .DBSD
+.DLBSD
+.DLBD
+'''

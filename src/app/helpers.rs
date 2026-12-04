@@ -106,9 +106,60 @@ pub(super) fn is_shell(name: &str) -> bool {
     matches!(name, "zsh" | "bash" | "fish" | "sh" | "login" | "nu")
 }
 
-/// Claude Code pone el tema de la conversación en el título, con un spinner delante.
+/// Claude Code pone el tema de la conversación en el título, con un spinner delante. Si el título
+/// es una ruta (muchos shells ponen la carpeta), queda solo el nombre de la carpeta.
 pub(super) fn clean_title(t: &str) -> String {
+    let t = t.trim();
+    if let Some(dir) = path_title(t) {
+        return dir;
+    }
     t.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string()
+}
+
+/// La última carpeta de un título que es una ruta: `~/src/app`, `/tmp/x` o el `usuario@host: ~/src`
+/// de bash. `None` si el título no es una ruta.
+fn path_title(t: &str) -> Option<String> {
+    let path = match t.split_once(':') {
+        Some((who, rest)) if who.contains('@') && !who.contains(char::is_whitespace) => rest.trim(),
+        _ => t,
+    };
+    let is_path = path == "~" || path.starts_with('/') || path.starts_with("~/");
+    if !is_path {
+        return None;
+    }
+    let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    Some(if last.is_empty() { "/".into() } else { last.into() })
+}
+
+/// El ancho en pantalla de un texto de una línea.
+pub(super) fn text_width(ui: &egui::Ui, text: &str, font: &FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x
+}
+
+/// `text` si entra en `max_w`; si no, su final con `…` delante (para rutas: lo útil es el final).
+/// Busca el corte por bisección, así son pocas mediciones aunque la ruta sea larga.
+pub(super) fn fit_tail(ui: &egui::Ui, text: &str, font: &FontId, max_w: f32) -> String {
+    if text_width(ui, text, font) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let tail = |skip: usize| -> String { std::iter::once('…').chain(chars[skip..].iter().copied()).collect() };
+    // `lo` es el menor corte que entra; `hi` el mayor que no.
+    let (mut hi, mut lo) = (0, chars.len());
+    while lo - hi > 1 {
+        let mid = (hi + lo) / 2;
+        if text_width(ui, &tail(mid), font) <= max_w { lo = mid } else { hi = mid }
+    }
+    tail(lo)
+}
+
+/// El nombre corto de una carpeta para pestañas y tarjetas: su última parte, `~` para el home.
+/// La ruta entera sigue en la barra de estado.
+pub(super) fn folder_name(p: &std::path::Path) -> String {
+    if dirs::home_dir().is_some_and(|h| h == p) {
+        return "~".into();
+    }
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| short_path(p))
 }
 
 pub(super) fn short_path(p: &std::path::Path) -> String {
@@ -227,5 +278,32 @@ pub(super) fn until(epoch: i64) -> String {
         format!("{h} h {m} min")
     } else {
         format!("{m} min")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn un_titulo_ruta_queda_en_su_carpeta() {
+        assert_eq!(clean_title("~/Documents/Private/nictalope"), "nictalope");
+        assert_eq!(clean_title("/private/var/folders/m8/T/carrito/"), "carrito");
+        assert_eq!(clean_title("santi@mac: ~/src/app"), "app");
+        assert_eq!(clean_title("~"), "~");
+        assert_eq!(clean_title("/"), "/");
+        // Lo que no es una ruta sigue como antes: sin el spinner de Claude Code delante.
+        assert_eq!(clean_title("✳ Arreglar el login"), "Arreglar el login");
+        assert_eq!(clean_title("vim: notas.md"), "vim: notas.md");
+        assert_eq!(clean_title(""), "");
+    }
+
+    #[test]
+    fn el_nombre_de_carpeta_es_la_ultima_parte() {
+        assert_eq!(folder_name(std::path::Path::new("/tmp/nictalope-ui-smoke.x/carrito")), "carrito");
+        assert_eq!(folder_name(std::path::Path::new("/")), "/");
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(folder_name(&home), "~");
+        }
     }
 }

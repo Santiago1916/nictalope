@@ -1,0 +1,173 @@
+# Robot: cuadrado y amable, cara de pantalla y corazón en el pecho. 24x24, luz arriba a la izquierda.
+name = "robot"
+part_mode = "fidget"
+part_fps = 6.0
+frame = '''
+...........DD...........
+..........DaAD..........
+..........DArD..........
+...........DD...........
+....DDDDDDDDDDDDDDDD....
+...DLLLLLLLLLLLLLLLMD...
+...DLMDDDDDDDDDDDDMSD...
+..DDLDEEEEEEEEEEEEDSDD..
+.DLDLDEEHPEEEEHPEEDSDSD.
+.DSDLDEEPPEEEEPPEEDSDND.
+..DDLDEEEEEEEEEEEEDSDD..
+...DLMDDDDDDDDDDDDMSD...
+...DLMaaMNMMMMNMaaMSD...
+...DLMMMMMNNNNMMMMSSD...
+..DDDDDDDDDDDDDDDDDDDD..
+..DLMDLLLLLLLLLLLMDMSD..
+..DLMDLMMaAMMAAMMSDMSD..
+..DLMDLMMAAAAArMMSDMSD..
+..DLMDLMMMAAArMMMSDMSD..
+..DNNDMSSSSArSSSSSDNND..
+...DDDDDDDDDDDDDDDDDD...
+......DNND....DNND......
+.....DLMMSD..DLMMSD.....
+.....DDDDDD..DDDDDD.....
+'''
+
+[colors]
+D = "#2b333a"  # contorno
+N = "#4a5560"  # metal oscuro: articulaciones, manos, boca
+S = "#6d7a85"  # metal en sombra
+M = "#9aa7b0"  # metal
+L = "#cad4db"  # metal con luz
+E = "#10302a"  # pantalla (fondo de los ojos)
+v = "#10302a"  # pantalla con los ojos cerrados
+P = "#39ff7a"  # pupila luminosa
+H = "#d6ffe4"  # brillo de la pupila
+g = "#39ff7a"  # ojos cerrados en la pantalla
+A = "#ff3b5c"  # luz roja: antena y corazón
+a = "#ff9aae"  # rojo claro: brillo y mejillas
+r = "#a3213b"  # rojo en sombra
+
+[blink]
+at = 7
+rows = '''
+      vvvvvvvvvvvv
+      vgvvgvvgvvgv
+      vvggvvvvggvv
+      vvvvvvvvvvvv
+'''
+
+[yawn]
+at = 7
+rows = '''
+      vvvvvvvvvvvv
+      vgvvgvvgvvgv
+      vvggvvvvggvv
+      vvvvvvvvvvvv
+
+         MNNNNM
+           rr
+'''
+
+[[walk]]
+at = 21
+rows = '''
+     DLMMSD
+      DDDD
+     ......
+'''
+
+[[walk]]
+at = 21
+rows = '''
+......DNND....DNND......
+.....DLMMSD..DLMMSD.....
+.....DDDDDD..DDDDDD.....
+'''
+
+[[walk]]
+at = 21
+rows = '''
+             DLMMSD
+              DDDD
+             ......
+'''
+
+[[walk]]
+at = 21
+rows = '''
+......DNND....DNND......
+.....DLMMSD..DLMMSD.....
+.....DDDDDD..DDDDDD.....
+'''
+
+[[part]]
+at = 1
+rows = '''
+         a  a a
+           aA
+
+
+
+
+
+
+
+
+
+
+
+                      DD
+                   LLLND
+                    MSND
+                   DD DD
+                   ...
+                   ...
+                   ..
+'''
+
+[[part]]
+at = 1
+rows = '''
+           rr
+           r
+
+
+
+
+
+
+
+                      D
+                     NND
+                     NND
+                     LSD
+                     LSD
+                   LLLSD
+                    MSSD
+                   DD DD
+                   ...
+                   ...
+                   ..
+'''
+
+[[part]]
+at = 1
+rows = '''
+         a  a a
+           aA
+
+
+
+
+
+
+
+
+
+
+
+                      DD
+                   LLLND
+                    MSND
+                   DD DD
+                   ...
+                   ...
+                   ..
+'''

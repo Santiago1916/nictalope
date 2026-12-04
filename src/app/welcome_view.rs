@@ -44,6 +44,8 @@ enum Do {
     Pet(String),
     NoPets,
     Launch(&'static str),
+    /// Abre el agente de demostración en una pestaña nueva.
+    Demo,
     Settings,
     Close,
 }
@@ -99,7 +101,7 @@ impl App {
             );
             let head = if step == Step::Intro { bold(title, 20.0).color(k.accent) } else { k.heading(title) };
             ui.label(head);
-            ui.label(k.muted(t(step.hint_key()), 12.0));
+            ui.label(k.muted(t(step.hint_key()), ui_kit::TEXT_BODY));
             ui.add_space(SPACE_L);
             egui::ScrollArea::vertical().max_height(body_h).auto_shrink([false, true]).show(ui, |ui| {
                 ui.set_min_height(BODY_MIN_H.min(body_h));
@@ -153,6 +155,13 @@ impl App {
         }
     }
 
+    /// Abre el agente de demostración (`nictalope demo-agent`) en una pestaña nueva.
+    pub(super) fn open_demo_agent(&mut self) {
+        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "nictalope".into());
+        let cmd = crate::pane::program_line(&crate::pane::configured_shell(&self.cfg), &exe, crate::demo_agent::COMMAND);
+        self.new_tab(Some(&cmd));
+    }
+
     fn welcome_do(&mut self, d: Do) {
         match d {
             Do::Go(s) => {
@@ -187,6 +196,10 @@ impl App {
             Do::Launch(cmd) => {
                 self.welcome_close();
                 self.new_tab(Some(cmd));
+            }
+            Do::Demo => {
+                self.welcome_close();
+                self.open_demo_agent();
             }
             Do::Settings => {
                 self.welcome_close();
@@ -350,6 +363,13 @@ impl App {
     fn welcome_start(&self, ui: &mut egui::Ui, tour: &Tour) -> Option<Do> {
         let k = self.kit();
         let mut todo = None;
+        // Primero lo que muestra el valor en 30 segundos, sin instalar ni configurar nada.
+        if ui.add(k.primary_button(t("welcome.demo"))).clicked() {
+            todo = Some(Do::Demo);
+        }
+        ui.add_space(SPACE_XS);
+        ui.label(k.muted(t("welcome.demo_hint"), TEXT_SMALL));
+        ui.add_space(SPACE_L);
         if tour.agents.is_empty() {
             ui.label(k.muted(t("welcome.no_agents"), TEXT_SMALL));
             ui.add_space(SPACE_S);
@@ -358,10 +378,9 @@ impl App {
             ui.label(k.lead(t("welcome.agents")));
             ui.add_space(SPACE_S);
             ui.horizontal_wrapped(|ui| {
-                for (i, a) in tour.agents.iter().enumerate() {
+                for a in &tour.agents {
                     let text = tf("welcome.open", &[("name", a.name)]);
-                    let b = if i == 0 { k.primary_button(text) } else { k.button(text) };
-                    if ui.add(b).on_hover_text(a.command).clicked() {
+                    if ui.add(k.button(text)).on_hover_text(a.command).clicked() {
                         todo = Some(Do::Launch(a.command));
                     }
                 }
@@ -369,8 +388,7 @@ impl App {
         }
         ui.add_space(SPACE_L);
         ui.horizontal_wrapped(|ui| {
-            let shell = if tour.agents.is_empty() { k.primary_button(t("welcome.shell")) } else { k.button(t("welcome.shell")) };
-            if ui.add(shell).clicked() {
+            if ui.add(k.button(t("welcome.shell"))).clicked() {
                 todo = Some(Do::Close);
             }
             let settings = tf("welcome.settings", &[("k", &self.welcome_key("settings"))]);
@@ -403,6 +421,7 @@ impl App {
                 "start" => tour.step = Step::Start,
                 "noagents" => tour.agents.clear(),
                 "close" => todo.push(Do::Close),
+                "demo" => todo.push(Do::Demo),
                 p => {
                     if let Some(id) = p.strip_prefix("hover=") {
                         tour.dev_hover = design(id);

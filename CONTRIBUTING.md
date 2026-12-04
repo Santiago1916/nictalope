@@ -64,7 +64,7 @@ docs: explain account profiles
 
 ## Estructura
 
-- `src/main.rs` — punto de entrada y subcomandos del CLI (`hook`, `statusline`, `split|send|read-screen|notify|list`, `secret`, `plugin`, `schedule`, `daemon`, `--export-icon`, `--version`).
+- `src/main.rs` — punto de entrada y subcomandos del CLI (`hook`, `statusline`, `split|send|read-screen|notify|list`, `secret`, `plugin`, `schedule`, `daemon`, `checkpoints`, `--export-icon`, `--version`).
 - `src/app.rs` y `src/app/*_view.rs` — ventana `eframe`/`egui`, sidebar y cada vista en su módulo.
 - `src/*.rs` — lógica por dominio sin acoplarse a `egui` donde es posible (`pane`, `daemon`, `layout`, `distribution`, `config`, `settings`, `bridge`, `agent_bridge`, `api`, `plugins`, `plugin_files`, `mcp`, `secrets`, `secrets_guard`, `vault`, `schedule`, `awake`, `workflows`, `project`, `metrics`, `flight`, `attempts`, `i18n`, `platform`…). Detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - `plugins/` — plugins incluidos en el binario (`archify`, `playwright`; ver [docs/PLUGINS.md](docs/PLUGINS.md)).
@@ -103,14 +103,15 @@ Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) jun
 - **Multiplataforma:** lo que dependa del sistema va en `src/platform.rs` (o detrás de `cfg`). El CI compila y prueba en macOS Apple Silicon, macOS Intel, Linux y Windows; los cuatro tienen que pasar.
 - **Privacidad:** nada de red ni telemetría. Si una función necesita red, tiene que ser opt-in y estar documentada en SECURITY.md.
 - **Memoria:** mide antes y después con `footprint -p $(pgrep -x nictalope)` si tocas el render o los buffers.
-- **Config:** si agregas una opción, ponla en la plantilla de `src/config.rs` (con su comentario) y en el README.
+- **Config:** si agregas una opción, ponla en la plantilla de `src/config.rs` (con su comentario) y en `docs/CONFIG.md`.
 - **Pruebas con la app real** (variables de entorno):
   - `NICTALOPE_SCREENSHOT=/tmp/x.bmp` guarda una captura BMP de 32 bits de la ventana y la cierra; `NICTALOPE_SHOT_DELAY_MS` dice cuándo.
   - `NICTALOPE_LAUNCH="claude --model haiku"` y `NICTALOPE_CWD=~/proyecto` abren la primera pestaña con un comando y en esa carpeta.
   - `NICTALOPE_TYPE='texto\n'` (con `NICTALOPE_TYPE_DELAY_MS`) teclea en el panel, y `NICTALOPE_DEMO_INPUT='cmd+p'` (con `NICTALOPE_DEMO_INPUT_MS`) simula atajos o clics en la interfaz.
   - `NICTALOPE_DEMO_ARRANGE=1` (con `NICTALOPE_DEMO_SECOND`) arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
   - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` aíslan la configuración y el estado.
-  - `NICTALOPE_DEMO_ACTION` (con `NICTALOPE_DEMO_ACTION_MS`) abre una vista (`reader`, `flight`, `metrics`, `review:archivo:línea:texto`…); `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_READER` les pasan un transcript; `NICTALOPE_DEMO_SETTINGS` (con `NICTALOPE_DEMO_SETTINGS_MS`) abre Ajustes en una pestaña (`design`, `layout`, `colors`, `pet`, `window`, `privacy`, `keys`, `schedule`, `plugins`).
+  - `NICTALOPE_FRAME_LOG=1` imprime en stderr los cuadros por segundo que dibuja la app (`frame-log frames/s=N`), para medir repintados.
+  - `NICTALOPE_DEMO_ACTION` (con `NICTALOPE_DEMO_ACTION_MS`) abre una vista (`reader`, `flight`, `metrics`, `review:archivo:línea:texto`…); `NICTALOPE_DEMO_FLIGHT` y `NICTALOPE_DEMO_READER` les pasan un transcript; `NICTALOPE_DEMO_SETTINGS` (con `NICTALOPE_DEMO_SETTINGS_MS`) abre Ajustes en una pestaña (`design`, `layout`, `colors`, `pet`, `window`, `privacy`, `keys`, `schedule`, `plugins`). `NICTALOPE_DEMO_PET_CARD=1` muestra la tarjeta de la primera mascota como si tuviera el cursor encima.
 
 ## Idioma del código (Code language policy)
 
@@ -129,7 +130,9 @@ Los cambios que toquen módulos sensibles o superficies de ejecución requieren 
 
 ## Prueba de humo de la interfaz
 
-`scripts/ui-smoke.sh` abre la app real una vez por escenario (`arranque`, `paleta`, `ajustes-diseno`, `ajustes-distribucion`, `bienvenida`, `lector`, `metricas`, `vuelo`, `revision` y `split`) y guarda una captura de cada uno. Falla si la app se cae, se cuelga o entra en pánico, si la captura no se generó, si sale chica o casi de un solo color, o si difiere en menos de 1 % de píxeles respecto del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia con un transcript sintético; no lee `~/.claude` ni tu `.zshrc`.
+Las mascotas integradas viven en `assets/pets/<nombre>.toml` (el formato está en el comentario de `src/pet.rs`). `python3 scripts/pet-preview.py assets/pets/<nombre>.toml` valida un dibujo y genera una hoja PNG con cada pose (parpadeo, bostezo, pasos, gesto y mirada) para revisarlo sin compilar.
+
+`scripts/ui-smoke.sh` abre la app real una vez por escenario (`arranque`, `paleta`, `ajustes-diseno`, `ajustes-distribucion`, `bienvenida`, `lector`, `metricas`, `vuelo`, `revision`, `split`, `demo-permiso`, `mascotas` (las 17 y su tarjeta), `intentos-viejos` (la confirmación de limpiar intentos viejos) y los paneles acoplados: `navegador-notas`, `notas-navegador`, `sys-notas`, `sys-navegador-notas`, `abajo-notas` y `abajo-sys`) y guarda una captura de cada uno. Falla si la app se cae, se cuelga o entra en pánico, si la captura no se generó, si sale chica o casi de un solo color, o si difiere en menos de 1 % de píxeles respecto del arranque (la vista no se abrió). Todo corre aislado en un temporal: config, estado, un repo de demo creado al vuelo y una carpeta de Claude propia con un transcript sintético; no lee `~/.claude` ni tu `.zshrc`.
 
 ```bash
 scripts/ui-smoke.sh
@@ -140,7 +143,7 @@ scripts/ui-smoke.sh
 - `--only paleta,revision` corre solo esos escenarios (`--list` los muestra), `--bin <ruta>` prueba otro binario, `--out <carpeta>` cambia la salida y `-h`/`--help` muestra la ayuda.
 - `UI_SMOKE_DELAY_MS` (`6000` por defecto) dice cuándo se toma la captura y `UI_SMOKE_TIMEOUT` (`60` s) cuándo se da la app por colgada. Si existe `GITHUB_STEP_SUMMARY`, agrega ahí la tabla.
 - Solo necesita `bash`, `git` y `python3` >= 3.8 (biblioteca estándar: `scripts/ui-shot.py` genera el transcript sintético, valida el BMP y lo convierte a PNG). En Linux sin pantalla: `xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh`. En Windows, desde Git Bash.
-- Para un escenario nuevo, agrega una línea a `SCENARIOS` en el script con las variables `NICTALOPE_DEMO_*` que lo arman (si falta un gancho, súmalo en la vista, mínimo y comentado).
+- Para un escenario nuevo, agrega una línea a `SCENARIOS` en el script con las variables `NICTALOPE_DEMO_*` que lo arman (si falta un gancho, súmalo en la vista, mínimo y comentado). Un cuarto campo opcional agrega TOML al config solo en ese escenario (p. ej. `[browser] dock = 'bottom'`).
 
 En la CI (`.github/workflows/ci.yml`), el job `build` compila y pasa los tests en los 4 sistemas (`macos-apple-silicon`, `macos-intel`, `linux` y `windows`, exigidos por `check`). Detrás corre el job `ui` en Linux (Xvfb + Mesa `llvmpipe`), macOS Apple Silicon (con App Nap desactivado) y Windows con el binario `release` que ya compiló `build` (`UI_SMOKE_DELAY_MS=9000`, `UI_SMOKE_TIMEOUT=90`), sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run.
 
