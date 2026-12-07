@@ -7,6 +7,10 @@
 //!   proceso se frena, como con una terminal lenta) hasta que la app se ponga al día; solo si no
 //!   lee nada por `stall_cut` se la desconecta (el proceso sigue; la app se reconecta y recibe la
 //!   pantalla de nuevo).
+//! - El lector de un panel nuevo no empieza hasta que la app que lo abrió quedó registrada: así
+//!   todo lo que escribe el proceso le llega como salida nueva. Si lo leyera antes, iría solo al
+//!   [`Ring`], y abrir un panel no repite nada (la repetición, además, descarta las consultas que
+//!   el shell manda al arrancar y espera que se contesten).
 //! - Los procesos se lanzan acá mismo (`openpty` + `setsid` + `TIOCSCTTY`), no con el `Pty` de
 //!   alacritty: así el daemon es el único que cosecha a cada hijo y nunca manda una señal a un pid
 //!   ya cosechado (que podría ser de otro proceso).
@@ -473,7 +477,8 @@ fn spawn_child(spec: &SpawnSpec) -> io::Result<(Child, File)> {
     Ok((child, master))
 }
 
-fn spawn_session(shared: &Arc<Shared>, spec: SpawnSpec) -> io::Result<Arc<Session>> {
+/// Abre el panel. Su lector espera hasta que se suelte el `Sender` devuelto (ver `stream_session`).
+fn spawn_session(shared: &Arc<Shared>, spec: SpawnSpec) -> io::Result<(Arc<Session>, Sender<()>)> {
     let id = new_id();
     let (child, master) = spawn_child(&spec)?;
     let pid = child.id();
@@ -499,7 +504,10 @@ fn spawn_session(shared: &Arc<Shared>, spec: SpawnSpec) -> io::Result<Arc<Sessio
     });
     let s = session.clone();
     let (limit, stall_cut, cuts) = (shared.opts.queue_limit, shared.opts.stall_cut, shared.opts.stall_cuts.clone());
+    let (go, wait) = mpsc::channel::<()>();
     std::thread::Builder::new().name("nictalope-daemon-pty".into()).spawn(move || {
+        // Vuelve cuando se suelta `go`: la app ya está registrada (o no se pudo registrar).
+        let _ = wait.recv();
         let mut buf = vec![0u8; proto::CHUNK];
         loop {
             match reader.read(&mut buf) {
@@ -513,7 +521,7 @@ fn spawn_session(shared: &Arc<Shared>, spec: SpawnSpec) -> io::Result<Arc<Sessio
         s.reader_done.store(true, Ordering::SeqCst);
     })?;
     shared.sessions().insert(id, session.clone());
-    Ok(session)
+    Ok((session, go))
 }
 
 /// Guarda la salida y se la pasa a la app conectada. Con su cola llena espera (sin el candado y
@@ -614,20 +622,28 @@ fn serve(shared: &Arc<Shared>, mut stream: UnixStream) -> io::Result<()> {
         Frame::Spawn(spec) => {
             let size = spec.size;
             match spawn_session(shared, spec) {
-                Ok(s) => stream_session(shared, &s, stream, size, false),
+                Ok((s, go)) => stream_session(shared, &s, stream, size, Some(go)),
                 Err(e) => proto::write_frame(&mut stream, &Frame::Error(e.to_string())),
             }
         }
         Frame::Attach { id, key, size } => match shared.get(id).filter(|s| peer::same_key(&key, &s.key)) {
-            Some(s) => stream_session(shared, &s, stream, size, true),
+            Some(s) => stream_session(shared, &s, stream, size, None),
             None => proto::write_frame(&mut stream, &Frame::Error("no existe".into())),
         },
         _ => Ok(()),
     }
 }
 
-/// La conexión pasa a ser el canal del panel hasta que alguna punta cierre.
-fn stream_session(shared: &Arc<Shared>, s: &Arc<Session>, mut stream: UnixStream, size: Size, replay: bool) -> io::Result<()> {
+/// La conexión pasa a ser el canal del panel hasta que alguna punta cierre. Con `go` (el panel se
+/// acaba de abrir) no hay nada que repetir: se suelta una vez registrada la app, para que el
+/// lector del PTY recién ahí empiece. Sin `go` (reconexión), primero llega la pantalla.
+fn stream_session(
+    shared: &Arc<Shared>,
+    s: &Arc<Session>,
+    mut stream: UnixStream,
+    size: Size,
+    go: Option<Sender<()>>,
+) -> io::Result<()> {
     let conn = shared.next_conn.fetch_add(1, Ordering::SeqCst);
     // Sin tiempos: la app puede no teclear nada por horas, y la escritura va por su hilo.
     stream.set_read_timeout(None)?;
@@ -640,7 +656,7 @@ fn stream_session(shared: &Arc<Shared>, s: &Arc<Session>, mut stream: UnixStream
         let client = Client::new(conn, &stream)?;
         // Todo esto entra a la cola antes que cualquier salida nueva (el candado está tomado).
         client.push(Frame::Ready { id: s.id, pid: s.pid, key: s.key.clone() }.encode());
-        if replay {
+        if go.is_none() {
             for chunk in st.ring.snapshot().chunks(proto::CHUNK) {
                 client.push(Frame::Replay(chunk.to_vec()).encode());
             }
@@ -654,6 +670,7 @@ fn stream_session(shared: &Arc<Shared>, s: &Arc<Session>, mut stream: UnixStream
         }
         st.client = Some(client);
     }
+    drop(go);
     // El tamaño de la ventana nueva: los programas a pantalla completa se redibujan con él.
     s.resize(size);
     let mut master = &s.master;
@@ -675,4 +692,66 @@ fn stream_session(shared: &Arc<Shared>, s: &Arc<Session>, mut stream: UnixStream
         st.detached_at = Instant::now();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared() -> Arc<Shared> {
+        Arc::new(Shared {
+            opts: Options {
+                dir: PathBuf::new(),
+                buffer: 1 << 16,
+                linger: Duration::from_secs(1),
+                queue_limit: 1 << 20,
+                stall_cut: Duration::from_secs(10),
+                stall_cuts: Default::default(),
+            },
+            key: String::new(),
+            exe: PathBuf::new(),
+            sessions: Mutex::default(),
+            conns: AtomicUsize::new(0),
+            next_conn: AtomicU64::new(1),
+            last_busy: Mutex::new(Instant::now()),
+            stop: AtomicBool::new(false),
+        })
+    }
+
+    /// Lo que un panel recién abierto escribe antes de que su app quede registrada le llega igual,
+    /// como salida nueva (la repetición descarta consultas y campanas). En CI se perdía el `echo`
+    /// de un test cuando el lector del PTY lo leía antes de eso.
+    #[test]
+    fn first_output_reaches_the_app_that_opened_the_pane() {
+        let shared = shared();
+        let size = Size { cols: 80, rows: 24, cell_w: 8, cell_h: 16 };
+        let spec = SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "echo listo; read x".into()],
+            cwd: None,
+            env: std::env::vars().collect(),
+            size,
+            window_id: 1,
+            label: String::new(),
+        };
+        let (s, go) = spawn_session(&shared, spec).unwrap();
+        // La carrera, con la ventana bien abierta: el proceso escribe antes del registro.
+        std::thread::sleep(Duration::from_millis(300));
+        let (ours, mut app) = UnixStream::pair().unwrap();
+        let (sh, ss) = (shared.clone(), s.clone());
+        std::thread::spawn(move || stream_session(&sh, &ss, ours, size, Some(go)));
+        app.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut out = Vec::new();
+        while !String::from_utf8_lossy(&out).contains("listo") {
+            match proto::read_frame(&mut app) {
+                Ok(Some(Frame::Data(b))) => out.extend(b),
+                Ok(Some(Frame::Replay(_))) => panic!("llegó como repetición, no como salida"),
+                Ok(Some(_)) => {}
+                r => panic!("no llegó \"listo\" ({r:?}); llegó {:?}", String::from_utf8_lossy(&out)),
+            }
+        }
+        if let Some(w) = s.kill() {
+            w.join().unwrap();
+        }
+    }
 }
