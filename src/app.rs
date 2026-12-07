@@ -1517,6 +1517,11 @@ impl App {
                 }
             }
             Action::Week => self.share_week(),
+            Action::RemoteControl => {
+                if let Some(id) = self.focused_id() {
+                    self.remote_control(id);
+                }
+            }
             Action::PrevPrompt => self.jump_prompt(true),
             Action::NextPrompt => self.jump_prompt(false),
             Action::CopyLastOutput => self.copy_last_output(),

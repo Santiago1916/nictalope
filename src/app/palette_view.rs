@@ -10,7 +10,7 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 28] = [
+        let actions: [(Action, &'static str); 29] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
@@ -20,6 +20,7 @@ impl App {
             (Action::Record, rec_key),
             (Action::Share, "act.share"),
             (Action::Week, "act.week"),
+            (Action::RemoteControl, "act.remote_control"),
             (Action::Metrics, "act.metrics"),
             (Action::NewTab, "act.new_tab"),
             (Action::NewClaude, "act.new_claude"),

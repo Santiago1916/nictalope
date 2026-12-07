@@ -12,6 +12,7 @@ const CARD: Vec2 = vec2(600.0, 315.0);
 pub(super) enum PaneExtra {
     Record(PaneId),
     Share(PaneId),
+    RemoteControl(PaneId),
 }
 
 impl App {
@@ -78,13 +79,37 @@ impl App {
             *out = Some(PaneExtra::Share(id));
             ui.close();
         }
+        if self.procs.get(&id).and_then(|p| p.agent) == Some("claude")
+            && ui.button(t("act.remote_control")).on_hover_text(t("rc.hint")).clicked()
+        {
+            *out = Some(PaneExtra::RemoteControl(id));
+            ui.close();
+        }
     }
 
     pub(super) fn apply_pane_extra(&mut self, e: PaneExtra) {
         match e {
             PaneExtra::Record(id) => self.toggle_recording(id),
             PaneExtra::Share(id) => self.share_session(id),
+            PaneExtra::RemoteControl(id) => self.remote_control(id),
         }
+    }
+
+    /// Claude's Remote Control for this session (`/remote-control`): follow it and answer it from
+    /// the Claude app or claude.ai/code, from anywhere. It goes through Anthropic and needs a
+    /// claude.ai login; nictalope's own remote (`[remote]`) stays on your network and works with
+    /// any program.
+    pub(super) fn remote_control(&mut self, id: PaneId) {
+        if self.procs.get(&id).and_then(|p| p.agent) != Some("claude") {
+            self.toast(t("rc.not_claude"));
+            return;
+        }
+        if self.panes.get(&id).and_then(|p| p.hook.as_ref()).is_some_and(|h| h.working) {
+            self.toast(t("rc.busy"));
+            return;
+        }
+        self.orch.outbox.paste_at(id, "/remote-control".to_string(), Instant::now());
+        self.toast(tf("rc.sent", &[("name", &self.display_name(id))]));
     }
 
     /// Arma la tarjeta del panel `id` y la pone en pantalla para capturarla.
