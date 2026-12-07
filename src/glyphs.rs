@@ -2,7 +2,7 @@
 //!
 //! # Decisión
 //!
-//! Antes de sumar un shaper o un atlas propio se evaluó lo que ya trae egui/epaint 0.37:
+//! Antes de sumar un shaper o un atlas propio se evaluó lo que ya trae egui/epaint (en 0.37; 0.38 sigue igual):
 //!
 //! - **Shaping**: epaint shapea cada texto con `harfrust` (port de HarfBuzz) sobre `skrifa`, con
 //!   las features por defecto de OpenType (`liga`, `clig`, `calt`...). La grilla pinta el texto ASCII

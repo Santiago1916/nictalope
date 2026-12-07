@@ -249,6 +249,8 @@ Con `[daemon] enabled = true` (macOS y Linux), `nictalope daemon run` es dueño 
 ## Decisiones
 
 - **`eframe`/`egui` + `glow`:** OpenGL en vez de `wgpu` mantiene la huella gráfica cerca de ~100 MB (frente a ~175 MB), con `accesskit` integrado y emoji a color con la feature `color_fonts` de `epaint` (sin un segundo shaper ni atlas propio; ver `glyphs.rs`).
+- **El grupo egui se sube junto y a mano donde Dependabot no llega:** `eframe` (las dos entradas de `Cargo.toml`, la general y la de Linux), `epaint`, `epaint_default_fonts` y `egui_commonmark` van en el mismo PR, y el `harfrust` de `[dev-dependencies]` va a la versión que pida `epaint` (`cargo tree -i harfrust`) para que los tests de `glyphs.rs` moldeen como la app. Al subir, conviene correr `scripts/ui-smoke.sh` con el binario de antes y el de después y comparar las capturas: en 0.38, por ejemplo, el texto dentro de los botones se alinea distinto y las ventanas hijas heredan la transparencia de la principal, y egui_commonmark 0.27 dejó en 0 el espacio entre columnas de las tablas (el lector y Notas pasan `table_column_spacing`).
+- **Ventanas hijas con `transparent` explícito:** desde eframe 0.38, un `ViewportBuilder` sin `with_transparent` hereda el de la ventana principal. La terminal rápida (`quick_view.rs`) pide `with_transparent(false)` porque no tiene el desenfoque de la principal, y el fondo de demo (`translucency_view.rs`) también lo fija.
 - **`alacritty_terminal` envuelto, no bifurcado:** la grabación `.cast`, `OSC 7501` de `agy`, los avisos `OSC 9/99/777`, el reemplazo de `OSC 133` y las imágenes kitty/sixel viven en `RecPty` antes del parser VT.
 - **Sin runtime asíncrono ni TLS propio:** hilos nativos + canales estándar, `tungstenite` síncrono para el servidor IDE y `curl` del sistema para las dos únicas salidas opcionales de red (`updates.rs` una vez al día y avisos push `ntfy` opt-in). Cero telemetría.
 - **Configuración ajena intacta:** hooks, servidores MCP, integración de shell y perfiles de cuenta se inyectan por bandera o entorno de sesión sin escribir en `~/.claude/settings.json`, `~/.codex` ni `~/.zshrc`.
@@ -257,4 +259,5 @@ Con `[daemon] enabled = true` (macOS y Linux), `nictalope daemon run` es dueño 
 
 - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` redirigen archivos de configuración y datos para pruebas aisladas.
 - `NICTALOPE_LAUNCH`, `NICTALOPE_CWD`, `NICTALOPE_KEYS`, `NICTALOPE_TYPE='texto\n'` y `NICTALOPE_SCREENSHOT=/tmp/x.bmp` automatizan paneles y guardan capturas de la propia ventana sin permisos de grabación de pantalla.
+- `NICTALOPE_WINDOW_POS=x,y` abre la ventana en esa posición (`scripts/ui-smoke.sh` la usa para correr escenarios en paralelo sin que una ventana tape del todo a otra).
 - `NICTALOPE_HOOK_LOG`, `NICTALOPE_AGY_OSC_LOG`, `NICTALOPE_IDE_DEBUG=1` y `NICTALOPE_A11Y_LOG=1` registran el tráfico de los puentes y del árbol de accesibilidad.

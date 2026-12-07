@@ -94,7 +94,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) junto con `cargo build --release`, `--export-icon` y `scripts/check-commit.sh`, y deben pasar.
+Los tres corren en CI (en macOS Apple Silicon, Linux y Windows; macOS Intel solo en los push a `develop` y `main`) junto con `cargo build --release`, `--export-icon` y `scripts/check-commit.sh`, y deben pasar.
 
 ## Pautas
 
