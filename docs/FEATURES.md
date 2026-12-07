@@ -113,6 +113,7 @@ Reconoce en local keys de GitHub, OpenAI, Anthropic, AWS, Slack, Google y Stripe
 
 ### Lee las respuestas en markdown y mira la línea de tiempo
 - **Lector en markdown (⌘⇧M):** muestra las respuestas de Claude con títulos, tablas y bloques de código completos con botón de copiar (`←` / `→` cambian de turno y se actualiza solo).
+- **Vista previa de archivos `.md`:** ⌘ + clic en la ruta de un `.md` en el terminal (`docs/IDEAS.md`) lo abre con formato en el mismo lector, sin salir de nictalope: títulos y negritas en color, enlaces que se abren ahí mismo (con «← Volver»), recarga sola si el archivo cambia y botón «Abrir en el editor». Con `archivo.md:12` sigue abriendo el editor; `[terminal] markdown_preview = false` lo apaga.
 - **Grabadora de vuelo (⌘⇧L):** dibuja la sesión como línea de tiempo (tramos trabajando, esperando e inactivo; cada herramienta con comando, duración y error; tus mensajes y tokens por turno). Clic en un mensaje lo abre en el lector.
 
 ![Lector en markdown con tabla y bloque de código](img/reader.webp)

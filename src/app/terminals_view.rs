@@ -431,6 +431,15 @@ impl App {
             _ => {
                 let cwd = self.procs.get(&id).and_then(|x| x.cwd.clone());
                 let (path, line, col) = finder::split_location(&f.text, cwd.as_deref());
+                // Un .md se lee con formato aquí mismo (sin línea: con `archivo.md:12` se quiere editar).
+                if line.is_none()
+                    && self.cfg.terminal.markdown_preview
+                    && crate::reader::is_markdown(&path)
+                    && path.is_file()
+                    && self.open_markdown(id, path.clone())
+                {
+                    return;
+                }
                 if path.exists() {
                     platform::open_at(&path, line, col, self.cfg.terminal.editor.as_deref());
                 } else {

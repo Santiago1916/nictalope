@@ -113,6 +113,7 @@ Locally detects GitHub, OpenAI, Anthropic, AWS, Slack, Google, and Stripe keys, 
 
 ### Read responses as Markdown and inspect the timeline
 - **Markdown reader (⌘⇧M):** renders Claude's responses with headings, tables, and full code blocks with a copy button (`←` / `→` step between turns, updating live).
+- **`.md` file preview:** ⌘ + click on a `.md` path in the terminal (`docs/IDEAS.md`) opens it formatted in the same reader without leaving nictalope: colored headings and bold text, links that open in place (with “← Back”), live reload when the file changes, and an “Open in editor” button. `file.md:12` still opens the editor; `[terminal] markdown_preview = false` turns it off.
 - **Flight recorder (⌘⇧L):** plots the session as a timeline (working, waiting, and idle spans; every tool call with command, duration, and failure status; your messages and per-turn tokens). Clicking a message opens that turn in the reader.
 
 ![Markdown reader showing a table and code block](img/reader.webp)

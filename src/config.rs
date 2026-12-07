@@ -355,6 +355,8 @@ pub struct TerminalConfig {
     /// Comando para abrir `archivo:línea` con ⌘ + clic, con `{file}`, `{line}` y `{col}`.
     /// Vacío = VS Code, Cursor o Zed si están instalados; si no, la app del sistema.
     pub editor: Option<String>,
+    /// ⌘ + clic en un `.md` (sin `:línea`) lo muestra con formato en el lector en vez de abrir el editor.
+    pub markdown_preview: bool,
     /// Protocolo de teclado kitty para los programas que lo piden (⇧⏎, Esc y Ctrl+letra sin ambigüedad).
     pub kitty_keyboard: bool,
     /// Miniatura de las imágenes pegadas junto a su marcador (`[Image #1]`). Ver pasted_images.rs.
@@ -514,6 +516,7 @@ impl Default for TerminalConfig {
             restore_sessions: true,
             on_close: "ask".into(),
             editor: None,
+            markdown_preview: true,
             kitty_keyboard: true,
             image_previews: true,
             image_strip: true,
@@ -878,6 +881,7 @@ kitty_keyboard = true           # ⇧⏎, Esc y Ctrl+letra sin ambigüedad en lo
 image_previews = true           # miniatura de las imágenes pegadas junto a su [Image #1]; pasar el ratón la agranda
 image_strip = true              # tira inferior con las imágenes pegadas mientras el prompt sigue sin enviar
 # editor = "code -g {file}:{line}:{col}"   # ⌘+clic en archivo:línea; vacío = VS Code, Cursor o Zed si están
+markdown_preview = true         # ⌘+clic en un .md lo lee con formato aquí mismo (false = abrirlo en el editor)
 
 # Daemon: los procesos de los paneles siguen vivos al cerrar la ventana (macOS y Linux; en Windows
 # no hace nada). Al reabrir, cada panel vuelve a su lugar con lo último de su pantalla. Cerrar un
