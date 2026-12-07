@@ -94,13 +94,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) junto con `cargo build --release`, `--export-icon` y `scripts/check-commit.sh`, y deben pasar.
+Los tres corren en CI y deben pasar. En cada PR corren en Linux, con el formato, `cargo build --release`, `--export-icon`, la prueba de interfaz y `scripts/check-commit.sh`, y en Windows clippy y tests. En cada push a `develop` y `main` corre todo en macOS (Apple Silicon e Intel), Linux y Windows.
 
 ## Pautas
 
 - Un PR = un cambio. Si toca el renderer o el teclado, cuenta cómo lo probaste (layout de teclado, agente, tema).
 - **Teclado:** no rompas el teclado español: ⌥ escribe `@ # | [ ]`. Si cambias `src/keys.rs`, agrega casos al test.
-- **Multiplataforma:** lo que dependa del sistema va en `src/platform.rs` (o detrás de `cfg`). El CI compila y prueba en macOS Apple Silicon, macOS Intel, Linux y Windows; los cuatro tienen que pasar.
+- **Multiplataforma:** lo que dependa del sistema va en `src/platform.rs` (o detrás de `cfg`). Los PR se prueban en Linux y Windows, y macOS (Apple Silicon e Intel) se prueba al fusionar a `develop`: si tocas algo de macOS, pruébalo en tu Mac antes de abrir el PR. Si el push a `develop` queda en rojo, se arregla antes de seguir.
 - **Privacidad:** nada de red ni telemetría. Si una función necesita red, tiene que ser opt-in y estar documentada en SECURITY.md.
 - **Memoria:** mide antes y después con `footprint -p $(pgrep -x nictalope)` si tocas el render o los buffers.
 - **Config:** si agregas una opción, ponla en la plantilla de `src/config.rs` (con su comentario) y en `docs/CONFIG.md`.
@@ -145,12 +145,18 @@ scripts/ui-smoke.sh
 - Solo necesita `bash`, `git` y `python3` >= 3.8 (biblioteca estándar: `scripts/ui-shot.py` genera el transcript sintético, valida el BMP y lo convierte a PNG). En Linux sin pantalla: `xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh`. En Windows, desde Git Bash.
 - Para un escenario nuevo, agrega una línea a `SCENARIOS` en el script con las variables `NICTALOPE_DEMO_*` que lo arman (si falta un gancho, súmalo en la vista, mínimo y comentado). Un cuarto campo opcional agrega TOML al config solo en ese escenario (p. ej. `[browser] dock = 'bottom'`).
 
-En la CI (`.github/workflows/ci.yml`), el job `build` corre en `linux`, `windows` y `macos`: formato (en Linux), clippy, tests, el binario `release` y, con ese mismo binario, la prueba de interfaz (`UI_SMOKE_JOBS=3`, `UI_SMOKE_DELAY_MS=9000`, `UI_SMOKE_TIMEOUT=90`; en Linux con Xvfb y Mesa `llvmpipe`, en Windows con Mesa y en macOS con App Nap desactivado). Sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run. Así cada corrida pide una sola máquina macOS, la más escasa. El job `check` es el que exigen las reglas de `main` y `develop`.
+En la CI (`.github/workflows/ci.yml`), el job `build` hace formato (en Linux), clippy, tests, el binario `release` y, con ese mismo binario, la prueba de interfaz (`UI_SMOKE_JOBS=3`, `UI_SMOKE_DELAY_MS=9000`, `UI_SMOKE_TIMEOUT=90`; en Linux con Xvfb y Mesa `llvmpipe`, en Windows con Mesa y en macOS con App Nap desactivado). Sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run. El job `check` es el que exigen las reglas de `main` y `develop`.
+
+Dónde corre `build` lo decide el job `changes`:
+
+- **En cada PR:** `linux` completo y `windows` con clippy y tests, sin el binario `release` ni la prueba de interfaz. Tarda unos 4 minutos.
+- **En cada push a `develop` y `main`:** `macos`, `linux` y `windows`, todos completos, y en `macos` también el binario Intel (x86_64 bajo Rosetta 2).
+
+Los PR no piden máquinas macOS porque son las más escasas de GitHub: a veces no aparece ninguna en 15 minutos, el job se cancela sin haber probado nada y `check` falla. Lo que se rompa solo en macOS se ve en el push a `develop`, antes de cualquier release.
 
 Para que un PR chico no espere de más:
 
 - Si el PR solo toca documentación (los `.md` de la raíz, `docs/` salvo `LAYOUTS.md`, que la app compila, `LICENSE` y las plantillas de issues), el job `changes` lo detecta, `build` se salta y `check` pasa igual.
-- El binario Intel (x86_64 bajo Rosetta 2) se prueba en el mismo runner de macOS, pero solo en los push a `develop` y `main`: si algo se rompe solo en Intel, se ve al fusionar a `develop`, antes de cualquier release.
 - Solo los push a `develop` y `main` guardan caché de Rust. Los PR la leen, pero no suben la suya.
 
 No se comparan contra capturas de referencia: las fuentes y el render cambian entre máquinas. Si más adelante hace falta, la forma razonable es guardar referencias por sistema en `docs/img/ui-ref/<sistema>/` y comparar con tolerancia (por ejemplo, fracción de píxeles que difieren más de un umbral de color, o un hash perceptual), como aviso en el resumen y no como falla.
