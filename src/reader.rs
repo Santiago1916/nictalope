@@ -1,5 +1,6 @@
 //! Lector en markdown: las respuestas del agente, sacadas del transcript de Claude Code, para leerlas
-//! con formato (la TUI corta los bloques de código y no deja copiarlos enteros).
+//! con formato (la TUI corta los bloques de código y no deja copiarlos enteros). También muestra un
+//! archivo `.md` con formato (⌘ + clic en su ruta en el terminal), y se recarga si el archivo cambia.
 
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -31,6 +32,53 @@ pub struct Reader {
     pending_prompt: Option<String>,
     pub cache: egui_commonmark::CommonMarkCache,
     pub scroll_to_top: bool,
+    /// Con un archivo en vez de un transcript: su ruta, su fecha de modificación y los que se dejaron
+    /// atrás siguiendo enlaces (para volver).
+    pub file: Option<PathBuf>,
+    modified: Option<std::time::SystemTime>,
+    pub back: Vec<PathBuf>,
+}
+
+/// Lo más que se lee de un archivo markdown (uno más grande se corta, avisando).
+const FILE_MAX: u64 = 2 * 1024 * 1024;
+
+/// Si la ruta es un archivo markdown (por la extensión).
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["md", "markdown", "mdown", "mkd"].iter().any(|m| e.eq_ignore_ascii_case(m)))
+}
+
+/// El texto de un archivo markdown, cortado a [`FILE_MAX`].
+fn read_markdown(path: &Path) -> Option<String> {
+    let f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut bytes = Vec::new();
+    f.take(FILE_MAX).read_to_end(&mut bytes).ok()?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if len > FILE_MAX {
+        text.push_str("\n\n…");
+    }
+    Some(text)
+}
+
+/// Adónde lleva un enlace del markdown: `None` si es una dirección web, de correo o un ancla (lo
+/// abre el sistema o no hace nada); si no, la ruta del archivo, relativa a `base` (la carpeta del
+/// archivo que se lee o la del panel), sin el `#ancla`.
+pub fn link_target(url: &str, base: Option<&Path>) -> Option<PathBuf> {
+    if url.starts_with('#') || url.contains("://") && !url.starts_with("file://") || url.starts_with("mailto:") {
+        return None;
+    }
+    let path = url.strip_prefix("file://").unwrap_or(url);
+    let path = path.split('#').next().unwrap_or(path);
+    if path.is_empty() {
+        return None;
+    }
+    let path = Path::new(path);
+    Some(match base {
+        Some(b) if path.is_relative() => b.join(path),
+        _ => path.to_path_buf(),
+    })
 }
 
 impl Reader {
@@ -44,6 +92,9 @@ impl Reader {
             pending_prompt: None,
             cache: Default::default(),
             scroll_to_top: true,
+            file: None,
+            modified: None,
+            back: Vec::new(),
         };
         r.reload();
         if r.turns.is_empty()
@@ -55,8 +106,47 @@ impl Reader {
         r
     }
 
-    /// Vuelve a leer si el transcript creció. Si estabas en el último turno, sigue en el último.
+    /// Un archivo markdown con formato. `None` si no se puede leer.
+    pub fn from_file(pane: PaneId, path: PathBuf) -> Option<Self> {
+        let mut r = Self::new(pane, None, None);
+        r.load_file(path)?;
+        Some(r)
+    }
+
+    /// Cambia al archivo `path` (al abrirlo o siguiendo un enlace).
+    pub fn load_file(&mut self, path: PathBuf) -> Option<()> {
+        let text = read_markdown(&path)?;
+        self.modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.turns = vec![Turn { prompt: String::new(), answer: text }];
+        self.index = 0;
+        self.file = Some(path);
+        self.cache = Default::default();
+        self.scroll_to_top = true;
+        Some(())
+    }
+
+    /// Vuelve al archivo de antes de seguir un enlace.
+    pub fn go_back(&mut self) {
+        while let Some(prev) = self.back.pop() {
+            if self.load_file(prev).is_some() {
+                return;
+            }
+        }
+    }
+
+    /// Vuelve a leer si el transcript creció (o el archivo cambió). Si estabas en el último turno,
+    /// sigue en el último.
     pub fn refresh(&mut self) -> bool {
+        if let Some(path) = &self.file {
+            let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+            if modified == self.modified {
+                return false;
+            }
+            self.modified = modified;
+            let Some(text) = read_markdown(path) else { return false };
+            self.turns = vec![Turn { prompt: String::new(), answer: text }];
+            return true;
+        }
         let Some(path) = self.transcript.clone() else { return false };
         let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if len == self.len {
@@ -301,6 +391,45 @@ pub fn parse(jsonl: &str) -> Vec<Turn> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_files_are_recognized_by_extension() {
+        assert!(is_markdown(Path::new("docs/IDEAS.md")));
+        assert!(is_markdown(Path::new("README.MARKDOWN")));
+        assert!(!is_markdown(Path::new("src/main.rs")));
+        assert!(!is_markdown(Path::new("md")));
+    }
+
+    #[test]
+    fn links_resolve_from_the_file_folder() {
+        let base = Path::new("/repo");
+        assert_eq!(link_target("docs/IDEAS.md", Some(base)), Some(PathBuf::from("/repo/docs/IDEAS.md")));
+        assert_eq!(link_target("../x.md#parte", Some(Path::new("/repo/docs"))), Some(PathBuf::from("/repo/docs/../x.md")));
+        assert_eq!(link_target("/abs/a.md", Some(base)), Some(PathBuf::from("/abs/a.md")));
+        assert_eq!(link_target("file:///abs/b.md", Some(base)), Some(PathBuf::from("/abs/b.md")));
+        assert_eq!(link_target("https://example.com/a.md", Some(base)), None);
+        assert_eq!(link_target("mailto:a@b.c", Some(base)), None);
+        assert_eq!(link_target("#seccion", Some(base)), None);
+    }
+
+    #[test]
+    fn a_markdown_file_opens_and_reloads_when_it_changes() {
+        let dir = std::env::temp_dir().join(format!("nictalope-reader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NOTAS.md");
+        std::fs::write(&path, "# Uno").unwrap();
+        let mut r = Reader::from_file(1, path.clone()).expect("readable");
+        assert_eq!(r.current().map(|t| t.answer.as_str()), Some("# Uno"));
+        assert!(!r.refresh(), "unchanged");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, "# Dos").unwrap();
+        let f = std::fs::File::options().write(true).open(&path).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2)).unwrap();
+        assert!(r.refresh());
+        assert_eq!(r.current().map(|t| t.answer.as_str()), Some("# Dos"));
+        assert!(Reader::from_file(1, dir.join("no-existe.md")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn builds_turns_from_a_transcript() {

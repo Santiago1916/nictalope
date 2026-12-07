@@ -224,8 +224,19 @@ fn notify_command(os: &str, title: &str, body: &str) -> (&'static str, Vec<Strin
     }
 }
 
-/// Sends a desktop notification.
-pub fn notify(title: &str, body: &str) {
+/// Sends a desktop notification of `kind`, about `pane` if it came from one. On macOS, inside
+/// `nictalope.app`, it carries nictalope's icon and a thumbnail with the notifications' pet on the kind's
+/// color, and clicking it takes you to that pane (see native_notify.rs and notice.rs); otherwise it goes
+/// through the system's command line tool.
+pub fn notify(kind: crate::notice::Kind, pane: Option<crate::layout::PaneId>, title: &str, body: &str) {
+    if !crate::native_notify::send(&outgoing(title), &outgoing(body), pane, crate::notice::badge_png(kind)) {
+        notify_script(title, body);
+    }
+}
+
+/// Sends a desktop notification through the system's command line tool (`osascript`, PowerShell or
+/// `notify-send`).
+pub fn notify_script(title: &str, body: &str) {
     let os = if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(windows) {

@@ -1,6 +1,7 @@
 //! Utilidades generales de la ventana, fuentes, formato y watchers auxiliares.
 
 use super::*;
+use crate::notice::Kind as Notice;
 
 /// Link OSC 8 (los que imprimen `ls --hyperlink`, gh, los agentes...) bajo un punto, con su tramo en la línea.
 pub(super) fn hyperlink_at<T>(term: &alacritty_terminal::Term<T>, point: alacritty_terminal::index::Point) -> Option<Found> {
@@ -198,14 +199,14 @@ pub fn fmt_tokens(n: u64) -> String {
     }
 }
 
-pub(super) fn notify_done(agent: &str, title: &str) {
+pub(super) fn notify_done(pane: PaneId, agent: &str, title: &str) {
     let msg = if title.is_empty() { tf("notify.done", &[("agent", agent)]) } else { format!("{agent}: {}", clean_title(title)) };
-    platform::notify("nictalope", &msg);
+    platform::notify(Notice::Done, Some(pane), "nictalope", &msg);
 }
 
 /// BMP de 32 bits sin compresión (suficiente para capturas de depuración, sin dependencias).
 pub fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Result<()> {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let data_len = w * h * 4;
     let mut out = Vec::with_capacity(54 + data_len);
     let u32le = |v: u32| v.to_le_bytes();
@@ -219,7 +220,7 @@ pub fn write_bmp(path: &std::path::Path, img: &egui::ColorImage) -> std::io::Res
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&32u16.to_le_bytes());
     out.extend_from_slice(&[0; 24]);
-    for px in &img.pixels {
+    for px in img.pixels() {
         out.extend_from_slice(&[px.b(), px.g(), px.r(), px.a()]);
     }
     std::fs::write(path, out)

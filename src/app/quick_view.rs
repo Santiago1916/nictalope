@@ -271,6 +271,9 @@ impl App {
             .with_inner_size(size)
             .with_resizable(false)
             .with_taskbar(false)
+            // Opaca aunque la principal sea translúcida: desde eframe 0.38 las ventanas hijas heredan
+            // `transparent` de la raíz si no lo dicen, y esta no tiene el desenfoque de la principal.
+            .with_transparent(false)
             .with_active(true);
         let ctx = ui.ctx().clone();
         // macOS cambia el alto dejando fijo el borde de abajo: el de arriba se vuelve a pegar en el mismo cuadro.

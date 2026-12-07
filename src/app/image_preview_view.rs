@@ -125,8 +125,8 @@ fn load(dir: &std::path::Path, src: ImageSource) -> Option<Loaded> {
             pi::save_rgba(dir, img.width, img.height, &img.bytes)
         }
         ImageSource::Pasted(img) => {
-            let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-            pi::save_rgba(dir, img.size[0], img.size[1], &rgba)
+            let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            pi::save_rgba(dir, img.width(), img.height(), &rgba)
         }
         ImageSource::File(path) => pi::save_file(dir, &path),
     }

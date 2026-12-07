@@ -1,6 +1,7 @@
 //! Eventos del bridge de Claude, cuotas, aprobaciones y sesiones en segundo plano.
 
 use super::*;
+use crate::notice::Kind as Notice;
 use std::path::Path;
 
 use crate::bridge::{BridgeEvent, Effect, Hook, HookEvent};
@@ -150,7 +151,7 @@ impl App {
                 if !window_focused {
                     let key = if held { "budget.held_notify" } else { "approvals.notify" };
                     let msg = tf(key, &[("agent", name), ("tool", &req.tool)]);
-                    platform::notify("nictalope", &msg);
+                    platform::notify(Notice::Approval, Some(pane), "nictalope", &msg);
                     if self.cfg.integrations.push.enabled {
                         platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
                     }
@@ -183,9 +184,9 @@ impl App {
             {
                 self.quota_warned.push((key, reset));
                 let msg = tf("quota.warn", &[("p", &format!("{pct:.0}")), ("w", t(label)), ("t", &until(reset))]);
-                self.toast(msg.clone());
+                self.toast_kind(Notice::Info, msg.clone());
                 if !window_focused {
-                    platform::notify("nictalope", &msg);
+                    platform::notify(Notice::Info, None, "nictalope", &msg);
                 }
             }
         }

@@ -14,25 +14,85 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ¿El PR toca algo más que documentación? Si no, `build` se salta y `check` pasa igual. Los push a main y
+  # develop corren todo siempre. También decide en qué sistemas corre `build` (ver `matrix`).
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      # Los PR no piden máquinas macOS: son las más escasas de GitHub y a veces no aparece ninguna en 15
+      # minutos (el job se cancela y `check` falla sin haber probado nada). En un PR corren Linux completo
+      # (con la prueba de interfaz) y Windows con clippy y tests, que es lo que más se rompe ahí. Cada push
+      # a develop y main corre todo en los tres sistemas, con macOS Intel bajo Rosetta 2: lo que se rompa
+      # solo en macOS se ve al fusionar a develop, antes de cualquier release.
+      - id: matrix
+        run: |
+          linux='{"name":"linux","os":"ubuntu-latest","bin":"nictalope","intel":false,"full":true}'
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            macos='{"name":"macos","os":"macos-latest","bin":"nictalope","intel":true,"full":true}'
+            windows='{"name":"windows","os":"windows-latest","bin":"nictalope.exe","intel":false,"full":true}'
+            echo "matrix={\"include\":[$macos,$linux,$windows]}" | tee -a "$GITHUB_OUTPUT"
+          else
+            windows='{"name":"windows","os":"windows-latest","bin":"nictalope.exe","intel":false,"full":false}'
+            echo "matrix={\"include\":[$linux,$windows]}" | tee -a "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v5
+        if: github.event_name == 'pull_request'
+        with:
+          # El merge commit del PR y sus padres: el primero es la punta de la rama base.
+          fetch-depth: 2
+      - id: diff
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            echo "code=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Documentación: los .md de la raíz, docs/ (menos LAYOUTS.md, que la app compila con
+          # include_str!), LICENSE y las plantillas de issues. Los .md de plugins/ también se compilan.
+          docs_only() {
+            case "$1" in
+              docs/LAYOUTS.md) return 1 ;;
+              docs/* | LICENSE | .github/ISSUE_TEMPLATE/*) return 0 ;;
+              */*) return 1 ;;
+              *.md) return 0 ;;
+            esac
+            return 1
+          }
+          # Ante la duda, se corre todo: si HEAD no es el merge commit del PR, o si `git diff` falla (y con
+          # él el paso, porque corre con `bash -e`), `build` no se salta.
+          if ! git rev-parse -q --verify HEAD^2 >/dev/null; then
+            echo "HEAD no es un merge commit: se corre todo"
+            echo "code=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only HEAD^1 HEAD)
+          code=false
+          while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            if docs_only "$f"; then echo "  docs    $f"; else echo "  código  $f"; code=true; fi
+          done <<<"$files"
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   build:
     name: build (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { name: macos-apple-silicon, os: macos-latest, target: "", cargo_args: "", bin_dir: target/release, upload_bin: true }
-          # `macos-15-intel` tardaba 13–19 min por PR; en Apple Silicon se compila para x86_64 y los
-          # tests e `--export-icon` corren el binario Intel real bajo Rosetta 2.
-          - { name: macos-intel, os: macos-latest, target: x86_64-apple-darwin, cargo_args: "--target x86_64-apple-darwin", bin_dir: target/x86_64-apple-darwin/release, upload_bin: false }
-          - { name: linux, os: ubuntu-latest, target: "", cargo_args: "", bin_dir: target/release, upload_bin: true }
-          - { name: windows, os: windows-latest, target: "", cargo_args: "", bin_dir: target/release, upload_bin: true }
+      # Sale de `changes`: en los push, macos (también Intel), linux y windows, todos completos; en los PR,
+      # linux completo y windows sin `full` (clippy y tests, sin el binario release ni la prueba de interfaz).
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     env:
+      INTEL: ${{ matrix.intel }}
       # Sin debuginfo pesada en dev/test: enlaza más rápido y achica el caché de `target/`.
       CARGO_PROFILE_DEV_DEBUG: "0"
       # `Cargo.toml` deja `lto = "fat"` y `codegen-units = 1` para los binarios finales del release
       # (`build-release.yml`). En cada PR eso re-optimizaba todo el grafo en un solo hilo (3–9 min);
-      # sin LTO el binario `--release` sigue optimizado para `ui` y enlaza en segundos con caché.
+      # sin LTO el binario `--release` sigue optimizado para la prueba de interfaz y enlaza en segundos.
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
@@ -41,77 +101,53 @@ jobs:
         with:
           components: clippy, rustfmt
       - name: Target x86_64 y Rosetta 2
-        if: matrix.target != ''
+        if: env.INTEL == 'true'
         run: |
-          rustup target add "${{ matrix.target }}"
+          rustup target add x86_64-apple-darwin
           if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
             sudo softwareupdate --install-rosetta --agree-to-license
           fi
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: build-${{ matrix.name }}
-      - name: Dependencias de Linux (X11, Wayland)
+          # Solo los push a develop y main guardan caché; los PR la leen. La de un PR solo le servía a ese PR,
+          # ocupaba ~2 GB (GitHub da 10 GB por repo y borra las más viejas) y subirla tardaba 30–40 s por job.
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Dependencias de Linux (X11, Wayland, Xvfb y Mesa por software)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            xvfb xauth libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 \
+            libxrandr2 libxi6 fonts-dejavu-core
       - name: Formato
         if: runner.os == 'Linux'
         run: cargo fmt --check
-      - run: cargo clippy --all-targets ${{ matrix.cargo_args }} -- -D warnings
-      - run: cargo test ${{ matrix.cargo_args }}
-      - run: cargo build --release ${{ matrix.cargo_args }}
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+        if: matrix.full
       - name: El binario arranca y exporta su ícono
+        if: matrix.full
         shell: bash
         run: |
-          bin="${{ matrix.bin_dir }}/nictalope"
-          [[ "$RUNNER_OS" == "Windows" ]] && bin="$bin.exe"
-          "$bin" --export-icon icon-check.png 64
+          mkdir -p bin
+          cp "target/release/${{ matrix.bin }}" bin/
+          "bin/${{ matrix.bin }}" --export-icon icon-check.png 64
           test -s icon-check.png
       - name: Validador de commits
         if: runner.os != 'Windows'
         run: |
           scripts/check-commit.sh "feat(pet): add a fox"
           ! scripts/check-commit.sh "cambios varios"
-      # El job `ui` prueba este mismo binario (no vuelve a compilar).
-      - name: Binario para la prueba de la interfaz
-        if: matrix.upload_bin
-        uses: actions/upload-artifact@v7
-        with:
-          name: bin-${{ matrix.name }}
-          path: |
-            target/release/nictalope
-            target/release/nictalope.exe
-          if-no-files-found: error
-          retention-days: 3
 
-  # Prueba de humo de la interfaz: abre la app real con escenarios (paleta, ajustes, lector, métricas,
-  # grabadora de vuelo, revisión, split), guarda una captura de cada uno y falla si la app se cae o la
-  # captura sale vacía. Las capturas quedan como artefacto del run y la tabla en el resumen.
-  ui:
-    name: ui (${{ matrix.name }})
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: linux, os: ubuntu-latest, bin: nictalope }
-          - { name: macos-apple-silicon, os: macos-latest, bin: nictalope }
-          - { name: windows, os: windows-latest, bin: nictalope.exe }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v8
-        with:
-          name: bin-${{ matrix.name }}
-          path: bin
-      - name: Dependencias de Linux (Xvfb y Mesa por software)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 libxkbcommon-x11-0 \
-            libx11-xcb1 libxcursor1 libxrandr2 libxi6 fonts-dejavu-core
+      # Prueba de humo de la interfaz, con el binario que se acaba de compilar: abre la app real con
+      # escenarios (paleta, ajustes, lector, métricas, grabadora de vuelo, revisión, split…), guarda una
+      # captura de cada uno y falla si la app se cae o la captura sale vacía. Las capturas quedan como
+      # artefacto `ui-<sistema>` y la tabla en el resumen del run.
       - name: Dependencias de Windows (Mesa por software para OpenGL 2.0+)
-        if: runner.os == 'Windows'
+        if: matrix.full && runner.os == 'Windows'
         shell: pwsh
         run: |
           # Suma SHA-256 del paquete oficial pal1000/mesa-dist-win 26.3.1 (mesa3d-26.3.1-release-msvc.7z).
@@ -135,9 +171,11 @@ jobs:
             throw "No quedaron las DLL de Mesa en bin/"
           }
       - name: macOS sin App Nap (la ventana sigue dibujando aunque no tenga el foco)
-        if: runner.os == 'macOS'
+        if: matrix.full && runner.os == 'macOS'
         run: defaults write NSGlobalDomain NSAppSleepDisabled -bool YES
       - name: Prueba de humo de la interfaz
+        id: smoke
+        if: matrix.full
         shell: bash
         env:
           # llvmpipe: OpenGL por software para el backend glow de eframe.
@@ -148,15 +186,16 @@ jobs:
           # Los runners son lentos con el render por software: la captura se toma más tarde.
           UI_SMOKE_DELAY_MS: "9000"
           UI_SMOKE_TIMEOUT: "90"
+          # Tres escenarios a la vez, cada ventana corrida para que ninguna tape del todo a otra.
+          UI_SMOKE_JOBS: "3"
         run: |
-          chmod +x "bin/${{ matrix.bin }}"
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh --bin "bin/${{ matrix.bin }}" --out ui-shots
           else
             scripts/ui-smoke.sh --bin "bin/${{ matrix.bin }}" --out ui-shots
           fi
       - name: Subir capturas
-        if: always()
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
           name: ui-${{ matrix.name }}
@@ -164,10 +203,28 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Nombre fijo que exigen las reglas de main y develop: pasa solo si pasaron los 4 sistemas y la prueba de UI.
+      # Clippy no se repite para x86_64: el código no tiene `cfg(target_arch)`, así que lo que mira es
+      # lo mismo que en Apple Silicon. Los tests y el binario sí corren como Intel, bajo Rosetta 2.
+      - name: Intel (x86_64) bajo Rosetta 2
+        if: env.INTEL == 'true'
+        run: |
+          cargo test --target x86_64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          target/x86_64-apple-darwin/release/nictalope --export-icon icon-check-intel.png 64
+          test -s icon-check-intel.png
+
+  # Nombre fijo que exigen las reglas de main y develop: pasa si `build` terminó en verde en todos los sistemas
+  # de su matriz (ver `changes`), o si se saltó porque el PR solo toca documentación.
   check:
-    needs: [build, ui]
+    needs: [changes, build]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: '[[ "${{ needs.build.result }}" == "success" && "${{ needs.ui.result }}" == "success" ]]'
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          echo "changes=$CHANGES code=$CODE build=$BUILD"
+          [[ "$CHANGES" == success ]]
+          if [[ "$CODE" == true ]]; then [[ "$BUILD" == success ]]; else [[ "$BUILD" == skipped ]]; fi

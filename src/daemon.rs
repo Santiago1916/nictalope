@@ -737,6 +737,9 @@ mod tests {
         let dir = tmp_dir("foreign");
         let h = start(&dir);
         let key = peer::read_key(&dir.join(KEY)).unwrap();
+        // Sin paneles ni conexiones, el daemon de prueba se va a los 400 ms, y perl puede tardar más
+        // en conectarse (en CI, el binario Intel corre bajo Rosetta): una conexión propia lo sostiene.
+        let hold = remote::connect(&dir).unwrap();
         let script = r#"use IO::Socket::UNIX;
 my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "conn";
 my $hello = pack("VCv", 3, 1, $ARGV[1]);
@@ -749,6 +752,7 @@ print $all;"#;
         let out = std::process::Command::new("perl")
             .args(["-e", script, &dir.join(SOCKET).to_string_lossy(), &proto::VERSION.to_string(), &key])
             .output();
+        drop(hold);
         let Ok(out) = out else {
             eprintln!("sin perl: se salta");
             done(&dir, h);

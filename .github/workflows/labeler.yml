@@ -1,7 +1,9 @@
 name: Labeler
 
+# No usar pull_request_target: GitHub lo bloquea por defecto en repos públicos
+# (desde el 2026-12-02) y la corrida termina en startup_failure.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -10,9 +12,10 @@ permissions:
 
 jobs:
   label:
+    # Los PR desde un fork reciben un token de solo lectura: no pueden etiquetar.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      # Solo lee .github/labeler.yml de la rama base: no ejecuta código del PR.
       - uses: actions/labeler@v7
         with:
           sync-labels: true

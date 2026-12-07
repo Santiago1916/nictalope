@@ -76,7 +76,7 @@ pub fn fmt_cost(c: f64) -> String {
 
 /// Recorta `rect` (en pixeles) de una captura de la ventana: RGBA de arriba hacia abajo.
 pub fn crop(img: &egui::ColorImage, rect: egui::Rect) -> Option<(u32, u32, Vec<u8>)> {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let x0 = (rect.min.x.round().max(0.0) as usize).min(w);
     let y0 = (rect.min.y.round().max(0.0) as usize).min(h);
     let x1 = (rect.max.x.round().max(0.0) as usize).min(w);
@@ -86,7 +86,7 @@ pub fn crop(img: &egui::ColorImage, rect: egui::Rect) -> Option<(u32, u32, Vec<u
     }
     let mut rgba = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
     for y in y0..y1 {
-        for px in &img.pixels[y * w + x0..y * w + x1] {
+        for px in &img.pixels()[y * w + x0..y * w + x1] {
             // La tarjeta es opaca: el alfa de la captura se ignora.
             rgba.extend_from_slice(&[px.r(), px.g(), px.b(), 255]);
         }
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn crops_inside_the_image() {
         let mut img = ColorImage::filled([4, 3], Color32::BLACK);
-        img.pixels[4 + 1] = Color32::from_rgb(10, 20, 30); // (1, 1)
+        img.pixels_mut()[4 + 1] = Color32::from_rgb(10, 20, 30); // (1, 1)
         let (w, h, rgba) = crop(&img, Rect::from_min_max(pos2(1.0, 1.0), pos2(3.0, 3.0))).unwrap();
         assert_eq!((w, h), (2, 2));
         assert_eq!(&rgba[..4], &[10, 20, 30, 255]);
