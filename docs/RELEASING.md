@@ -11,11 +11,11 @@ Esta guía resume el proceso real de publicación de **nictalope**, definido en 
 
 - `branch-policy.yml` rechaza cualquier PR hacia `main` cuya rama de origen no sea `develop`, `hotfix/*` o `release-please--*`.
 - `commits.yml` valida el título del PR y los commits contra Conventional Commits (`scripts/check-commit.sh`).
-- `ci.yml` exige el estado `check`, que pasa cuando `build` termina en verde en `linux`, `windows` y `macos`, con tests y prueba de interfaz, o cuando `build` se salta porque el PR solo toca documentación. En los push a `develop` y `main`, `build (macos)` prueba además el binario Intel bajo Rosetta 2.
+- `ci.yml` exige el estado `check`, que pasa cuando `build` termina en verde en todos sus sistemas o cuando se salta porque el PR solo toca documentación. En un PR, `build` corre en `linux` (completo, con la prueba de interfaz) y en `windows` (clippy y tests). En cada push a `develop` y `main` corre completo en `macos`, `linux` y `windows`, y `build (macos)` prueba además el binario Intel bajo Rosetta 2.
 
 ## Cómo publicar una versión
 
-1. **Abrir PR `develop` → `main`:** esperar la CI en verde y fusionar con **merge commit** (nunca squash, para preservar el historial que lee `release-please`).
+1. **Abrir PR `develop` → `main`:** antes, revisar que el último push a `develop` tenga la CI en verde, porque es el que prueba macOS e Intel. Después, esperar la CI del PR en verde y fusionar con **merge commit** (nunca squash, para preservar el historial que lee `release-please`).
 2. **Revisar el PR de `release-please`:** al entrar el merge en `main`, `release-please.yml` abre o actualiza el PR `chore(release): vX.Y.Z` desde una rama `release-please--*`.
    - Sube la versión en `Cargo.toml` y `.release-please-manifest.json`, y redacta `CHANGELOG.md` en español (*Añadido*, *Corregido*, *Rendimiento*, *Revertido*, *Documentación*).
    - Mientras la versión sea `< 1.0.0` (`bump-minor-pre-major: true`), `feat:` y `feat!:` suben el número menor (`0.Y.0`) y `fix:` sube el parche (`0.Y.Z`).
