@@ -2,6 +2,7 @@
 //! responden eligiendo la opción en el prompt de agy.
 
 use super::*;
+use crate::notice::Kind as Notice;
 
 /// Las líneas visibles de un panel (sin el historial).
 fn screen_lines(p: &Pane) -> Vec<String> {
@@ -125,7 +126,7 @@ impl App {
         self.approvals.retain(|a| !(a.pane == pane && a.reply.is_none()));
         if !window_focused {
             let msg = tf("approvals.notify", &[("agent", &self.display_name(pane)), ("tool", &tool)]);
-            platform::notify_from(Some(pane), "nictalope", &msg);
+            platform::notify(Notice::Approval, Some(pane), "nictalope", &msg);
             if self.cfg.integrations.push.enabled {
                 platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
             }

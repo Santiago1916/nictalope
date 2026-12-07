@@ -3,6 +3,7 @@
 //! (ver stuck.rs); aquí solo se le pasa qué mirar una vez por segundo.
 
 use super::*;
+use crate::notice::Kind as Notice;
 use crate::stuck::{Kind, Monitor, Stuck};
 use std::collections::HashSet;
 
@@ -84,7 +85,12 @@ impl App {
         for (id, s) in fresh {
             self.stuck.notified.insert(s.key);
             if cfg.notify && !window_focused {
-                platform::notify_from(Some(id), "nictalope", &format!("{}: {}", self.display_name(id), stuck_label(&s)));
+                platform::notify(
+                    Notice::Error,
+                    Some(id),
+                    "nictalope",
+                    &format!("{}: {}", self.display_name(id), stuck_label(&s)),
+                );
             }
         }
         if self.stuck.detail.is_some_and(|id| !found.contains_key(&id)) {

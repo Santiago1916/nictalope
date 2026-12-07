@@ -922,6 +922,13 @@ notify_after_secs = 15          # avisar al terminar un comando que tardó más 
 # pasar por nictalope). Máximo 3 seguidos por panel; después, uno cada 4 s.
 [notify]
 osc = true
+# Cada aviso tiene un tipo con su color: en macOS la notificación lleva una miniatura con la mascota
+# sobre un círculo de ese color, y el aviso de la app usa el mismo color y la misma mascota.
+pet = ""                        # "" = la del sidebar, "none" = ninguna, o una: "buho", "gato"…
+color_approval = "#e3b341"      # te necesita (permisos, diffs, presupuesto retenido)
+color_done = "#3fb950"          # terminó (turno de un agente, comando largo, intentos)
+color_error = "#f85149"         # falló (comando, verificación, agente atascado, presupuesto agotado)
+color_info = "#58a6ff"          # lo demás (cuotas, avisos de programas, `nictalope notify`)
 
 # Agente atascado: la tarjeta del panel avisa cuando el agente da vueltas en el turno (lee su transcript).
 [stuck]

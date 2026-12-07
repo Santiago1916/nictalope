@@ -438,9 +438,10 @@ impl App {
 
     /// Aviso flotante que aparece y se desvanece (tema cambiado, sesiones retomadas...).
     pub(super) fn paint_toast(&mut self, ui: &mut egui::Ui) {
-        let Some((msg, at)) = &self.toast else { return };
+        let Some((msg, at, kind)) = &self.toast else { return };
         let t = at.elapsed().as_secs_f32();
-        let total = 2.2;
+        // The twin of a notification stays a bit longer: it may be the only place you see it.
+        let total = if kind.is_some() { 3.2 } else { 2.2 };
         if t > total {
             self.toast = None;
             return;
@@ -451,17 +452,33 @@ impl App {
         let font = FontId::proportional(ui_kit::TEXT_LEAD);
         let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("toast")));
         let galley = painter.layout_no_wrap(msg.clone(), font, self.ui.text.gamma_multiply(alpha));
-        let size = galley.size() + vec2(28.0, 14.0);
+        let color = kind.map(|k| k.color(&self.cfg.notify));
+        // A colored toast: a bar of its kind's color on the left and the notifications' pet.
+        let pet = kind.and(self.notice_pet.as_ref());
+        let pet_scale = pet.map(|sp| (20.0 / sp.size(1.0).y.max(1.0)).clamp(0.5, 2.0)).unwrap_or(0.0);
+        let pet_size = pet.map(|sp| sp.size(pet_scale)).unwrap_or(egui::Vec2::ZERO);
+        let lead = if color.is_some() { 10.0 } else { 0.0 } + if pet.is_some() { pet_size.x + 8.0 } else { 0.0 };
+        let size = vec2(galley.size().x + 28.0 + lead, galley.size().y.max(pet_size.y) + 14.0);
         let pos = egui::pos2(screen.center().x - size.x / 2.0, screen.bottom() - 64.0 + rise);
         let r = Rect::from_min_size(pos, size);
         painter.rect_filled(r, CornerRadius::same(10), self.ui.surface.gamma_multiply(0.97 * alpha));
+        let border = color.unwrap_or(self.ui.accent);
         painter.rect_stroke(
             r,
             CornerRadius::same(10),
-            Stroke::new(1.0, self.ui.accent.gamma_multiply(0.6 * alpha)),
+            Stroke::new(if color.is_some() { 1.5 } else { 1.0 }, border.gamma_multiply(0.6 * alpha)),
             egui::StrokeKind::Inside,
         );
-        painter.galley(pos + vec2(14.0, 7.0), galley, self.ui.text);
+        if let Some(c) = color {
+            let bar = Rect::from_min_size(r.min + vec2(6.0, 7.0), vec2(4.0, r.height() - 14.0));
+            painter.rect_filled(bar, CornerRadius::same(2), c.gamma_multiply(alpha));
+        }
+        let mut x = pos.x + 14.0 + if color.is_some() { 10.0 } else { 0.0 };
+        if let Some(p) = pet {
+            p.paint_still(&painter, egui::pos2(x, r.center().y - pet_size.y / 2.0), pet_scale);
+            x += pet_size.x + 8.0;
+        }
+        painter.galley(egui::pos2(x, r.center().y - galley.size().y / 2.0), galley, self.ui.text);
         if !self.cfg.ui.animations {
             ui.ctx().request_repaint_after(Duration::from_secs_f32((total - t).max(0.02)));
         } else if (0.25..1.8).contains(&t) {

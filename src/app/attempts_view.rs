@@ -7,6 +7,7 @@ use super::*;
 use crate::attempts::{self, Attempt, AttemptSet, Found, GitCmd, SavedSet, Totals};
 use crate::composer;
 use crate::job;
+use crate::notice::Kind as Notice;
 use crate::project::PaneSpec;
 use crate::review::{self, FileDiff, FileStatus, LineKind};
 use egui::text::{CCursor, CCursorRange};
@@ -506,9 +507,9 @@ impl App {
         let total = set.live().count();
         if set.done_count() == total {
             let msg = tf("attempts.all_done", &[("n", &total.to_string())]);
-            self.toast(msg.clone());
+            self.toast_kind(Notice::Done, msg.clone());
             if !self.window_focus {
-                platform::notify_from(Some(id), "nictalope", &msg);
+                platform::notify(Notice::Done, Some(id), "nictalope", &msg);
             }
         }
     }

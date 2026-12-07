@@ -2,6 +2,7 @@
 //! sistema y, si la ventana tiene el foco, también el aviso de la app.
 
 use super::*;
+use crate::notice::Kind as Notice;
 use crate::osc_notify::Occasion;
 
 impl App {
@@ -28,10 +29,10 @@ impl App {
             // programa no puede hacerse pasar por nictalope.
             let pane_label = tf("pane.n", &[("n", &pane.to_string())]);
             let title = crate::osc_notify::shown_title(&pane_label, &n.title);
-            platform::notify_from(Some(pane), &title, &n.body);
+            platform::notify(Notice::Info, Some(pane), &title, &n.body);
             let line = if n.body.is_empty() { title.clone() } else { format!("{title} — {}", n.body) };
             if window_focused {
-                self.toast(line);
+                self.toast_kind(Notice::Info, line);
             } else if self.cfg.integrations.push.enabled {
                 platform::push(&self.cfg.integrations.push.url, &title, &n.body);
             }

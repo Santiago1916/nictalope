@@ -66,8 +66,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 # Notificaciones nativas (UNUserNotificationCenter): salen con el ícono de nictalope y al hacerles clic
 # llevan al panel que las mandó. block2 y objc2-foundation ya venían en el árbol con eframe.
 block2 = "0.6.2"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
-objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSString", "NSURL"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAttachment", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 # Windows 11: fondo del sistema (Acrylic o Mica) detrás de la ventana translúcida y la build de Windows.
 # La misma versión y las mismas features que ya activan eframe, arboard y compañía: no suma compilaciones.

@@ -42,6 +42,7 @@ mod mcp;
 mod metrics;
 mod native_notify;
 mod notes;
+mod notice;
 mod orchestrate;
 mod osc_notify;
 mod palette;

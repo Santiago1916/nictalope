@@ -30,11 +30,19 @@ use crate::layout::PaneId;
 pub struct NotifyConfig {
     /// Mostrar los avisos que piden los programas por OSC 9, 99 y 777.
     pub osc: bool,
+    /// Mascota de los avisos: vacío = la del sidebar, `"none"` = ninguna, o el nombre de una (ver notice.rs).
+    pub pet: String,
+    /// Color de cada tipo de aviso (`#rrggbb`): te necesita, terminó, error e info.
+    pub color_approval: String,
+    pub color_done: String,
+    pub color_error: String,
+    pub color_info: String,
 }
 
 impl Default for NotifyConfig {
     fn default() -> Self {
-        Self { osc: true }
+        let [approval, done, error, info] = crate::notice::DEFAULT_COLORS.map(String::from);
+        Self { osc: true, pet: String::new(), color_approval: approval, color_done: done, color_error: error, color_info: info }
     }
 }
 

@@ -37,11 +37,12 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
     use objc2::{AnyThread, define_class, msg_send};
-    use objc2_foundation::{NSBundle, NSError, NSString};
+    use objc2_foundation::ns_string as ns;
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSString, NSURL};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationDismissActionIdentifier,
-        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter,
-        UNUserNotificationCenterDelegate,
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAttachment,
+        UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
+        UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::{Mutex, OnceLock};
@@ -116,19 +117,19 @@ mod imp {
 
     /// Sends a native notification, falling back to `osascript` if the user has not allowed them or
     /// it fails. Returns `false` (and sends nothing) when native notifications are unavailable.
-    pub fn send(title: &str, body: &str, pane: Option<PaneId>) -> bool {
+    pub fn send(title: &str, body: &str, pane: Option<PaneId>, badge: Option<Vec<u8>>) -> bool {
         if READY.get().is_none() {
             return false;
         }
         match AUTH.load(Ordering::Relaxed) {
-            GRANTED => post(title, body, pane),
+            GRANTED => post(title, body, pane, badge.as_deref()),
             DENIED => return false,
             _ => {
                 let (title, body) = (title.to_string(), body.to_string());
                 let done = RcBlock::new(move |granted: Bool, err: *mut NSError| {
                     if granted.as_bool() {
                         AUTH.store(GRANTED, Ordering::Relaxed);
-                        post(&title, &body, pane);
+                        post(&title, &body, pane, badge.as_deref());
                         return;
                     }
                     // A refusal without an error is the user's answer. An error (e.g. the app is not
@@ -146,15 +147,24 @@ mod imp {
         true
     }
 
-    fn post(title: &str, body: &str, pane: Option<PaneId>) {
+    fn post(title: &str, body: &str, pane: Option<PaneId>, badge: Option<&[u8]>) {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
         content.setThreadIdentifier(&NSString::from_str(&thread_id(pane)));
+        let mut temp = None;
+        if let Some((attachment, path)) = badge.and_then(attachment) {
+            content.setAttachments(&NSArray::from_retained_slice(&[attachment]));
+            temp = Some(path);
+        }
         let id = NSString::from_str(&uuid::Uuid::new_v4().to_string());
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
         let (title, body) = (title.to_string(), body.to_string());
         let done = RcBlock::new(move |err: *mut NSError| {
+            // macOS copied the thumbnail into its own store when it took the request.
+            if let Some(path) = &temp {
+                let _ = std::fs::remove_file(path);
+            }
             if !err.is_null() {
                 // Permission revoked in System Settings, or some other failure: ask again next time.
                 AUTH.store(UNKNOWN, Ordering::Relaxed);
@@ -162,6 +172,23 @@ mod imp {
             }
         });
         UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, Some(&done));
+    }
+
+    /// The kind's thumbnail as an attachment, written to a temp file (a few KB) that the caller removes
+    /// once macOS has taken the request (it keeps its own copy).
+    fn attachment(png: &[u8]) -> Option<(Retained<UNNotificationAttachment>, std::path::PathBuf)> {
+        let path = std::env::temp_dir().join(format!("nictalope-notice-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&path, png).ok()?;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        // SAFETY: no options dictionary, so there is no generic type to get wrong.
+        let made = unsafe { UNNotificationAttachment::attachmentWithIdentifier_URL_options_error(ns!("badge"), &url, None) };
+        match made {
+            Ok(a) => Some((a, path)),
+            Err(_) => {
+                let _ = std::fs::remove_file(&path);
+                None
+            }
+        }
     }
 
     pub fn take_clicks() -> Vec<Option<PaneId>> {
@@ -176,7 +203,7 @@ mod imp {
 
     pub fn init(_ctx: &egui::Context) {}
 
-    pub fn send(_title: &str, _body: &str, _pane: Option<PaneId>) -> bool {
+    pub fn send(_title: &str, _body: &str, _pane: Option<PaneId>, _badge: Option<Vec<u8>>) -> bool {
         false
     }
 
@@ -190,10 +217,10 @@ pub fn init(ctx: &egui::Context) {
     imp::init(ctx);
 }
 
-/// Sends a native notification for `pane`. `false` means unavailable: the caller uses another way.
-/// Title and body must already be sanitized.
-pub fn send(title: &str, body: &str, pane: Option<PaneId>) -> bool {
-    imp::send(title, body, pane)
+/// Sends a native notification for `pane`, with `badge` (a PNG) as its thumbnail. `false` means
+/// unavailable: the caller uses another way. Title and body must already be sanitized.
+pub fn send(title: &str, body: &str, pane: Option<PaneId>, badge: Option<Vec<u8>>) -> bool {
+    imp::send(title, body, pane, badge)
 }
 
 /// Notifications the user clicked since the last call: the pane each came from, if any.

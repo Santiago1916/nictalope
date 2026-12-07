@@ -235,7 +235,11 @@ pub struct App {
     last_area: Rect,
     last_saved: Option<State>,
     last_save_at: Instant,
-    toast: Option<(String, Instant)>,
+    /// Floating notice: text, when it appeared and, for a notification's twin, its kind (colored, with
+    /// the notifications' pet).
+    toast: Option<(String, Instant, Option<crate::notice::Kind>)>,
+    /// The notifications' pet (`[notify] pet`), drawn in colored toasts.
+    notice_pet: Option<pet::Species>,
     /// Marcas del shell: el prompt al que se saltó y la línea del clic derecho.
     shell_ui: shell_marks_view::ShellUi,
     /// Estado guardado que se restaura en el primer frame (cuando ya hay fuentes y tamaño real).
@@ -410,7 +414,9 @@ impl App {
             .then(|| crate::cauce::Watcher::spawn(Duration::from_secs(cfg.integrations.cauce.interval_secs.max(5))));
         let (targets, mon_slot) = sessions::spawn(wake.clone(), cauce_watcher);
         let (tx, rx) = mpsc::channel();
+        crate::notice::set_style(&cfg);
         let mut app = Self {
+            notice_pet: crate::notice::pet_for(&cfg),
             theme: Theme::from_config(&cfg),
             ui: Ui::from_config(&cfg),
             keymap: build_keymap(&cfg),
@@ -593,7 +599,12 @@ impl App {
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now()));
+        self.toast = Some((msg.into(), Instant::now(), None));
+    }
+
+    /// A toast for something that is also a notification: in its kind's color, with the notifications' pet.
+    fn toast_kind(&mut self, kind: crate::notice::Kind, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now(), Some(kind)));
     }
 
     // ---------------------------------------------------------------- estado
@@ -1147,6 +1158,8 @@ impl App {
         // Recargó bien: el aviso anterior se va y queda, si hay, el de secciones mal escritas.
         self.error = config::unknown_sections();
         self.cfg = cfg;
+        crate::notice::set_style(&self.cfg);
+        self.notice_pet = crate::notice::pet_for(&self.cfg);
         self.theme = Theme::from_config(&self.cfg);
         self.ui = Ui::from_config(&self.cfg);
         self.keymap = build_keymap(&self.cfg);

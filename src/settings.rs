@@ -181,6 +181,10 @@ pub struct Options {
     /// `[window] backdrop` (en la sección «Ventana», solo Windows 11). No va en `Look`: los diseños no
     /// lo eligen y no hay vista previa; DWM lo cambia en vivo al guardar.
     pub backdrop: translucency::Backdrop,
+    /// `[notify] pet` (sección «Avisos»): vacío = la del sidebar, `"none"` = ninguna.
+    pub notify_pet: String,
+    /// `[notify] color_approval`, `color_done`, `color_error` y `color_info`, en el orden de `notice::Kind::ALL`.
+    pub notify_colors: [String; 4],
 }
 
 impl Options {
@@ -196,6 +200,8 @@ impl Options {
             image_previews: cfg.terminal.image_previews,
             image_strip: cfg.terminal.image_strip,
             backdrop: translucency::Backdrop::parse(&cfg.window.backdrop),
+            notify_pet: cfg.notify.pet.clone(),
+            notify_colors: crate::notice::Kind::ALL.map(|k| k.color_hex(&cfg.notify).to_string()),
         }
     }
 }
@@ -384,6 +390,15 @@ pub fn write_changes(
     }
     if opts.backdrop != file_opts.backdrop {
         put(Some("window"), "backdrop", opts.backdrop.as_str().into())?;
+    }
+    if opts.notify_pet != file_opts.notify_pet {
+        put(Some("notify"), "pet", opts.notify_pet.as_str().into())?;
+    }
+    let color_keys = ["color_approval", "color_done", "color_error", "color_info"];
+    for ((new, old), key) in opts.notify_colors.iter().zip(&file_opts.notify_colors).zip(color_keys) {
+        if !new.eq_ignore_ascii_case(old) {
+            put(Some("notify"), key, new.as_str().into())?;
+        }
     }
     Ok(changed.then(|| preserve_eol(text, doc.to_string())))
 }

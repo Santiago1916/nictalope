@@ -4,6 +4,7 @@
 //! sidebar con el final de la salida y el botón que se la manda al agente como prompt.
 
 use super::*;
+use crate::notice::Kind as Notice;
 use crate::project::Trust;
 use crate::verify::{self, Declared, Gate, Outcome, Report};
 use std::collections::HashSet;
@@ -109,7 +110,7 @@ impl App {
                 _ => State::Failed(report),
             };
             if matches!(run.state, State::Failed(_)) && !window_focused {
-                platform::notify_from(Some(pane), "nictalope", &tf("verify.notify", &[("repo", &repo_name(&root))]));
+                platform::notify(Notice::Error, Some(pane), "nictalope", &tf("verify.notify", &[("repo", &repo_name(&root))]));
             }
         }
         // Si el agente se cerró, su corrida se mata y su aviso ya no tiene a quién mandarse.

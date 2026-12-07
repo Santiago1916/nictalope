@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::budget::{Alert, Gate, Level, usd};
+use crate::notice::Kind as Notice;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -60,8 +61,9 @@ impl App {
         };
         let pct = format!("{:.0}", cost / limit * 100.0);
         let msg = tf(key, &[("agent", &name), ("cost", &usd(cost)), ("limit", &usd(limit)), ("p", &pct)]);
-        self.toast(msg.clone());
-        platform::notify_from(Some(id), "nictalope", &msg);
+        let kind = if matches!(alert, Alert::Exhausted { .. }) { Notice::Error } else { Notice::Info };
+        self.toast_kind(kind, msg.clone());
+        platform::notify(kind, Some(id), "nictalope", &msg);
         if matches!(alert, Alert::Exhausted { .. }) && !window_focused && self.cfg.integrations.push.enabled {
             platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
         }
