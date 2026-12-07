@@ -903,7 +903,8 @@ enabled = true
 max_mib = 64                    # memoria por panel para las imágenes ya decodificadas
 allow_files = false             # true = los programas pueden mostrar cualquier archivo por su ruta (no solo los temporales del protocolo)
 
-# Grabar un panel (⌘⇧O): asciicast v2, se reproduce con `asciinema play archivo.cast`.
+# Grabar un panel (⌘⇧O): asciicast v3 con un marcador por evento del agente (prompt, permiso, fin de
+# turno…); se reproduce con `asciinema play archivo.cast` (asciinema 3.0 o más nuevo).
 [recording]
 # dir = "~/Movies/nictalope"    # vacío = ~/Movies/nictalope (macOS), ~/Videos/nictalope (Linux/Windows)
 input = false                   # true = graba también lo que tecleas (cuidado: contraseñas y tokens)

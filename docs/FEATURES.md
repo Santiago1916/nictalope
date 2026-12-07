@@ -158,7 +158,7 @@ Viaja por el canal local (`127.0.0.1`) y **cada panel recibe su propio token** a
 ![Comparar los intentos de varios agentes](img/intentos.webp)
 
 ### Grabar, compartir, flujos y métricas
-- **Grabar (⌘⇧O) y compartir:** graba el panel en [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/) en `~/Movies/nictalope` (`~/Videos/nictalope` en Linux/Windows; lo tecleado no se graba salvo `[recording] input = true`). «Compartir esta sesión» guarda en `~/Pictures/nictalope` y copia al portapapeles una tarjeta PNG con agente, modelo, duración, tokens, costo, archivos y mascota.
+- **Grabar (⌘⇧O) y compartir:** graba el panel en [asciicast v3](https://docs.asciinema.org/manual/asciicast/v3/) en `~/Movies/nictalope`, con un marcador por cada evento del agente (prompt, permiso, subagente, compactación y fin de turno) para saltar entre capítulos en el reproductor (asciinema 3.0 o más nuevo) (`~/Videos/nictalope` en Linux/Windows; lo tecleado no se graba salvo `[recording] input = true`). «Compartir esta sesión» guarda en `~/Pictures/nictalope` y copia al portapapeles una tarjeta PNG con agente, modelo, duración, tokens, costo, archivos y mascota.
 - **Flujos guardados:** comandos con `{{parámetros}}` en `~/.config/nictalope/workflows/` o `.nictalope/workflows/` del repo, ejecutables desde `⌘P` ([docs/WORKFLOWS.md](WORKFLOWS.md)).
 - **Métricas (⌘⇧U):** indexa en segundo plano los transcripts de `~/.claude` y de cada perfil para mostrar tokens y costo estimado por día, proyecto, modelo, agente y perfil, con ventanas de 5 h y 7 días (`[metrics.prices]`).
 

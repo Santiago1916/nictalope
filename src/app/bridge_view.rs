@@ -58,6 +58,11 @@ impl App {
             }
             return;
         };
+        if p.rec.active()
+            && let Some(label) = rec_marker(hook, &ev.payload)
+        {
+            p.rec.mark(&label);
+        }
         if let Some(tp) = &hook.transcript
             && p.claude_dir.is_none()
             && let Some(dir) = crate::sessions::claude_dir_from_transcript(tp)
@@ -366,4 +371,19 @@ impl App {
             Poll::Lost => false,
         });
     }
+}
+
+/// The marker a recording gets for a hook event (a chapter in the player), if it is worth one.
+fn rec_marker(hook: &Hook, payload: &serde_json::Value) -> Option<String> {
+    use crate::record::marker_label;
+    let with = |key: &'static str, what: &str| tf(key, &[("x", &marker_label(what, 60))]);
+    Some(match &hook.event {
+        HookEvent::SessionStart { source } => with("rec.mark.session", source.as_deref().unwrap_or("startup")),
+        HookEvent::UserPromptSubmit => with("rec.mark.prompt", payload["prompt"].as_str().unwrap_or("")),
+        HookEvent::PermissionRequest(req) => with("rec.mark.permission", &format!("{} {}", req.tool, req.summary)),
+        HookEvent::SubagentStart { agent_type } => with("rec.mark.subagent", agent_type.as_deref().unwrap_or("?")),
+        HookEvent::PreCompact => t("rec.mark.compact").to_string(),
+        HookEvent::Stop { .. } => t("rec.mark.stop").to_string(),
+        _ => return None,
+    })
 }

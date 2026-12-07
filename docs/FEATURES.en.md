@@ -158,7 +158,7 @@ Traffic stays on localhost (`127.0.0.1`) and **every pane gets its own token** o
 ![Comparing attempts across multiple agents](img/intentos.webp)
 
 ### Record, share, workflows, and metrics
-- **Record (⌘⇧O) and share:** records the pane in [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/) to `~/Movies/nictalope` (`~/Videos/nictalope` on Linux/Windows; keystrokes are excluded unless `[recording] input = true`). “Share this session” saves to `~/Pictures/nictalope` and copies a PNG card to your clipboard with the agent, model, duration, tokens, cost, changed files, and pet.
+- **Record (⌘⇧O) and share:** records the pane in [asciicast v3](https://docs.asciinema.org/manual/asciicast/v3/) to `~/Movies/nictalope`, with a marker for every agent event (prompt, permission, subagent, compaction, and end of turn) to jump between chapters in the player (asciinema 3.0 or newer) (`~/Videos/nictalope` on Linux/Windows; keystrokes are excluded unless `[recording] input = true`). “Share this session” saves to `~/Pictures/nictalope` and copies a PNG card to your clipboard with the agent, model, duration, tokens, cost, changed files, and pet.
 - **Saved workflows:** parameterized commands with `{{parameters}}` in `~/.config/nictalope/workflows/` or `.nictalope/workflows/` in the repo, runnable from `⌘P` ([docs/WORKFLOWS.md](WORKFLOWS.md)).
 - **Metrics (⌘⇧U):** indexes transcripts from `~/.claude` and every profile in the background to break down tokens and estimated cost by day, project, model, agent, and profile, with 5-hour and 7-day windows (`[metrics.prices]`).
 
