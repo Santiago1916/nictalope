@@ -9,9 +9,10 @@ Esta guía resume el proceso real de publicación de **nictalope**, definido en 
 | `develop` | `feat/*`, `fix/*`, `docs/*`, `ci/*`, `chore/*`… | **Squash** únicamente |
 | `main` | `develop`, `hotfix/*`, `release-please--*` | **Merge commit** únicamente |
 
-- `branch-policy.yml` rechaza cualquier PR hacia `main` cuya rama de origen no sea `develop`, `hotfix/*` o `release-please--*`.
-- `commits.yml` valida el título del PR y los commits contra Conventional Commits (`scripts/check-commit.sh`).
 - `ci.yml` exige el estado `check`, que pasa cuando `build` termina en verde en `linux`, `windows` y `macos`, con tests y prueba de interfaz, o cuando `build` se salta porque el PR solo toca documentación. En los push a `develop` y `main`, `build (macos)` prueba además el binario Intel bajo Rosetta 2.
+- `commits.yml` valida el título del PR y los commits contra Conventional Commits (`scripts/check-commit.sh`).
+- `branch-policy.yml` rechaza cualquier PR hacia `main` cuya rama de origen no sea `develop`, `hotfix/*` o `release-please--*`.
+- `labeler.yml` etiqueta el PR según los archivos que toca ([`.github/labeler.yml`](../.github/labeler.yml)). Es informativo, no es un check obligatorio, y se salta en los PR desde un fork.
 
 ## Cómo publicar una versión
 

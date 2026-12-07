@@ -94,13 +94,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Los tres corren en CI (en macOS Apple Silicon, macOS Intel, Linux y Windows) junto con `cargo build --release`, `--export-icon` y `scripts/check-commit.sh`, y deben pasar.
+Los tres corren en CI (en macOS, Linux y Windows; el formato, solo en Linux) junto con `cargo build --release`, `--export-icon`, la prueba de interfaz y `scripts/check-commit.sh`, y deben pasar.
 
 ## Pautas
 
 - Un PR = un cambio. Si toca el renderer o el teclado, cuenta cómo lo probaste (layout de teclado, agente, tema).
 - **Teclado:** no rompas el teclado español: ⌥ escribe `@ # | [ ]`. Si cambias `src/keys.rs`, agrega casos al test.
-- **Multiplataforma:** lo que dependa del sistema va en `src/platform.rs` (o detrás de `cfg`). El CI compila y prueba en macOS Apple Silicon, macOS Intel, Linux y Windows; los cuatro tienen que pasar.
+- **Multiplataforma:** lo que dependa del sistema va en `src/platform.rs` (o detrás de `cfg`). El CI compila y prueba en macOS Apple Silicon, Linux y Windows en cada PR, y además en macOS Intel en los push a `develop` y `main`; todos tienen que pasar.
 - **Privacidad:** nada de red ni telemetría. Si una función necesita red, tiene que ser opt-in y estar documentada en SECURITY.md.
 - **Memoria:** mide antes y después con `footprint -p $(pgrep -x nictalope)` si tocas el render o los buffers.
 - **Config:** si agregas una opción, ponla en la plantilla de `src/config.rs` (con su comentario) y en `docs/CONFIG.md`.
