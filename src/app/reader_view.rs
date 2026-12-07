@@ -191,11 +191,11 @@ impl App {
                         v.widgets.inactive.fg_stroke.color = text;
                         v.widgets.active.fg_stroke.color = accent;
                         v.hyperlink_color = link;
-                        egui_commonmark::CommonMarkViewer::new().default_implicit_uri_scheme("https://").show(
-                            ui,
-                            cache,
-                            &turn.answer,
-                        );
+                        egui_commonmark::CommonMarkViewer::new()
+                            .default_implicit_uri_scheme("https://")
+                            // egui_commonmark 0.27 deja las columnas de las tablas pegadas (0): el hueco de siempre.
+                            .table_column_spacing(ui.spacing().item_spacing.x)
+                            .show(ui, cache, &turn.answer);
                         // Un enlace a un archivo (`docs/IDEAS.md`) no va al navegador: se resuelve desde la
                         // carpeta del archivo (o la del panel) y un .md se abre aquí mismo.
                         ui.ctx().output_mut(|o| {

@@ -2,7 +2,7 @@
 //!
 //! # Decisión
 //!
-//! Antes de sumar un shaper o un atlas propio se evaluó lo que ya trae egui/epaint 0.37:
+//! Antes de sumar un shaper o un atlas propio se evaluó lo que ya trae egui/epaint (en 0.37; 0.38 sigue igual):
 //!
 //! - **Shaping**: epaint shapea cada texto con `harfrust` (port de HarfBuzz) sobre `skrifa`, con
 //!   las features por defecto de OpenType (`liga`, `clig`, `calt`...). La grilla pinta el texto ASCII
@@ -491,13 +491,12 @@ mod tests {
 
     /// Glifos que da harfrust (el shaper de epaint, con sus features por defecto) para `text`.
     fn shape(font: &[u8], text: &str) -> Vec<u32> {
-        let font = harfrust::FontRef::new(font).unwrap();
-        let data = harfrust::ShaperData::new(&font);
-        let shaper = data.shaper(&font).build();
-        let mut buf = harfrust::UnicodeBuffer::new();
+        let font = harfrust::Font::new(font.to_vec(), 0).unwrap();
+        let mut buf = harfrust::Buffer::new();
         buf.push_str(text);
         buf.guess_segment_properties();
-        shaper.shape(buf, harfrust::ShapeOptions::new()).glyph_infos().iter().map(|g| g.glyph_id).collect()
+        harfrust::shape(&harfrust::ShaperFont::new(&font), &mut buf, harfrust::ShapeOptions::new()).unwrap();
+        buf.glyph_infos().iter().map(|g| g.glyph_id).collect()
     }
 
     #[test]

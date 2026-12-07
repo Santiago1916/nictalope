@@ -354,11 +354,11 @@ impl Notes {
                         }
 
                         ui.visuals_mut().override_text_color = Some(text_col);
-                        egui_commonmark::CommonMarkViewer::new().default_implicit_uri_scheme("https://").show(
-                            ui,
-                            &mut self.cache,
-                            &self.content,
-                        );
+                        egui_commonmark::CommonMarkViewer::new()
+                            .default_implicit_uri_scheme("https://")
+                            // egui_commonmark 0.27 deja las columnas de las tablas pegadas (0): el hueco de siempre.
+                            .table_column_spacing(ui.spacing().item_spacing.x)
+                            .show(ui, &mut self.cache, &self.content);
 
                         // Bloques de comandos listos para pegar en el terminal o copiar.
                         if !blocks.is_empty() {
