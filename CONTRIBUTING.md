@@ -176,7 +176,7 @@ El tag manual (`git tag vX.Y.Z` sobre `main`) sigue funcionando para casos excep
 
 ## Etiquetas
 
-- Los PR se etiquetan solos por área según los archivos que tocan (`area: render`, `area: sidebar`, `area: platform`…). Ver [.github/labeler.yml](.github/labeler.yml).
+- Los PR se etiquetan solos por área según los archivos que tocan (`area: render`, `area: sidebar`, `area: platform`…). Ver [.github/labeler.yml](.github/labeler.yml). Los PR desde un fork no se etiquetan solos (su token es de solo lectura).
 - Los issues usan `bug`, `enhancement`, `good first issue`, `help wanted`, `triage`, `security`, `agents`, `keyboard` y `pets`.
 - Los milestones agrupan lo que entra en cada versión.
 
