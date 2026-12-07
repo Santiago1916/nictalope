@@ -168,6 +168,9 @@ fn main() -> eframe::Result {
         // macOS: content extends under the transparent titlebar (window buttons sit over the sidebar).
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     }
+    if let Some(pos) = std::env::var("NICTALOPE_WINDOW_POS").ok().as_deref().and_then(window_pos) {
+        viewport = viewport.with_position(pos);
+    }
     let options = eframe::NativeOptions {
         viewport: viewport.with_icon(std::sync::Arc::new(egui::IconData { rgba: pet::app_icon(256), width: 256, height: 256 })),
         ..Default::default()
@@ -179,6 +182,14 @@ fn main() -> eframe::Result {
 /// terminal), it inherits internal markers and `claude` instances inside panes think they are
 /// "child sessions": they skip saving transcripts (no tokens or resume) and don't set a title.
 /// Clear them before spawning any shell. Anything in your .zshrc is reloaded per pane.
+/// `NICTALOPE_WINDOW_POS=x,y`: where the window opens. `scripts/ui-smoke.sh` uses it to run
+/// scenarios in parallel with each window shifted, because on macOS and X11 a fully covered window
+/// stops painting and its capture would never be taken.
+fn window_pos(v: &str) -> Option<[f32; 2]> {
+    let (x, y) = v.split_once(',')?;
+    Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
+}
+
 fn scrub_host_agent_env() {
     // Markers indicating "running inside a Claude session" must never reach panes: with them,
     // Claude inside a pane assumes it's a subprocess and does not persist its conversation.
@@ -235,5 +246,19 @@ fn secret_cli(args: &[String]) -> i32 {
             eprintln!("uso: nictalope secret set <nombre> [nota] < valor | secret list | secret rm <nombre>");
             2
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_pos;
+
+    #[test]
+    fn window_pos_reads_x_and_y() {
+        assert_eq!(window_pos("40,130"), Some([40.0, 130.0]));
+        assert_eq!(window_pos(" 200 , 90 "), Some([200.0, 90.0]));
+        assert_eq!(window_pos("40"), None);
+        assert_eq!(window_pos("a,1"), None);
+        assert_eq!(window_pos(""), None);
     }
 }
