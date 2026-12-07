@@ -685,6 +685,8 @@ const MESSAGES: &[(&str, &str, &str, &str)] = &[
     ("quota.warn", "Llevas el {p} % de tu cuota de {w}. Se reinicia en {t}.", "You've used {p}% of your {w} quota. Resets in {t}.", "Você usou {p}% da sua cota de {w}. Reinicia em {t}."),
     ("quota.window5", "5 horas", "5-hour", "5 horas"),
     ("quota.window7", "7 días", "7-day", "7 dias"),
+    ("clash.ask", "{b} ya editó {file} en esta sesión: revisa antes de pisar sus cambios (nictalope)", "{b} already edited {file} in this session: check before overwriting its changes (nictalope)", "{b} já editou {file} nesta sessão: revise antes de sobrescrever as alterações (nictalope)"),
+    ("clash.pane", "El panel {n}", "Pane {n}", "O painel {n}"),
     ("clash.toast", "Ojo: {a} y {b} están editando {file}", "Heads up: {a} and {b} are both editing {file}", "Atenção: {a} e {b} estão editando {file}"),
     ("bg.title", "En segundo plano", "Background", "Em segundo plano"),
     ("bg.attach", "Abrir", "Open", "Abrir"),

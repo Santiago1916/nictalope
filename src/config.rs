@@ -178,11 +178,13 @@ pub struct ClaudeIntegration {
     pub background: bool,
     /// Que Claude use nictalope como su IDE: diffs nativos para aceptar o rechazar y contexto.
     pub ide: bool,
+    /// Si otro agente ya editó un archivo, Claude se frena y te pregunta antes de editarlo.
+    pub clash_guard: bool,
 }
 
 impl Default for ClaudeIntegration {
     fn default() -> Self {
-        Self { hooks: true, approvals: true, background: true, ide: true }
+        Self { hooks: true, approvals: true, background: true, ide: true, clash_guard: true }
     }
 }
 
@@ -817,6 +819,7 @@ hooks = true
 approvals = true
 background = true               # sesiones en segundo plano (claude agents)
 ide = true                      # nictalope como IDE de Claude: diff nativo de cada edición y contexto (⌘⌥K)
+clash_guard = true              # si otro agente ya editó el archivo, Claude te pregunta antes de editarlo
 
 # El mismo puente para Codex, agy y opencode abiertos desde nictalope (sin tocar su configuración):
 # trabajando / listo, archivos editados (choques y revisión), último mensaje, y tokens y costo de la

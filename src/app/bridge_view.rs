@@ -93,7 +93,12 @@ impl App {
                         p.session_id = Some(sid);
                     }
                 }
-                Effect::FileEdited(file) => self.warn_file_clash(pane, &name, &file),
+                Effect::FileEdited(file) => {
+                    if let Some(b) = &self.bridge {
+                        b.claims.set_name(pane, &name);
+                    }
+                    self.warn_file_clash(pane, &name, &file);
+                }
                 Effect::PermissionRequested(req) => {
                     let summary = hook
                         .relative_to_cwd(&req.summary)

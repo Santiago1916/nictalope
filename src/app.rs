@@ -527,6 +527,7 @@ impl App {
             features: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(wake.clone()) {
+            b.claims.set_enabled(app.cfg.integrations.claude.hooks && app.cfg.integrations.claude.clash_guard);
             app.bridge = Some(b);
             app.bridge_rx = Some(rx);
         }
@@ -902,6 +903,7 @@ impl App {
         }
         if let Some(b) = &self.bridge {
             b.tokens.revoke(id);
+            b.claims.forget(id);
         }
         self.procs.remove(&id);
         self.scroll_acc.remove(&id);
@@ -1158,6 +1160,9 @@ impl App {
         // Recargó bien: el aviso anterior se va y queda, si hay, el de secciones mal escritas.
         self.error = config::unknown_sections();
         self.cfg = cfg;
+        if let Some(b) = &self.bridge {
+            b.claims.set_enabled(self.cfg.integrations.claude.hooks && self.cfg.integrations.claude.clash_guard);
+        }
         crate::notice::set_style(&self.cfg);
         self.notice_pet = crate::notice::pet_for(&self.cfg);
         self.theme = Theme::from_config(&self.cfg);
