@@ -119,7 +119,7 @@ impl App {
             self.toast(tf("ide.toast", &[("agent", &name), ("file", &file)]));
         }
         if !focused {
-            platform::notify("nictalope", &tf("ide.notify", &[("agent", &name), ("file", &file)]));
+            platform::notify_from(Some(pane), "nictalope", &tf("ide.notify", &[("agent", &name), ("file", &file)]));
         }
     }
 

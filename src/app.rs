@@ -394,6 +394,8 @@ const TARGETS_EVERY: Duration = Duration::from_millis(250);
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        // Clicking a nictalope notification brings you to the pane that sent it (macOS).
+        crate::native_notify::init(&ctx);
         let wake = crate::waker::repaint(&ctx);
         let saved = state::load();
         let (cfg, error) = match config::load(None) {
@@ -944,6 +946,19 @@ impl App {
         }
     }
 
+    /// The user clicked a nictalope notification: bring the window up and, if it came from a pane that
+    /// is still open, focus that pane.
+    fn handle_notification_clicks(&mut self, ctx: &egui::Context) {
+        let clicks = crate::native_notify::take_clicks();
+        let Some(&last) = clicks.last() else { return };
+        crate::quick::unhide_app();
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Focus);
+        if let Some(id) = last.filter(|id| self.panes.contains_key(id)) {
+            self.focus_pane(id);
+        }
+    }
+
     fn cycle_pane(&mut self, delta: i32) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let ids = leaves(&tab.root);
@@ -1331,7 +1346,7 @@ impl App {
                 (None, false) => Status::Idle,
             };
             if prev == Status::Working && p.status == Status::Done && !window_focused {
-                notify_done(agent.unwrap_or("agente"), &p.title);
+                notify_done(*id, agent.unwrap_or("agente"), &p.title);
                 if self.cfg.integrations.push.enabled {
                     let msg = tf("notify.done", &[("agent", agent.unwrap_or("agente"))]);
                     platform::push(&self.cfg.integrations.push.url, "nictalope", &format!("{msg} · {}", clean_title(&p.title)));
@@ -1771,6 +1786,7 @@ impl eframe::App for App {
             self.reload_config();
         }
         self.drain_events();
+        self.handle_notification_clicks(ctx);
         // Un hilo de fondo que entró en pánico ya no manda datos: se avisa en vez de mostrar los viejos.
         for (thread, msg) in crate::crash::take_pending() {
             self.toast(tf("crash.notice", &[("thread", &thread), ("msg", &msg)]));

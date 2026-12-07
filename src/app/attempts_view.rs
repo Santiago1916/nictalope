@@ -508,7 +508,7 @@ impl App {
             let msg = tf("attempts.all_done", &[("n", &total.to_string())]);
             self.toast(msg.clone());
             if !self.window_focus {
-                platform::notify("nictalope", &msg);
+                platform::notify_from(Some(id), "nictalope", &msg);
             }
         }
     }

@@ -150,7 +150,7 @@ impl App {
                 if !window_focused {
                     let key = if held { "budget.held_notify" } else { "approvals.notify" };
                     let msg = tf(key, &[("agent", name), ("tool", &req.tool)]);
-                    platform::notify("nictalope", &msg);
+                    platform::notify_from(Some(pane), "nictalope", &msg);
                     if self.cfg.integrations.push.enabled {
                         platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
                     }

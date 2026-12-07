@@ -97,7 +97,7 @@ impl App {
             }
             Request::Notify { title, body } => {
                 let (t, b) = if body.is_empty() { ("nictalope", title.as_str()) } else { (title.as_str(), body.as_str()) };
-                platform::notify(t, b);
+                platform::notify_from(Some(caller), t, b);
                 // El aviso de la app también tapa secretos, como la notificación del sistema.
                 self.toast(platform::notify_toast(&title, &body));
                 Ok(Value::Null)

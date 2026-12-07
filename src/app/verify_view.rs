@@ -109,7 +109,7 @@ impl App {
                 _ => State::Failed(report),
             };
             if matches!(run.state, State::Failed(_)) && !window_focused {
-                platform::notify("nictalope", &tf("verify.notify", &[("repo", &repo_name(&root))]));
+                platform::notify_from(Some(pane), "nictalope", &tf("verify.notify", &[("repo", &repo_name(&root))]));
             }
         }
         // Si el agente se cerró, su corrida se mata y su aviso ya no tiene a quién mandarse.

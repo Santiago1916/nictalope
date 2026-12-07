@@ -40,6 +40,7 @@ mod keys;
 mod layout;
 mod mcp;
 mod metrics;
+mod native_notify;
 mod notes;
 mod orchestrate;
 mod osc_notify;

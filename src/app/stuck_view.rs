@@ -84,7 +84,7 @@ impl App {
         for (id, s) in fresh {
             self.stuck.notified.insert(s.key);
             if cfg.notify && !window_focused {
-                platform::notify("nictalope", &format!("{}: {}", self.display_name(id), stuck_label(&s)));
+                platform::notify_from(Some(id), "nictalope", &format!("{}: {}", self.display_name(id), stuck_label(&s)));
             }
         }
         if self.stuck.detail.is_some_and(|id| !found.contains_key(&id)) {

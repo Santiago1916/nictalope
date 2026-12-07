@@ -61,7 +61,7 @@ impl App {
         let pct = format!("{:.0}", cost / limit * 100.0);
         let msg = tf(key, &[("agent", &name), ("cost", &usd(cost)), ("limit", &usd(limit)), ("p", &pct)]);
         self.toast(msg.clone());
-        platform::notify("nictalope", &msg);
+        platform::notify_from(Some(id), "nictalope", &msg);
         if matches!(alert, Alert::Exhausted { .. }) && !window_focused && self.cfg.integrations.push.enabled {
             platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
         }

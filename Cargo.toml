@@ -63,6 +63,11 @@ rustix-openpty = "0.2.0"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSAppearance", "NSEvent", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSVisualEffectView", "NSWorkspace", "libc", "objc2-core-foundation"] }
+# Notificaciones nativas (UNUserNotificationCenter): salen con el ícono de nictalope y al hacerles clic
+# llevan al panel que las mandó. block2 y objc2-foundation ya venían en el árbol con eframe.
+block2 = "0.6.2"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 # Windows 11: fondo del sistema (Acrylic o Mica) detrás de la ventana translúcida y la build de Windows.
 # La misma versión y las mismas features que ya activan eframe, arboard y compañía: no suma compilaciones.

@@ -203,7 +203,7 @@ impl App {
             let key = if f.exit == Some(0) { "marks.done_ok" } else { "marks.done_fail" };
             let msg = tf(key, &[("cmd", &truncate(&cmd, 60)), ("t", &fmt_secs(f.secs)), ("code", &code)]);
             if !window_focused {
-                platform::notify("nictalope", &msg);
+                platform::notify_from(Some(id), "nictalope", &msg);
                 if self.cfg.integrations.push.enabled {
                     platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
                 }

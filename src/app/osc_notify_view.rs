@@ -28,7 +28,7 @@ impl App {
             // programa no puede hacerse pasar por nictalope.
             let pane_label = tf("pane.n", &[("n", &pane.to_string())]);
             let title = crate::osc_notify::shown_title(&pane_label, &n.title);
-            platform::notify(&title, &n.body);
+            platform::notify_from(Some(pane), &title, &n.body);
             let line = if n.body.is_empty() { title.clone() } else { format!("{title} — {}", n.body) };
             if window_focused {
                 self.toast(line);

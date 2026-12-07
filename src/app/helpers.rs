@@ -198,9 +198,9 @@ pub fn fmt_tokens(n: u64) -> String {
     }
 }
 
-pub(super) fn notify_done(agent: &str, title: &str) {
+pub(super) fn notify_done(pane: PaneId, agent: &str, title: &str) {
     let msg = if title.is_empty() { tf("notify.done", &[("agent", agent)]) } else { format!("{agent}: {}", clean_title(title)) };
-    platform::notify("nictalope", &msg);
+    platform::notify_from(Some(pane), "nictalope", &msg);
 }
 
 /// BMP de 32 bits sin compresión (suficiente para capturas de depuración, sin dependencias).
