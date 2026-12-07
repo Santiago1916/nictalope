@@ -2114,7 +2114,9 @@ mod tests {
             }),
         );
         drop(w);
-        go.send(()).unwrap();
+        // Si el hilo ve el corte antes de tomar `k1`, lo suelta sin correrlo y con él se va `wait`:
+        // el envío falla, y eso también es soltar la cola. No es un error.
+        let _ = go.send(());
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(ran.load(Ordering::Relaxed), 0, "cortado al soltarlo");
     }

@@ -20,12 +20,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-apple-silicon, os: macos-latest, target: "", cargo_args: "", bin_dir: target/release, upload_bin: true }
-          # `macos-15-intel` tardaba 13–19 min por PR; en Apple Silicon se compila para x86_64 y los
-          # tests e `--export-icon` corren el binario Intel real bajo Rosetta 2.
-          - { name: macos-intel, os: macos-latest, target: x86_64-apple-darwin, cargo_args: "--target x86_64-apple-darwin", bin_dir: target/x86_64-apple-darwin/release, upload_bin: false }
-          - { name: linux, os: ubuntu-latest, target: "", cargo_args: "", bin_dir: target/release, upload_bin: true }
-          - { name: windows, os: windows-latest, target: "", cargo_args: "", bin_dir: target/release, upload_bin: true }
+          # macOS prueba las dos arquitecturas en un mismo runner: Apple Silicon y, compilado para
+          # x86_64, el binario Intel real bajo Rosetta 2 (`macos-15-intel` tardaba 13–19 min por PR).
+          # Los runners de macOS son los que más faltan: con dos jobs por corrida (este y `ui`) en vez
+          # de tres, se cancelan menos corridas porque GitHub no asignó máquina.
+          - { name: macos, os: macos-latest, intel: true }
+          - { name: linux, os: ubuntu-latest, intel: false }
+          - { name: windows, os: windows-latest, intel: false }
     runs-on: ${{ matrix.os }}
     env:
       # Sin debuginfo pesada en dev/test: enlaza más rápido y achica el caché de `target/`.
@@ -41,9 +42,9 @@ jobs:
         with:
           components: clippy, rustfmt
       - name: Target x86_64 y Rosetta 2
-        if: matrix.target != ''
+        if: matrix.intel
         run: |
-          rustup target add "${{ matrix.target }}"
+          rustup target add x86_64-apple-darwin
           if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
             sudo softwareupdate --install-rosetta --agree-to-license
           fi
@@ -56,16 +57,25 @@ jobs:
       - name: Formato
         if: runner.os == 'Linux'
         run: cargo fmt --check
-      - run: cargo clippy --all-targets ${{ matrix.cargo_args }} -- -D warnings
-      - run: cargo test ${{ matrix.cargo_args }}
-      - run: cargo build --release ${{ matrix.cargo_args }}
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
       - name: El binario arranca y exporta su ícono
         shell: bash
         run: |
-          bin="${{ matrix.bin_dir }}/nictalope"
+          bin="target/release/nictalope"
           [[ "$RUNNER_OS" == "Windows" ]] && bin="$bin.exe"
           "$bin" --export-icon icon-check.png 64
           test -s icon-check.png
+      # Clippy no se repite para x86_64: el código no tiene `cfg(target_arch)`, así que lo que mira es
+      # lo mismo que en Apple Silicon. Los tests y el binario sí corren como Intel, bajo Rosetta 2.
+      - name: Intel (x86_64) bajo Rosetta 2
+        if: matrix.intel
+        run: |
+          cargo test --target x86_64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          target/x86_64-apple-darwin/release/nictalope --export-icon icon-check-intel.png 64
+          test -s icon-check-intel.png
       - name: Validador de commits
         if: runner.os != 'Windows'
         run: |
@@ -73,7 +83,6 @@ jobs:
           ! scripts/check-commit.sh "cambios varios"
       # El job `ui` prueba este mismo binario (no vuelve a compilar).
       - name: Binario para la prueba de la interfaz
-        if: matrix.upload_bin
         uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.name }}
@@ -94,7 +103,7 @@ jobs:
       matrix:
         include:
           - { name: linux, os: ubuntu-latest, bin: nictalope }
-          - { name: macos-apple-silicon, os: macos-latest, bin: nictalope }
+          - { name: macos, os: macos-latest, bin: nictalope }
           - { name: windows, os: windows-latest, bin: nictalope.exe }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -164,7 +173,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Nombre fijo que exigen las reglas de main y develop: pasa solo si pasaron los 4 sistemas y la prueba de UI.
+  # Nombre fijo que exigen las reglas de main y develop: pasa solo si pasaron los 4 sistemas (macOS Apple
+  # Silicon e Intel en el mismo job) y la prueba de UI.
   check:
     needs: [build, ui]
     if: always()
