@@ -11,6 +11,10 @@ updates:
     groups:
       egui:
         patterns: ["egui*", "eframe", "epaint*"]
+    ignore:
+      # Solo la usan los tests de glyphs.rs, que deben moldear el texto con el mismo harfrust que epaint:
+      # se sube a mano junto con el grupo egui, a la versión que pida epaint (`cargo tree -i harfrust`).
+      - dependency-name: harfrust
   - package-ecosystem: github-actions
     directory: /
     target-branch: develop
