@@ -378,7 +378,7 @@ impl App {
                 .as_ref()
                 .and_then(|s| s.shared.lock().ok().and_then(|g| g.frame.as_ref().map(|f| (f.css_w, f.css_h))))
                 .unwrap_or((avail.width().max(320.0), avail.height().max(240.0)));
-            let tex_size = tex_handle.size_vec2();
+            let tex_size = tex_handle.resolution_vec2();
             let scale = (avail.width() / tex_size.x.max(1.0)).min(avail.height() / tex_size.y.max(1.0));
             let draw_size = tex_size * scale;
             let img_rect = Rect::from_center_size(avail.center(), draw_size);

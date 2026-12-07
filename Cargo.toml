@@ -15,11 +15,11 @@ anyhow = "1.0.105"
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 dirs = "7.0.0"
 # accesskit: los lectores de pantalla (VoiceOver, Narrador, Orca) leen la interfaz y el texto de los paneles.
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"] }
-egui_commonmark = { version = "0.26.0", default-features = false, features = ["pulldown_cmark"] }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"] }
+egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
 # Emoji monocromos para la interfaz (el botón de copiar del lector, títulos con emoji) y glifos a color
 # (sbix, CBDT, COLR) para los emoji de la grilla con `[font] color_emoji` (ver glyphs.rs).
-epaint = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts", "color_fonts"] }
+epaint = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts", "color_fonts"] }
 keyring = "4.2.0"
 # La fuente de emoji del sistema (~190 MB en macOS) se mapea en vez de copiarse (ya venía en el árbol).
 memmap2 = "0.9.12"
@@ -50,8 +50,8 @@ uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
 # Tests de glyphs.rs: el shaper que usa epaint y sus fuentes por defecto (ya en el árbol).
-epaint_default_fonts = "0.37.0"
-harfrust = "0.12.0"
+epaint_default_fonts = "0.38.0"
+harfrust = "0.15.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
@@ -76,7 +76,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graph
 
 # Linux: ventana nativa en X11 y Wayland, y el portal GlobalShortcuts por D-Bus (zbus ya venía en el árbol).
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "x11", "wayland"] }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "x11", "wayland"] }
 zbus = "5.19.0"
 
 [profile.release]
