@@ -51,7 +51,7 @@ uuid = { version = "1.29.3", features = ["v4"] }
 [dev-dependencies]
 # Tests de glyphs.rs: el shaper que usa epaint y sus fuentes por defecto (ya en el árbol).
 epaint_default_fonts = "0.37.0"
-harfrust = "0.12.0"
+harfrust = "0.16.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
