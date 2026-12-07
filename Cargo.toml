@@ -49,9 +49,10 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
-# Tests de glyphs.rs: el shaper que usa epaint y sus fuentes por defecto (ya en el árbol).
+# Tests de glyphs.rs: las fuentes por defecto de epaint (ya en el árbol) y un shaper para comprobar el
+# parche de GSUB. epaint 0.37 trae harfrust 0.12 por dentro; este es aparte y solo entra en los tests.
 epaint_default_fonts = "0.37.0"
-harfrust = "0.12.0"
+harfrust = "0.16.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

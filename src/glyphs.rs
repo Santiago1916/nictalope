@@ -489,15 +489,17 @@ pub fn install_emoji(defs: &mut egui::FontDefinitions, on: bool) {
 mod tests {
     use super::*;
 
-    /// Glifos que da harfrust (el shaper de epaint, con sus features por defecto) para `text`.
+    /// Glifos que da harfrust (el port de HarfBuzz que usa epaint, con sus features por defecto) para `text`.
     fn shape(font: &[u8], text: &str) -> Vec<u32> {
-        let font = harfrust::FontRef::new(font).unwrap();
-        let data = harfrust::ShaperData::new(&font);
-        let shaper = data.shaper(&font).build();
-        let mut buf = harfrust::UnicodeBuffer::new();
+        // `Font` es dueño de sus datos (solo toma `&'static [u8]` o `Vec<u8>`): en un test, copiarlos sale barato.
+        let font = harfrust::Font::new(font.to_vec(), 0).unwrap();
+        let shaper = harfrust::ShaperFont::new(&font);
+        let mut buf = harfrust::Buffer::new();
         buf.push_str(text);
         buf.guess_segment_properties();
-        shaper.shape(buf, harfrust::ShapeOptions::new()).glyph_infos().iter().map(|g| g.glyph_id).collect()
+        harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::new()).unwrap();
+        assert!(buf.allocation_successful());
+        buf.glyph_infos().iter().map(|g| g.glyph_id).collect()
     }
 
     #[test]
