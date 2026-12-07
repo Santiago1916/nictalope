@@ -141,11 +141,17 @@ scripts/ui-smoke.sh
 - Sin `--bin`, usa `target/debug/nictalope` (y corre `cargo build` si todavía no existe).
 - Las capturas (PNG), los logs y `summary.md` quedan en `target/ui-smoke/`. Míralas antes de abrir un PR que toque la interfaz.
 - `--only paleta,revision` corre solo esos escenarios (`--list` los muestra), `--bin <ruta>` prueba otro binario, `--out <carpeta>` cambia la salida y `-h`/`--help` muestra la ayuda.
-- `UI_SMOKE_DELAY_MS` (`6000` por defecto) dice cuándo se toma la captura y `UI_SMOKE_TIMEOUT` (`60` s) cuándo se da la app por colgada. Si existe `GITHUB_STEP_SUMMARY`, agrega ahí la tabla.
+- `UI_SMOKE_DELAY_MS` (`6000` por defecto) dice cuándo se toma la captura y `UI_SMOKE_TIMEOUT` (`60` s) cuándo se da la app por colgada. `UI_SMOKE_JOBS` (`1`) corre varios escenarios a la vez, después del arranque, que va primero y solo porque es la referencia. Cada ventana se abre corrida (`NICTALOPE_WINDOW_POS=x,y`), porque en macOS y X11 una ventana tapada del todo deja de pintarse. Si existe `GITHUB_STEP_SUMMARY`, agrega ahí la tabla.
 - Solo necesita `bash`, `git` y `python3` >= 3.8 (biblioteca estándar: `scripts/ui-shot.py` genera el transcript sintético, valida el BMP y lo convierte a PNG). En Linux sin pantalla: `xvfb-run -a -s "-screen 0 1920x1200x24" scripts/ui-smoke.sh`. En Windows, desde Git Bash.
 - Para un escenario nuevo, agrega una línea a `SCENARIOS` en el script con las variables `NICTALOPE_DEMO_*` que lo arman (si falta un gancho, súmalo en la vista, mínimo y comentado). Un cuarto campo opcional agrega TOML al config solo en ese escenario (p. ej. `[browser] dock = 'bottom'`).
 
-En la CI (`.github/workflows/ci.yml`), el job `build` compila y pasa los tests en los 4 sistemas, exigidos por `check`: `linux`, `windows` y `macos`, que en un mismo runner prueba Apple Silicon y el binario Intel bajo Rosetta 2 (así cada corrida pide dos máquinas macOS, las más escasas, en vez de tres). Detrás corre el job `ui` en Linux (Xvfb + Mesa `llvmpipe`), macOS Apple Silicon (con App Nap desactivado) y Windows con el binario `release` que ya compiló `build` (`UI_SMOKE_DELAY_MS=9000`, `UI_SMOKE_TIMEOUT=90`), sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run.
+En la CI (`.github/workflows/ci.yml`), el job `build` corre en `linux`, `windows` y `macos`: formato (en Linux), clippy, tests, el binario `release` y, con ese mismo binario, la prueba de interfaz (`UI_SMOKE_JOBS=3`, `UI_SMOKE_DELAY_MS=9000`, `UI_SMOKE_TIMEOUT=90`; en Linux con Xvfb y Mesa `llvmpipe`, en Windows con Mesa y en macOS con App Nap desactivado). Sube las capturas como artefacto `ui-<sistema>` y deja la tabla de resultados en el resumen del run. Así cada corrida pide una sola máquina macOS, la más escasa. El job `check` es el que exigen las reglas de `main` y `develop`.
+
+Para que un PR chico no espere de más:
+
+- Si el PR solo toca documentación (los `.md` de la raíz, `docs/` salvo `LAYOUTS.md`, que la app compila, `LICENSE` y las plantillas de issues), el job `changes` lo detecta, `build` se salta y `check` pasa igual.
+- El binario Intel (x86_64 bajo Rosetta 2) se prueba en el mismo runner de macOS, pero solo en los push a `develop` y `main`: si algo se rompe solo en Intel, se ve al fusionar a `develop`, antes de cualquier release.
+- Solo los push a `develop` y `main` guardan caché de Rust. Los PR la leen, pero no suben la suya.
 
 No se comparan contra capturas de referencia: las fuentes y el render cambian entre máquinas. Si más adelante hace falta, la forma razonable es guardar referencias por sistema en `docs/img/ui-ref/<sistema>/` y comparar con tolerancia (por ejemplo, fracción de píxeles que difieren más de un umbral de color, o un hash perceptual), como aviso en el resumen y no como falla.
 

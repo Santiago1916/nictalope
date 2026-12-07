@@ -8,8 +8,8 @@
 #   --out    dónde quedan los PNG, los logs y summary.md (por defecto target/ui-smoke)
 #   --only   corre solo esos escenarios (ver --list)
 # Variables: UI_SMOKE_DELAY_MS (cuándo se toma la captura, 6000), UI_SMOKE_TIMEOUT (segundos por
-# escenario antes de darlo por colgado, 60). En la CI, si existe $GITHUB_STEP_SUMMARY, se le agrega
-# la tabla de resultados.
+# escenario antes de darlo por colgado, 60), UI_SMOKE_JOBS (escenarios a la vez, 1; con más, cada
+# ventana se abre corrida). Si existe $GITHUB_STEP_SUMMARY, se le agrega la tabla de resultados.
 #
 # Todo es aislado: config, estado, repo de demo y transcript sintético viven en un temporal; la carpeta
 # de Claude de las métricas es la del temporal (no se lee ~/.claude) y el shell no carga tu .zshrc.
@@ -34,6 +34,8 @@ done
 
 DELAY=${UI_SMOKE_DELAY_MS:-6000}
 TIMEOUT=${UI_SMOKE_TIMEOUT:-60}
+JOBS=${UI_SMOKE_JOBS:-1}
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "ui-smoke: UI_SMOKE_JOBS tiene que ser un entero >= 1" >&2; exit 2; }
 IS_WINDOWS=0
 [[ "${OS:-}" == "Windows_NT" ]] && IS_WINDOWS=1
 # En macOS `cmd+p` es ⌘P; en Linux y Windows `Combo::physical` lo traduce a Ctrl+Shift+P.
@@ -101,8 +103,12 @@ fi
 
 # ------------------------------------------------------------------ entorno aislado
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/nictalope-ui-smoke.XXXXXX")
+SLOTS=()
 cleanup() {
-    [[ -n "${PID:-}" ]] && kill "$PID" 2>/dev/null
+    # Cada escenario corre en un subshell que, al recibir TERM, cierra su app antes de salir.
+    local p
+    for p in ${SLOTS[@]+"${SLOTS[@]}"}; do [[ -n "$p" ]] && kill "$p" 2>/dev/null; done
+    wait 2>/dev/null
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -164,14 +170,21 @@ env = { ZDOTDIR = '$(native "$WORK/zdot")' }
 EOF
 
 # ------------------------------------------------------------------ correr un escenario
-PID=""
-FAILS=0
-ROWS=()
+# Con UI_SMOKE_JOBS > 1 corren varios escenarios a la vez, cada uno en una ranura. La ventana se abre
+# corrida según la ranura, porque en macOS y en X11 una ventana tapada del todo deja de pintarse y su
+# captura no llegaría nunca. El arranque corre primero y solo: es la referencia de los demás.
+RES="$WORK/res"
+mkdir -p "$RES"
 BASELINE=""
+SLOT_IDX=()
 
+# run_case <n.º> <ranura> <nombre> <descripción> <variables> <config extra>: corre un escenario en un
+# subshell y deja en $RES/<n.º>.out las líneas de consola, en .row la fila de la tabla y, si falló, .fail.
 run_case() {
-    local name=$1 desc=$2 vars=$3 conf=$4
+    local idx=$1 slot=$2 name=$3 desc=$4 vars=$5 conf=$6
     local data="$WORK/data-$name" shot="$WORK/shots/$name.bmp" log="$OUT/$name.log" config=$CONFIG
+    local pid=""
+    trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; exit 143' TERM
     mkdir -p "$data"
     if [[ -n "$conf" ]]; then
         config="$WORK/config-$name.toml"
@@ -186,6 +199,7 @@ run_case() {
         "NICTALOPE_SCREENSHOT=$(native "$shot")"
         "NICTALOPE_SHOT_DELAY_MS=$DELAY"
     )
+    ((JOBS > 1)) && envs+=("NICTALOPE_WINDOW_POS=$((40 + slot * 160)),$((40 + slot * 90))")
     if [[ -n "$vars" ]]; then
         local v
         IFS=';' read -ra extra <<<"$vars"
@@ -194,24 +208,24 @@ run_case() {
 
     local start=$SECONDS
     env "${envs[@]}" "$BIN" >"$log" 2>&1 &
-    PID=$!
+    pid=$!
     local waited=0
-    while kill -0 "$PID" 2>/dev/null && ((waited < TIMEOUT * 10)); do
+    while kill -0 "$pid" 2>/dev/null && ((waited < TIMEOUT * 10)); do
         sleep 0.1
         waited=$((waited + 1))
     done
     local hung=0
-    if kill -0 "$PID" 2>/dev/null; then
+    if kill -0 "$pid" 2>/dev/null; then
         hung=1
         # En Git Bash el PID es el del proceso de MSYS; el de Windows se mata aparte.
-        [[ -r "/proc/$PID/winpid" ]] && taskkill /F /T /PID "$(cat "/proc/$PID/winpid")" >/dev/null 2>&1
-        kill "$PID" 2>/dev/null
+        [[ -r "/proc/$pid/winpid" ]] && taskkill /F /T /PID "$(cat "/proc/$pid/winpid")" >/dev/null 2>&1
+        kill "$pid" 2>/dev/null
         sleep 1
-        kill -9 "$PID" 2>/dev/null
+        kill -9 "$pid" 2>/dev/null
     fi
-    wait "$PID" 2>/dev/null
+    wait "$pid" 2>/dev/null
     local code=$?
-    PID=""
+    pid=""
     local secs=$((SECONDS - start))
 
     local why="" detail=""
@@ -233,24 +247,76 @@ run_case() {
         [[ $check_rc == 0 ]] || why=${detail#FALLA }
     fi
     if [[ -z "$why" ]]; then
-        printf '  ok     %-22s %3d s  %s\n' "$name" "$secs" "${detail#ok }"
-        ROWS+=("| \`$name\` | $desc | ✅ | ${detail#ok } |")
-        [[ "$name" == "arranque" ]] && BASELINE=$shot
+        printf '  ok     %-22s %3d s  %s\n' "$name" "$secs" "${detail#ok }" >"$RES/$idx.out"
+        printf '%s\n' "| \`$name\` | $desc | ✅ | ${detail#ok } |" >"$RES/$idx.row"
     else
-        FAILS=$((FAILS + 1))
-        printf '  FALLA  %-22s %3d s  %s\n' "$name" "$secs" "$why"
-        ROWS+=("| \`$name\` | $desc | ❌ | ${why//|/\\|} |")
-        echo "    --- últimas líneas de $log ---"
-        tail -n 15 "$log" | sed 's/^/    /'
+        {
+            printf '  FALLA  %-22s %3d s  %s\n' "$name" "$secs" "$why"
+            echo "    --- últimas líneas de $log ---"
+            tail -n 15 "$log" | sed 's/^/    /'
+        } >"$RES/$idx.out"
+        printf '%s\n' "| \`$name\` | $desc | ❌ | ${why//|/\\|} |" >"$RES/$idx.row"
+        : >"$RES/$idx.fail"
     fi
 }
 
+# reap <ranura>: espera al escenario de esa ranura, muestra su resultado y la deja libre.
+reap() {
+    local i=$1
+    [[ -n "${SLOTS[i]:-}" ]] || return 0
+    wait "${SLOTS[i]}" 2>/dev/null
+    [[ -e "$RES/${SLOT_IDX[i]}.out" ]] && cat "$RES/${SLOT_IDX[i]}.out"
+    SLOTS[i]=""
+}
+
+# free_slot: deja en FREE una ranura libre; si están todas ocupadas, espera a que termine un escenario.
+free_slot() {
+    local i
+    while :; do
+        for ((i = 0; i < JOBS; i++)); do
+            if [[ -z "${SLOTS[i]:-}" ]] || ! kill -0 "${SLOTS[i]}" 2>/dev/null; then
+                reap "$i"
+                FREE=$i
+                return
+            fi
+        done
+        sleep 0.2
+    done
+}
+
+wait_all() {
+    local i
+    for ((i = 0; i < JOBS; i++)); do reap "$i"; done
+}
+
 echo "ui-smoke: $BIN"
-echo "ui-smoke: capturas en $OUT (captura a los $DELAY ms)"
+echo "ui-smoke: capturas en $OUT (captura a los $DELAY ms, $JOBS a la vez)"
+COUNT=0
 for s in "${SCENARIOS[@]}"; do
     IFS='|' read -r name desc vars conf <<<"$s"
     [[ -n "$ONLY" && "$ONLY" != *",$name,"* ]] && continue
-    run_case "$name" "$desc" "$vars" "$conf"
+    COUNT=$((COUNT + 1))
+    free_slot
+    run_case "$COUNT" "$FREE" "$name" "$desc" "$vars" "$conf" &
+    SLOTS[FREE]=$!
+    SLOT_IDX[FREE]=$COUNT
+    if [[ "$name" == "arranque" ]]; then
+        wait_all
+        [[ -e "$RES/$COUNT.fail" ]] || BASELINE=$WORK/shots/arranque.bmp
+    fi
+done
+wait_all
+
+FAILS=0
+ROWS=()
+for ((i = 1; i <= COUNT; i++)); do
+    if [[ ! -s "$RES/$i.row" ]]; then
+        ROWS+=("| (escenario $i) | | ❌ | no dejó resultado |")
+        FAILS=$((FAILS + 1))
+        continue
+    fi
+    ROWS+=("$(cat "$RES/$i.row")")
+    [[ -e "$RES/$i.fail" ]] && FAILS=$((FAILS + 1))
 done
 
 {
