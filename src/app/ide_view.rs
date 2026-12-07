@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ide::{Event, Pending};
+use crate::notice::Kind as Notice;
 use crate::review::{FileStatus, LineKind};
 
 /// Herramientas cuyo permiso se decide en el diff (Claude llama a `openDiff` para ellas).
@@ -116,10 +117,10 @@ impl App {
         if Some(pane) == self.focused_id() {
             self.ide.shown = true;
         } else {
-            self.toast(tf("ide.toast", &[("agent", &name), ("file", &file)]));
+            self.toast_kind(Notice::Approval, tf("ide.toast", &[("agent", &name), ("file", &file)]));
         }
         if !focused {
-            platform::notify("nictalope", &tf("ide.notify", &[("agent", &name), ("file", &file)]));
+            platform::notify(Notice::Approval, Some(pane), "nictalope", &tf("ide.notify", &[("agent", &name), ("file", &file)]));
         }
     }
 

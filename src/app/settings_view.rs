@@ -24,6 +24,7 @@ pub(super) enum Section {
     Layout,
     Colors,
     Pet,
+    Notify,
     Window,
     Privacy,
     Keys,
@@ -32,11 +33,12 @@ pub(super) enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 9] = [
+    const ALL: [Section; 10] = [
         Section::Design,
         Section::Layout,
         Section::Colors,
         Section::Pet,
+        Section::Notify,
         Section::Window,
         Section::Privacy,
         Section::Keys,
@@ -50,6 +52,7 @@ impl Section {
             Section::Layout => "settings.layout",
             Section::Colors => "settings.colors",
             Section::Pet => "settings.pet",
+            Section::Notify => "settings.notify",
             Section::Window => "settings.window",
             Section::Privacy => "settings.privacy",
             Section::Keys => "settings.keys",
@@ -370,6 +373,7 @@ impl App {
                             Section::Layout => layout_click = self.settings_layouts(ui, &mut s.layout),
                             Section::Colors => hover = self.settings_colors(ui, &mut s),
                             Section::Pet => self.settings_pet(ui, &mut s),
+                            Section::Notify => self.settings_notify(ui, &mut s),
                             Section::Window => self.settings_window(ui, &mut s),
                             Section::Privacy => self.settings_privacy(ui, &mut s),
                             Section::Keys => key_do = self.settings_keys(ui, &mut s.keys),
@@ -657,6 +661,108 @@ impl App {
         ui.label(k.muted(t("settings.pet_custom"), TEXT_TINY));
     }
 
+    /// Avisos: la mascota de las notificaciones (una, la del sidebar o ninguna) y un color por tipo, con
+    /// la miniatura que lleva la notificación de cada uno.
+    fn settings_notify(&self, ui: &mut egui::Ui, s: &mut SettingsPanel) {
+        let k = self.kit();
+        let (text, accent, surface) = (k.text, k.accent, k.surface);
+        k.hint(ui, t("settings.notify_hint"));
+        ui.add_space(SPACE_M);
+        k.section_title(ui, t("settings.notify_pet"));
+        ui.add_space(SPACE_S);
+        let resolve = |name: &str| pet::resolve(&[name.to_string()], &self.cfg.pet.custom).into_iter().next();
+        // Lo que se ve con lo elegido ahora (la del sidebar sale del borrador de la sección «Mascota»).
+        let sidebar = s.draft.pets.first().and_then(|n| resolve(n));
+        let custom = self.cfg.pet.custom.iter().map(|c| c.name.clone());
+        let choices: Vec<String> =
+            ["", "none"].into_iter().map(String::from).chain(pet::BUILTIN.iter().map(|s| s.to_string())).chain(custom).collect();
+        let tile = vec2(((ui.available_width() - 5.0 * 8.0) / 6.0).floor(), 66.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for value in &choices {
+                let on = s.opts.notify_pet == *value;
+                let label = match value.as_str() {
+                    "" => t("settings.notify_pet_sidebar").to_string(),
+                    "none" => t("settings.notify_pet_none").to_string(),
+                    name => name.to_string(),
+                };
+                let (rect, resp) = ui.allocate_exact_size(tile, Sense::click());
+                a11y_view::name_node(ui.ctx(), resp.id, Some(Role::RadioButton), || label.clone(), Some(on));
+                let p = ui.painter();
+                p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() { lift(surface, 0.04) } else { surface });
+                if on {
+                    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.5, accent), egui::StrokeKind::Inside);
+                }
+                let shown = match value.as_str() {
+                    "" => sidebar.clone(),
+                    "none" => None,
+                    name => resolve(name),
+                };
+                if let Some(sp) = shown {
+                    let scale = (30.0 / sp.size(1.0).y.max(1.0)).clamp(0.5, 2.5);
+                    let size = sp.size(scale);
+                    sp.paint_still(
+                        p,
+                        egui::pos2(rect.center().x - size.x / 2.0, rect.top() + 6.0 + (32.0 - size.y) / 2.0),
+                        scale,
+                    );
+                } else {
+                    p.text(rect.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, "—", FontId::proportional(TEXT_LEAD), k.muted);
+                }
+                p.text(
+                    egui::pos2(rect.center().x, rect.bottom() - 11.0),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(TEXT_TINY),
+                    if on { accent } else { text },
+                );
+                if resp.clicked() {
+                    s.opts.notify_pet = value.clone();
+                }
+            }
+        });
+        let chosen = match s.opts.notify_pet.as_str() {
+            "" => sidebar,
+            "none" => None,
+            name => resolve(name),
+        };
+        ui.add_space(SPACE_M);
+        k.section_title(ui, t("settings.notify_colors"));
+        ui.add_space(SPACE_S);
+        for (i, kind) in crate::notice::Kind::ALL.into_iter().enumerate() {
+            let mut color = hex(&s.opts.notify_colors[i]);
+            ui.horizontal(|ui| {
+                // La miniatura que lleva la notificación de este tipo.
+                let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                let p = ui.painter();
+                p.circle_filled(rect.center(), 17.0, color);
+                if let Some(sp) = &chosen {
+                    let scale = (22.0 / sp.size(1.0).y.max(1.0)).clamp(0.4, 2.0);
+                    let size = sp.size(scale);
+                    sp.paint_still(p, rect.center() - size / 2.0, scale);
+                }
+                ui.add_space(6.0);
+                let picker = egui::color_picker::color_edit_button_srgba(ui, &mut color, egui::color_picker::Alpha::Opaque);
+                if picker.changed() {
+                    s.opts.notify_colors[i] = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+                }
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(t(kind.label_key())).size(TEXT_BODY).color(text));
+                    ui.label(k.muted(t(kind.hint_key()), TEXT_TINY));
+                });
+                let default = crate::notice::DEFAULT_COLORS[i];
+                if !s.opts.notify_colors[i].eq_ignore_ascii_case(default) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(k.link_button(t("settings.notify_reset"))).clicked() {
+                            s.opts.notify_colors[i] = default.to_string();
+                        }
+                    });
+                }
+            });
+            ui.add_space(SPACE_S);
+        }
+    }
+
     /// Transparencia (en %), desenfoque, letra, esquinas y la vista previa de las imágenes pegadas.
     fn settings_window(&self, ui: &mut egui::Ui, s: &mut SettingsPanel) {
         let k = self.kit();
@@ -815,6 +921,7 @@ impl App {
                 Some("layout") => Section::Layout,
                 Some("colors") => Section::Colors,
                 Some("pet") => Section::Pet,
+                Some("notify") => Section::Notify,
                 Some("window") => Section::Window,
                 Some("privacy") => Section::Privacy,
                 Some("keys") => Section::Keys,

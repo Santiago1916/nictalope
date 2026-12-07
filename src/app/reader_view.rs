@@ -1,4 +1,5 @@
-//! El lector: las respuestas del agente del panel, en markdown y con botón de copiar en cada bloque.
+//! El lector: las respuestas del agente del panel, o un archivo `.md`, en markdown y con botón de
+//! copiar en cada bloque.
 
 use super::*;
 use crate::reader::Reader;
@@ -26,6 +27,17 @@ impl App {
         self.reader = Some(r);
     }
 
+    /// Abre un archivo markdown con formato (⌘ + clic en su ruta en el panel `id`). `false` si no se
+    /// pudo leer: quien llama lo abre como antes.
+    pub(super) fn open_markdown(&mut self, id: PaneId, path: PathBuf) -> bool {
+        let Some(r) = Reader::from_file(id, path) else { return false };
+        self.review = None;
+        self.hints = None;
+        self.term_search.close();
+        self.reader = Some(r);
+        true
+    }
+
     pub(super) fn reader_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut r) = self.reader.take() else { return };
         if !self.panes.contains_key(&r.pane) {
@@ -38,14 +50,22 @@ impl App {
         let busy = self.panes.get(&r.pane).is_some_and(|p| p.status == Status::Working);
         self.ctx.request_repaint_after(Duration::from_millis(if busy { 700 } else { 3000 }));
         let name = self.display_name(r.pane);
+        let file_mode = r.file.is_some();
+        let title = match &r.file {
+            Some(f) => f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            None => tf("reader.title", &[("agent", &name)]),
+        };
+        let mut open_editor = false;
+        let mut go_back = false;
         let (text, muted, accent, surface) = (self.ui.text, self.ui.muted, self.ui.accent, self.ui.surface);
+        let link = self.theme.ansi[12];
         let radius = CornerRadius::same(self.cfg.ui.corner_radius);
         let mut copy = false;
         let n = r.turns.len();
 
         // ← y → cambian de respuesta (si no se está escribiendo en otro lado).
         let typing = ui.memory(|m| m.focused().is_some_and(|f| f != Id::unique(TERM_ID)));
-        if !typing {
+        if !typing && !file_mode {
             ui.input_mut(|i| {
                 if i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) && r.index > 0 {
                     r.index -= 1;
@@ -62,9 +82,23 @@ impl App {
         let head = kit.header(
             ui,
             "reader-head",
-            &tf("reader.title", &[("agent", &name)]),
+            &title,
             t("review.close"),
             |ui| {
+                if file_mode {
+                    if !r.back.is_empty()
+                        && ui
+                            .button(RichText::new(t("reader.back")).size(ui_kit::TEXT_BODY))
+                            .on_hover_text(t("reader.back_hint"))
+                            .clicked()
+                    {
+                        go_back = true;
+                    }
+                    if let Some(f) = &r.file {
+                        ui.label(RichText::new(short_path(f)).size(ui_kit::TEXT_SMALL).color(muted));
+                    }
+                    return;
+                }
                 if ui
                     .add_enabled(r.index > 0, egui::Button::new("‹"))
                     .on_hover_text(t("reader.prev"))
@@ -89,12 +123,20 @@ impl App {
                 if ui.button(RichText::new(t("reader.copy")).size(ui_kit::TEXT_BODY)).clicked() {
                     copy = true;
                 }
+                if file_mode && ui.button(RichText::new(t("reader.open_editor")).size(ui_kit::TEXT_BODY)).clicked() {
+                    open_editor = true;
+                }
             },
         );
         let close = head.close;
 
         let idx = r.index;
         let scroll_top = std::mem::take(&mut r.scroll_to_top);
+        let base = match &r.file {
+            Some(f) => f.parent().map(std::path::Path::to_path_buf),
+            None => self.procs.get(&r.pane).and_then(|x| x.cwd.clone()),
+        };
+        let mut followed: Option<PathBuf> = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.theme.bg)).show(ui, |ui| {
             let (turns, cache) = (&r.turns, &mut r.cache);
             let empty_turn = crate::reader::Turn::default();
@@ -140,12 +182,34 @@ impl App {
                                 f.size = (f.size * 1.08).round();
                             }
                         }
-                        ui.visuals_mut().override_text_color = Some(text);
+                        // Colores de un visor de markdown: el texto en el color de la interfaz, títulos y
+                        // negritas en el de acento y los enlaces en el azul claro del tema (se nota qué se
+                        // puede clicar). Con `override_text_color` todo saldría del mismo color.
+                        let v = ui.visuals_mut();
+                        v.override_text_color = None;
+                        v.widgets.noninteractive.fg_stroke.color = text;
+                        v.widgets.inactive.fg_stroke.color = text;
+                        v.widgets.active.fg_stroke.color = accent;
+                        v.hyperlink_color = link;
                         egui_commonmark::CommonMarkViewer::new().default_implicit_uri_scheme("https://").show(
                             ui,
                             cache,
                             &turn.answer,
                         );
+                        // Un enlace a un archivo (`docs/IDEAS.md`) no va al navegador: se resuelve desde la
+                        // carpeta del archivo (o la del panel) y un .md se abre aquí mismo.
+                        ui.ctx().output_mut(|o| {
+                            o.commands.retain(|c| match c {
+                                egui::OutputCommand::OpenUrl(u) => match crate::reader::link_target(&u.url, base.as_deref()) {
+                                    Some(path) => {
+                                        followed = Some(path);
+                                        false
+                                    }
+                                    None => true,
+                                },
+                                _ => true,
+                            })
+                        });
                         ui.add_space(40.0);
                     });
                 });
@@ -157,6 +221,26 @@ impl App {
             && self.copy_guarded(ans)
         {
             self.toast(t("reader.copied"));
+        }
+        if go_back {
+            r.go_back();
+        }
+        if let Some(path) = followed {
+            if crate::reader::is_markdown(&path) && path.is_file() {
+                let from = r.file.clone();
+                if r.load_file(path).is_some()
+                    && let Some(from) = from
+                {
+                    r.back.push(from);
+                }
+            } else if path.exists() {
+                platform::open_at(&path, None, None, self.cfg.terminal.editor.as_deref());
+            } else {
+                self.toast(tf("link.missing", &[("p", &path.to_string_lossy())]));
+            }
+        }
+        if open_editor && let Some(f) = &r.file {
+            platform::open_at(f, None, None, self.cfg.terminal.editor.as_deref());
         }
         if close {
             let pane = r.pane;

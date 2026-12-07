@@ -1213,7 +1213,7 @@ fn run_loop(shared: Arc<Shared>) {
         for (rec, body) in skipped {
             append(&rec);
             shared.version.fetch_add(1, Ordering::Relaxed);
-            crate::platform::notify(t("sched.notify_title"), &body);
+            crate::platform::notify(crate::notice::Kind::Info, None, t("sched.notify_title"), &body);
             (shared.repaint)();
         }
         for (e, s) in fire {
@@ -1239,6 +1239,7 @@ fn record(shared: &Shared, e: &Entry, slot: Option<i64>, kind: &str, o: Outcome)
         ms: o.ms,
     };
     append(&rec);
+    let kind = if rec.ok { crate::notice::Kind::Done } else { crate::notice::Kind::Error };
     let body = if rec.ok {
         tf("sched.notify_ok", &[("name", &key)])
     } else {
@@ -1249,7 +1250,7 @@ fn record(shared: &Shared, e: &Entry, slot: Option<i64>, kind: &str, o: Outcome)
     st.last.insert(id, rec);
     drop(st);
     shared.version.fetch_add(1, Ordering::Relaxed);
-    crate::platform::notify(t("sched.notify_title"), &body);
+    crate::platform::notify(kind, None, t("sched.notify_title"), &body);
     (shared.repaint)();
 }
 

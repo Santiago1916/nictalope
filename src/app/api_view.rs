@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::api::{Access, Call, Request};
+use crate::notice::Kind as Notice;
 use serde_json::{Value, json};
 
 impl App {
@@ -97,9 +98,9 @@ impl App {
             }
             Request::Notify { title, body } => {
                 let (t, b) = if body.is_empty() { ("nictalope", title.as_str()) } else { (title.as_str(), body.as_str()) };
-                platform::notify(t, b);
+                platform::notify(Notice::Info, Some(caller), t, b);
                 // El aviso de la app también tapa secretos, como la notificación del sistema.
-                self.toast(platform::notify_toast(&title, &body));
+                self.toast_kind(Notice::Info, platform::notify_toast(&title, &body));
                 Ok(Value::Null)
             }
             Request::List => Ok(json!({"panes": self.api_list(caller)})),

@@ -83,7 +83,7 @@ pub(super) struct Services<'a> {
     pub(super) lang: Lang,
     /// Permission requests waiting for an answer, oldest first.
     pub(super) approvals: &'a [Approval],
-    toast: &'a mut Option<(String, Instant)>,
+    toast: &'a mut Option<(String, Instant, Option<crate::notice::Kind>)>,
     requests: &'a mut Vec<Request>,
 }
 
@@ -122,7 +122,7 @@ pub(super) enum Request {
 
 impl Services<'_> {
     pub(super) fn toast(&mut self, msg: impl Into<String>) {
-        *self.toast = Some((msg.into(), Instant::now()));
+        *self.toast = Some((msg.into(), Instant::now(), None));
     }
 
     pub(super) fn request(&mut self, r: Request) {

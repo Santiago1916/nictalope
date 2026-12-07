@@ -235,7 +235,11 @@ pub struct App {
     last_area: Rect,
     last_saved: Option<State>,
     last_save_at: Instant,
-    toast: Option<(String, Instant)>,
+    /// Floating notice: text, when it appeared and, for a notification's twin, its kind (colored, with
+    /// the notifications' pet).
+    toast: Option<(String, Instant, Option<crate::notice::Kind>)>,
+    /// The notifications' pet (`[notify] pet`), drawn in colored toasts.
+    notice_pet: Option<pet::Species>,
     /// Marcas del shell: el prompt al que se saltó y la línea del clic derecho.
     shell_ui: shell_marks_view::ShellUi,
     /// Estado guardado que se restaura en el primer frame (cuando ya hay fuentes y tamaño real).
@@ -394,6 +398,8 @@ const TARGETS_EVERY: Duration = Duration::from_millis(250);
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        // Clicking a nictalope notification brings you to the pane that sent it (macOS).
+        crate::native_notify::init(&ctx);
         let wake = crate::waker::repaint(&ctx);
         let saved = state::load();
         let (cfg, error) = match config::load(None) {
@@ -408,7 +414,9 @@ impl App {
             .then(|| crate::cauce::Watcher::spawn(Duration::from_secs(cfg.integrations.cauce.interval_secs.max(5))));
         let (targets, mon_slot) = sessions::spawn(wake.clone(), cauce_watcher);
         let (tx, rx) = mpsc::channel();
+        crate::notice::set_style(&cfg);
         let mut app = Self {
+            notice_pet: crate::notice::pet_for(&cfg),
             theme: Theme::from_config(&cfg),
             ui: Ui::from_config(&cfg),
             keymap: build_keymap(&cfg),
@@ -591,7 +599,12 @@ impl App {
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now()));
+        self.toast = Some((msg.into(), Instant::now(), None));
+    }
+
+    /// A toast for something that is also a notification: in its kind's color, with the notifications' pet.
+    fn toast_kind(&mut self, kind: crate::notice::Kind, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now(), Some(kind)));
     }
 
     // ---------------------------------------------------------------- estado
@@ -944,6 +957,19 @@ impl App {
         }
     }
 
+    /// The user clicked a nictalope notification: bring the window up and, if it came from a pane that
+    /// is still open, focus that pane.
+    fn handle_notification_clicks(&mut self, ctx: &egui::Context) {
+        let clicks = crate::native_notify::take_clicks();
+        let Some(&last) = clicks.last() else { return };
+        crate::quick::unhide_app();
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Focus);
+        if let Some(id) = last.filter(|id| self.panes.contains_key(id)) {
+            self.focus_pane(id);
+        }
+    }
+
     fn cycle_pane(&mut self, delta: i32) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let ids = leaves(&tab.root);
@@ -1132,6 +1158,8 @@ impl App {
         // Recargó bien: el aviso anterior se va y queda, si hay, el de secciones mal escritas.
         self.error = config::unknown_sections();
         self.cfg = cfg;
+        crate::notice::set_style(&self.cfg);
+        self.notice_pet = crate::notice::pet_for(&self.cfg);
         self.theme = Theme::from_config(&self.cfg);
         self.ui = Ui::from_config(&self.cfg);
         self.keymap = build_keymap(&self.cfg);
@@ -1331,7 +1359,7 @@ impl App {
                 (None, false) => Status::Idle,
             };
             if prev == Status::Working && p.status == Status::Done && !window_focused {
-                notify_done(agent.unwrap_or("agente"), &p.title);
+                notify_done(*id, agent.unwrap_or("agente"), &p.title);
                 if self.cfg.integrations.push.enabled {
                     let msg = tf("notify.done", &[("agent", agent.unwrap_or("agente"))]);
                     platform::push(&self.cfg.integrations.push.url, "nictalope", &format!("{msg} · {}", clean_title(&p.title)));
@@ -1771,6 +1799,7 @@ impl eframe::App for App {
             self.reload_config();
         }
         self.drain_events();
+        self.handle_notification_clicks(ctx);
         // Un hilo de fondo que entró en pánico ya no manda datos: se avisa en vez de mostrar los viejos.
         for (thread, msg) in crate::crash::take_pending() {
             self.toast(tf("crash.notice", &[("thread", &thread), ("msg", &msg)]));

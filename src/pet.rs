@@ -228,6 +228,16 @@ impl Species {
         vec2(self.width() * scale, self.height() * scale)
     }
 
+    /// La mascota quieta con los ojos abiertos como pixeles: ancho, alto y el color de cada uno, fila
+    /// por fila (`None` es transparente). Para dibujarla fuera de egui (la miniatura de los avisos).
+    pub fn still_pixels(&self) -> (usize, usize, Vec<Option<Color32>>) {
+        let grid = self.compose(Pose::default());
+        let (w, h) = (self.cols(), grid.len());
+        let px =
+            grid.iter().flat_map(|row| (0..w).map(move |c| row.get(c).and_then(|ch| self.colors.get(ch)).copied())).collect();
+        (w, h, px)
+    }
+
     /// Pinta la mascota quieta, con los ojos abiertos (para la tarjeta de compartir).
     pub fn paint_still(&self, painter: &Painter, origin: egui::Pos2, scale: f32) {
         self.paint_pose(painter, origin, scale, false);
