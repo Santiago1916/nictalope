@@ -30,6 +30,8 @@ pub type Outcome = Result<(PathBuf, bool), String>;
 /// Una tarjeta en pantalla esperando su captura.
 pub struct Job {
     pub card: Card,
+    /// The weekly summary instead of a session (`card.name` is then only the file name).
+    pub week: Option<crate::metrics::WeekSummary>,
     pub opened: Instant,
     /// Ya se pidió la captura.
     pub requested: bool,
@@ -38,7 +40,12 @@ pub struct Job {
 
 impl Job {
     pub fn new(card: Card) -> Self {
-        Self { card, opened: Instant::now(), requested: false, result: Arc::default() }
+        Self { card, week: None, opened: Instant::now(), requested: false, result: Arc::default() }
+    }
+
+    /// The weekly summary card, saved as `name`.png.
+    pub fn week(summary: crate::metrics::WeekSummary, name: String, pet: Option<String>) -> Self {
+        Self { week: Some(summary), ..Self::new(Card { name, pet, ..Default::default() }) }
     }
 }
 

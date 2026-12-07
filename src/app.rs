@@ -293,6 +293,8 @@ pub struct App {
     ide: crate::ide::Hub,
     /// Tarjeta para compartir en pantalla, esperando su captura.
     share: Option<crate::share::Job>,
+    /// Weekly summary asked for while usage was still being indexed: shown when it is done.
+    week_wait: Option<Arc<crate::metrics::Indexer>>,
     /// Formulario para cerrar una tarea de cauce con su evidencia.
     cauce_done: Option<cauce_view::DoneForm>,
     /// Puntos de control por turno: el hilo que los guarda y la ventana con la lista.
@@ -507,6 +509,7 @@ impl App {
             plugins: crate::plugins::Runtime::new(wake.clone()),
             ide: crate::ide::Hub::new(wake.clone()),
             share: None,
+            week_wait: None,
             cauce_done: None,
             checkpoints: Default::default(),
             hidden_tick: Instant::now(),
@@ -1513,6 +1516,7 @@ impl App {
                     self.share_session(id);
                 }
             }
+            Action::Week => self.share_week(),
             Action::PrevPrompt => self.jump_prompt(true),
             Action::NextPrompt => self.jump_prompt(false),
             Action::CopyLastOutput => self.copy_last_output(),

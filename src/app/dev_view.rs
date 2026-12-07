@@ -265,6 +265,7 @@ impl App {
                 // "record": empieza a grabar el panel enfocado; "share": la tarjeta de su sesión.
                 Some("record") => self.run_action(Action::Record),
                 Some("share") => self.run_action(Action::Share),
+                Some("week") => self.run_action(Action::Week),
                 // "metrics" o "metrics:project|model|agent|profile": abre el panel por esa dimensión.
                 Some(a) if a.starts_with("metrics") => {
                     self.run_action(Action::Metrics);

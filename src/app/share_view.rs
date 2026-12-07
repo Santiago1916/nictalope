@@ -113,8 +113,42 @@ impl App {
         self.share = Some(Job::new(card));
     }
 
+    /// The weekly summary card (the last 7 days of usage). If usage is still being indexed, it
+    /// opens once that is done.
+    pub(super) fn share_week(&mut self) {
+        let wake = self.wake.clone();
+        let indexer = crate::metrics::shared_indexer(&self.cfg, &wake);
+        if indexer.roots.is_empty() {
+            self.toast(t("metrics.empty"));
+            return;
+        }
+        let ready = indexer.shared.lock().map(|s| s.done_once).unwrap_or(false);
+        if !ready {
+            self.toast(t("week.loading"));
+            self.week_wait = Some(indexer);
+            return;
+        }
+        self.week_wait = None;
+        let snap = indexer.shared.lock().map(|s| s.snapshot.clone()).unwrap_or_default();
+        let now = crate::metrics::now();
+        let summary = crate::metrics::week_summary(&snap, now, &self.cfg.metrics.prices, &crate::metrics::local_offset);
+        if summary.tokens.total() == 0 {
+            self.toast(t("week.empty"));
+            return;
+        }
+        let last = summary.days.last().map(|d| d.0).unwrap_or_default();
+        let name = format!("{}-{}", t("week.file"), crate::metrics::day_label(last));
+        self.share = Some(Job::week(summary, name, self.pets.first().map(|p| p.species.name.clone())));
+    }
+
     /// Pinta la tarjeta encima de todo, pide la captura y avisa dónde quedó.
     pub(super) fn share_ui(&mut self, ui: &mut egui::Ui) {
+        if self.share.is_none()
+            && let Some(ix) = &self.week_wait
+            && ix.shared.lock().map(|s| s.done_once).unwrap_or(false)
+        {
+            self.share_week();
+        }
         let Some(job) = self.share.as_ref() else { return };
         if let Some(outcome) = job.result.lock().ok().and_then(|mut r| r.take()) {
             self.share = None;
@@ -133,7 +167,10 @@ impl App {
         let back = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("share-back")));
         back.rect_filled(screen, 0.0, Color32::from_black_alpha(150));
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("share-card")));
-        self.paint_card(&painter, rect, &job.card);
+        match &job.week {
+            Some(week) => self.paint_week_card(&painter, rect, week, job.card.pet.as_deref()),
+            None => self.paint_card(&painter, rect, &job.card),
+        }
         ctx.request_repaint();
 
         // Se espera un momento para que fuentes y animaciones estén quietas antes de capturar.
@@ -155,6 +192,109 @@ impl App {
                 j.requested = true;
             }
         }
+    }
+
+    /// The weekly summary: totals against the week before, a bar per day and the top projects.
+    fn paint_week_card(&self, painter: &egui::Painter, rect: Rect, w: &crate::metrics::WeekSummary, pet_name: Option<&str>) {
+        let (bg, surface, text, muted, accent) = (self.ui.bg, self.ui.surface, self.ui.text, self.ui.muted, self.ui.accent);
+        let pad = 28.0;
+        let left = rect.left() + pad;
+        painter.rect_filled(rect, 0.0, bg);
+        painter.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), 4.0)), 0.0, accent);
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, surface), egui::StrokeKind::Inside);
+        let mut y = rect.top() + 22.0;
+        painter.text(egui::pos2(left, y), Align2::LEFT_TOP, "✻", FontId::proportional(13.0), accent);
+        painter.text(egui::pos2(left + 16.0, y), Align2::LEFT_TOP, "nictalope", FontId::proportional(12.0), muted);
+        y += 26.0;
+        painter.text(egui::pos2(left, y), Align2::LEFT_TOP, t("week.title"), FontId::proportional(26.0), text);
+        y += 36.0;
+        let range = match (w.days.first(), w.days.last()) {
+            (Some(a), Some(b)) => format!("{} → {}", crate::metrics::day_label(a.0), crate::metrics::day_label(b.0)),
+            _ => String::new(),
+        };
+        let who = match &w.model {
+            Some(m) => format!("{range} · {m}"),
+            None => range,
+        };
+        painter.text(egui::pos2(left, y), Align2::LEFT_TOP, who, FontId::proportional(14.0), accent);
+        y += 30.0;
+
+        // Four figures; tokens and cost say how they compare with the week before.
+        let change = |now: f64, before: f64| -> Option<String> {
+            (before > 0.0).then(|| {
+                let pct = ((now - before) / before * 100.0).round();
+                if pct >= 0.0 { format!("+{pct}%") } else { format!("−{}%", -pct) }
+            })
+        };
+        let stats = [
+            (t("share.tokens"), fmt_tokens(w.tokens.total()), change(w.tokens.total() as f64, w.prev_tokens as f64)),
+            (t("share.cost"), share::fmt_cost(w.cost), change(w.cost, w.prev_cost)),
+            (t("week.days"), format!("{}/7", w.active_days()), None),
+            (t("week.hours"), w.hours.to_string(), None),
+        ];
+        let gap = 10.0;
+        let bw = (rect.width() - 2.0 * pad - gap * 3.0) / 4.0;
+        for (i, (label, value, delta)) in stats.iter().enumerate() {
+            let r = Rect::from_min_size(egui::pos2(left + i as f32 * (bw + gap), y), vec2(bw, 58.0));
+            painter.rect_filled(r, CornerRadius::same(8), surface);
+            painter.text(r.left_top() + vec2(12.0, 9.0), Align2::LEFT_TOP, *label, FontId::proportional(11.0), muted);
+            painter.text(r.left_top() + vec2(12.0, 26.0), Align2::LEFT_TOP, value, FontId::proportional(20.0), text);
+            if let Some(d) = delta {
+                painter.text(r.right_top() + vec2(-10.0, 9.0), Align2::RIGHT_TOP, d, FontId::proportional(11.0), accent);
+            }
+        }
+        y += 58.0 + 16.0;
+
+        // A bar per day (by cost when there is one, else by tokens), with the weekday under it.
+        let by_cost = w.cost > 0.0;
+        let value = |d: &(i64, crate::metrics::Tokens, f64)| if by_cost { d.2 } else { d.1.total() as f64 };
+        let top = w.days.iter().map(value).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
+        let names: Vec<&str> = t("week.weekdays").split(' ').collect();
+        let (chart_h, bar_w, bar_gap) = (62.0, 22.0, 8.0);
+        for (i, d) in w.days.iter().enumerate() {
+            let x = left + i as f32 * (bar_w + bar_gap);
+            let h = ((value(d) / top) as f32 * chart_h).max(if value(d) > 0.0 { 3.0 } else { 1.0 });
+            let bar = Rect::from_min_max(egui::pos2(x, y + chart_h - h), egui::pos2(x + bar_w, y + chart_h));
+            let color = if value(d) > 0.0 { accent } else { surface };
+            painter.rect_filled(bar, CornerRadius::same(3), color);
+            let label = names.get(crate::metrics::weekday(d.0)).copied().unwrap_or("");
+            painter.text(
+                egui::pos2(x + bar_w / 2.0, y + chart_h + 4.0),
+                Align2::CENTER_TOP,
+                label,
+                FontId::proportional(10.5),
+                muted,
+            );
+        }
+
+        // Top projects next to the chart; the pet in the corner.
+        let px = left + 7.0 * (bar_w + bar_gap) + 18.0;
+        let species = pet_name
+            .and_then(|n| pet::resolve(&[n.to_string()], &self.cfg.pet.custom).into_iter().next())
+            .or_else(|| pet::builtin("buho"));
+        let mut list_right = rect.right() - pad;
+        if let Some(sp) = &species {
+            let scale = 6.0;
+            let size = sp.size(scale);
+            sp.paint_still(painter, rect.right_bottom() - size - vec2(pad, pad - 6.0), scale);
+            list_right -= size.x + 16.0;
+        }
+        painter.text(egui::pos2(px, y), Align2::LEFT_TOP, t("week.projects"), FontId::proportional(11.0), muted);
+        let chars = ((list_right - px) / 7.5).max(8.0) as usize;
+        for (i, (name, tokens, cost)) in w.projects.iter().enumerate() {
+            let row = y + 18.0 + i as f32 * 20.0;
+            let figure = if *cost > 0.0 { share::fmt_cost(*cost) } else { fmt_tokens(*tokens) };
+            let name = truncate(name, chars.saturating_sub(figure.len() + 2));
+            painter.text(egui::pos2(px, row), Align2::LEFT_TOP, name, FontId::monospace(12.0), text);
+            painter.text(egui::pos2(list_right, row), Align2::RIGHT_TOP, figure, FontId::monospace(12.0), muted);
+        }
+        painter.text(
+            rect.left_bottom() + vec2(pad, -18.0),
+            Align2::LEFT_BOTTOM,
+            "github.com/Santiago1916/nictalope",
+            FontId::proportional(10.5),
+            muted,
+        );
     }
 
     fn paint_card(&self, painter: &egui::Painter, rect: Rect, card: &Card) {
