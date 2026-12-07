@@ -1,22 +1,22 @@
 # Etiqueta los PRs según los archivos que tocan (actions/labeler).
 "area: render":
-  - changed-files: [{ any-glob-to-any-file: ["src/pane.rs", "src/image.rs"] }]
+  - changed-files: [{ any-glob-to-any-file: ["src/pane.rs", "src/image.rs", "src/cursor.rs", "src/glyphs.rs", "src/graphics.rs"] }]
 "area: sidebar":
-  - changed-files: [{ any-glob-to-any-file: ["src/app.rs", "src/tips.rs"] }]
+  - changed-files: [{ any-glob-to-any-file: ["src/app.rs", "src/app/sidebar_*.rs", "src/tips.rs"] }]
 "area: sessions":
   - changed-files: [{ any-glob-to-any-file: ["src/sessions.rs", "src/state.rs"] }]
 "area: profiles":
   - changed-files: [{ any-glob-to-any-file: ["src/profiles.rs"] }]
 "area: keys":
-  - changed-files: [{ any-glob-to-any-file: ["src/keys.rs"] }]
+  - changed-files: [{ any-glob-to-any-file: ["src/keys.rs", "src/app/term_input.rs"] }]
 "area: pets":
-  - changed-files: [{ any-glob-to-any-file: ["src/pet.rs"] }]
+  - changed-files: [{ any-glob-to-any-file: ["src/pet.rs", "src/app/pets_view.rs", "assets/pets/**", "scripts/pet-preview.py"] }]
 "area: config":
-  - changed-files: [{ any-glob-to-any-file: ["src/config.rs", "src/themes.rs"] }]
+  - changed-files: [{ any-glob-to-any-file: ["src/config.rs", "src/themes.rs", "src/settings.rs", "src/app/settings_view.rs"] }]
 "area: platform":
   - changed-files: [{ any-glob-to-any-file: ["src/platform.rs", "scripts/install.*"] }]
 "area: ci":
-  - changed-files: [{ any-glob-to-any-file: [".github/**", "release-please-config.json", ".release-please-manifest.json"] }]
+  - changed-files: [{ any-glob-to-any-file: [".github/**", "release-please-config.json", ".release-please-manifest.json", "scripts/check-commit.sh", "scripts/ui-smoke.sh", "scripts/ui-shot.py"] }]
 documentation:
   - changed-files: [{ any-glob-to-any-file: ["**/*.md", "docs/**"] }]
 dependencies:
