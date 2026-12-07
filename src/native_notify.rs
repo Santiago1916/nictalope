@@ -108,6 +108,7 @@ mod imp {
         if !in_app || READY.get().is_some() {
             return;
         }
+        // SAFETY: `Delegate` has no ivars, so NSObject's `init` fully initializes it.
         let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(), init] };
         UNUserNotificationCenter::currentNotificationCenter().setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         // The center holds its delegate weakly: it must live as long as the app.
