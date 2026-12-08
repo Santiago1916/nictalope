@@ -178,11 +178,13 @@ pub struct ClaudeIntegration {
     pub background: bool,
     /// Que Claude use nictalope como su IDE: diffs nativos para aceptar o rechazar y contexto.
     pub ide: bool,
+    /// Si otro agente ya editó un archivo, Claude se frena y te pregunta antes de editarlo.
+    pub clash_guard: bool,
 }
 
 impl Default for ClaudeIntegration {
     fn default() -> Self {
-        Self { hooks: true, approvals: true, background: true, ide: true }
+        Self { hooks: true, approvals: true, background: true, ide: true, clash_guard: true }
     }
 }
 
@@ -817,6 +819,7 @@ hooks = true
 approvals = true
 background = true               # sesiones en segundo plano (claude agents)
 ide = true                      # nictalope como IDE de Claude: diff nativo de cada edición y contexto (⌘⌥K)
+clash_guard = true              # si otro agente ya editó el archivo, Claude te pregunta antes de editarlo
 
 # El mismo puente para Codex, agy y opencode abiertos desde nictalope (sin tocar su configuración):
 # trabajando / listo, archivos editados (choques y revisión), último mensaje, y tokens y costo de la
@@ -900,7 +903,8 @@ enabled = true
 max_mib = 64                    # memoria por panel para las imágenes ya decodificadas
 allow_files = false             # true = los programas pueden mostrar cualquier archivo por su ruta (no solo los temporales del protocolo)
 
-# Grabar un panel (⌘⇧O): asciicast v2, se reproduce con `asciinema play archivo.cast`.
+# Grabar un panel (⌘⇧O): asciicast v3 con un marcador por evento del agente (prompt, permiso, fin de
+# turno…); se reproduce con `asciinema play archivo.cast` (asciinema 3.0 o más nuevo).
 [recording]
 # dir = "~/Movies/nictalope"    # vacío = ~/Movies/nictalope (macOS), ~/Videos/nictalope (Linux/Windows)
 input = false                   # true = graba también lo que tecleas (cuidado: contraseñas y tokens)

@@ -1352,6 +1352,89 @@ pub fn today(snap: &Snapshot, now: i64, custom: &HashMap<String, PriceConfig>, t
     (tokens, cost)
 }
 
+/// The weekly summary: the last 7 local days (today included), against the 7 before.
+#[derive(Clone, Debug, Default)]
+pub struct WeekSummary {
+    /// The 7 days, oldest first: (day since 1970, tokens, cost).
+    pub days: Vec<(i64, Tokens, f64)>,
+    pub tokens: Tokens,
+    pub cost: f64,
+    /// The 7 days before, to compare.
+    pub prev_tokens: u64,
+    pub prev_cost: f64,
+    /// Hours with at least one response.
+    pub hours: u32,
+    /// Projects with the most cost (then tokens): (name, tokens, cost), at most 3.
+    pub projects: Vec<(String, u64, f64)>,
+    /// The model with the most cost.
+    pub model: Option<String>,
+}
+
+impl WeekSummary {
+    /// Days with some use.
+    pub fn active_days(&self) -> usize {
+        self.days.iter().filter(|(_, t, _)| t.total() > 0).count()
+    }
+}
+
+/// Weekday of a day since 1970: 0 = Monday (1970-01-01 was a Thursday).
+pub fn weekday(day: i64) -> usize {
+    (day + 3).rem_euclid(7) as usize
+}
+
+/// Arma el resumen de la semana con todas las carpetas, proyectos y modelos.
+pub fn week_summary(snap: &Snapshot, now: i64, custom: &HashMap<String, PriceConfig>, tz: &dyn Fn(i64) -> i64) -> WeekSummary {
+    let today = (now + tz(now)).div_euclid(DAY);
+    let (first, prev_first) = (today - 6, today - 13);
+    let mut prices: HashMap<u32, Option<Price>> = HashMap::new();
+    let mut days: HashMap<i64, (Tokens, f64)> = HashMap::new();
+    let mut projects: HashMap<u32, (Tokens, f64)> = HashMap::new();
+    let mut models: HashMap<u32, f64> = HashMap::new();
+    let mut hours = HashSet::new();
+    let mut w = WeekSummary::default();
+    for &((hour, project, model, _, _), t) in &snap.rows {
+        let day = (hour * HOUR + tz(hour * HOUR)).div_euclid(DAY);
+        if day < prev_first || day > today {
+            continue;
+        }
+        let cost = prices.entry(model).or_insert_with(|| price_for(snap.str(model), custom)).map_or(0.0, |p| t.cost(&p));
+        if day < first {
+            w.prev_tokens += t.total();
+            w.prev_cost += cost;
+            continue;
+        }
+        w.tokens.add(&t);
+        w.cost += cost;
+        let d = days.entry(day).or_default();
+        d.0.add(&t);
+        d.1 += cost;
+        let p = projects.entry(project).or_default();
+        p.0.add(&t);
+        p.1 += cost;
+        *models.entry(model).or_default() += cost;
+        if t.total() > 0 {
+            hours.insert(hour);
+        }
+    }
+    w.days =
+        (first..=today).map(|d| (d, days.get(&d).map(|x| x.0).unwrap_or_default(), days.get(&d).map_or(0.0, |x| x.1))).collect();
+    w.hours = hours.len() as u32;
+    let mut ps: Vec<(String, u64, f64)> = projects
+        .into_iter()
+        .filter(|(_, (t, _))| t.total() > 0)
+        .map(|(id, (t, c))| (short_name(snap.str(id)).to_string(), t.total(), c))
+        .collect();
+    ps.sort_by(|a, b| b.2.total_cmp(&a.2).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0)));
+    ps.truncate(3);
+    w.projects = ps;
+    w.model = models
+        .into_iter()
+        .filter(|(id, _)| !snap.str(*id).is_empty())
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map(|(id, _)| snap.str(id).to_string());
+    w
+}
+
 // ------------------------------------------------------------------ estado de la vista
 
 pub struct Panel {
@@ -1730,6 +1813,37 @@ mod tests {
         // Con UTC-5, las 23:30 de ayer en UTC ya son ayer también, y las 09:10 son de hoy.
         let (tokens, _) = today(&snap, now, &HashMap::new(), &|_| -5 * HOUR);
         assert_eq!(tokens.messages, 2);
+    }
+
+    #[test]
+    fn the_week_sums_seven_local_days_and_compares_with_the_one_before() {
+        let mut snap = Snapshot::default();
+        for name in ["/w/app", "/w/web", "claude-opus-4-5", "claude-haiku-4-5", "", "root"] {
+            snap.strings.push(name.into());
+        }
+        let tok = |n: u64| Tokens { input: n, ..Default::default() };
+        let now = 20_000 * DAY + 12 * HOUR; // noon UTC of day 20000
+        let at = |day: i64, h: i64| (day * DAY + h * HOUR) / HOUR;
+        snap.rows = vec![
+            ((at(20_000, 9), 0, 2, 4, 5), tok(1_000_000)),
+            ((at(20_000, 10), 0, 2, 4, 5), tok(1_000_000)),
+            ((at(19_996, 9), 1, 3, 4, 5), tok(500)),
+            // Day 19994 is the first of the week; 19993 belongs to the week before.
+            ((at(19_994, 0), 1, 2, 4, 5), tok(1_000_000)),
+            ((at(19_993, 23), 0, 2, 4, 5), tok(7)),
+            ((at(19_980, 1), 0, 2, 4, 5), tok(9)),
+        ];
+        let w = week_summary(&snap, now, &HashMap::new(), &|_| 0);
+        assert_eq!(w.days.len(), 7);
+        assert_eq!((w.days[0].0, w.days[6].0), (19_994, 20_000));
+        assert_eq!(w.tokens.total(), 3_000_500);
+        assert_eq!(w.prev_tokens, 7, "only the 7 days before, not older ones");
+        assert_eq!(w.active_days(), 3);
+        assert_eq!(w.hours, 4);
+        assert_eq!(w.projects.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["app", "web"]);
+        assert_eq!(w.model.as_deref(), Some("claude-opus-4-5"));
+        assert!(w.cost > 0.0);
+        assert_eq!((weekday(19_996), weekday(19_994)), (0, 5), "2024-09-30 was a Monday");
     }
 
     #[test]
