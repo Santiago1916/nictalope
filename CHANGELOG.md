@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/Santiago1916/nictalope/compare/v0.9.0...v0.10.0) (2026-12-08)
+
+
+### Añadido
+
+* clash guard, weekly summary, asciicast v3 markers and Remote Control ([#136](https://github.com/Santiago1916/nictalope/issues/136)) ([d57f07e](https://github.com/Santiago1916/nictalope/commit/d57f07ee723575ae2aff45f5d14fa7a2fb7058a2))
+
 ## [0.9.0](https://github.com/Santiago1916/nictalope/compare/v0.8.0...v0.9.0) (2026-12-07)
 
 
