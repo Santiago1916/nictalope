@@ -19,9 +19,9 @@ Las demás terminales usan poco de eso, o lo instalan editando `~/.claude/settin
 | 3 ✅ | **Cuotas reales de 5 h y 7 días, y costo** | ccusage estima; el statusLine trae `rate_limits.*.used_percentage` y `resets_at` | Orca, ccstatusline | baja | Barra con cuenta regresiva, aviso al 80 % y mascota «cansada»; `cost.total_cost_usd` por panel y por perfil. |
 | 4 ◐ | **Sesiones en segundo plano de Claude en el sidebar** | Detach/attach real hoy, sin escribir un daemon | solo la TUI `claude agents` | baja | `claude agents --json --all` en el monitor; clic abre `claude attach <id>`; botón «Mandar al fondo» (`claude --bg`). |
 | 5 ✅ | **Plan y subagentes visibles** | Ver «3/7 tareas» y qué subagente corre | nadie | baja | Hooks `TaskCreated`/`TaskCompleted`/`SubagentStart`/`SubagentStop` como árbol bajo cada sesión; `PreCompact`/`PostCompact` marcan las compactaciones. |
-| 6 ◐ | **Avisos al teléfono** (opt-in) y botón Remote Control | Agentes largos lejos del escritorio | plugins sueltos (ntfy); Warp, Orca, T3 con nube propia | baja | `[integrations.push]` con ntfy vía `curl` en `Notification`/`Stop`; botón que corre `/remote-control`. |
+| 6 ✅ | **Avisos al teléfono** (opt-in) y botón Remote Control | Agentes largos lejos del escritorio | plugins sueltos (ntfy); Warp, Orca, T3 con nube propia | baja | `[integrations.push]` con ntfy vía `curl` en `Notification`/`Stop`; botón que corre `/remote-control`. |
 | 7 ✅ | **El mismo puente para Codex, agy y opencode** | Principio 4: no casarse con un agente | herdr, cmux (parcial) | media | Hecho (`src/agent_bridge.rs`, trait `AgentBridge`). Codex: hooks por `-c hooks={...}` con su hash de confianza en `hooks.state` de la misma capa; agy: `.agents/hooks.json` en una carpeta propia sumada con `--add-dir`, y sus permisos por OSC 7501 contrastados con la pantalla; opencode: plugin propio por `OPENCODE_CONFIG_CONTENT` (`permission.hook("evaluate")`). |
-| 8 ◐ | **Archivos tocados y choques en vivo** | Avisa antes de que dos agentes pisen el mismo archivo | nadie | baja-media | Con `PostToolUse` (`tool_input.file_path`), un mapa archivo → panel; si un `PreToolUse` cae sobre un archivo ocupado, devolver `permissionDecision:"ask"`. |
+| 8 ✅ | **Archivos tocados y choques en vivo** | Avisa antes de que dos agentes pisen el mismo archivo | nadie | baja-media | Con `PostToolUse` (`tool_input.file_path`), un mapa archivo → panel; si un `PreToolUse` cae sobre un archivo ocupado, devolver `permissionDecision:"ask"`. |
 | 9 ✅ | **Revisar diffs con comentarios que vuelven al agente** | Revisar es el cuello de botella con agentes en paralelo | Warp, Orca, Conductor | alta | SHA base en `SessionStart`, `git diff` con el crate `similar` pintado en egui; los comentarios se envían como un prompt con `archivo:línea`. |
 | 10 ✅ | **nictalope como «IDE» de Claude Code** | Aceptar o rechazar ediciones en un diff nativo y mandar la selección como contexto | VS Code, JetBrains, claudecode.nvim; ninguna terminal | alta | WebSocket MCP (`tungstenite`) + `~/.claude/ide/<port>.lock`; `openDiff`, `getCurrentSelection`, `at_mentioned`. |
 | 11 ✅ | **Compositor de prompts** (⌘⇧E) | Prompts largos con mouse, @archivos y biblioteca | Warp | media | Editor flotante; búsqueda difusa con `ignore` + `nucleo`; biblioteca en `~/.config/nictalope/prompts/` y `.claude/commands`. |
@@ -31,21 +31,23 @@ Las demás terminales usan poco de eso, o lo instalan editando `~/.claude/settin
 | 15 ✅ | **Layouts por proyecto** (`.nictalope.toml`) | Agente, dev server y tests con un clic | Warp, cmux, tmuxinator | baja-media | Pestañas, splits, comandos y perfil por repo; la primera vez pide confiar en el archivo. |
 | 16 ✅ | **Selección rápida** (hints) | Copiar SHAs, rutas, UUIDs y URLs sin mouse | kitty, WezTerm | baja | Regex sobre la grilla visible con etiquetas superpuestas. |
 | 17 ✅ | **Difusión a paneles elegidos** | Mandar `/compact` o `git pull` a varios agentes | kitty, Warp | baja | Selección múltiple en el sidebar y un input que escribe en cada panel, con confirmación. |
-| 18 ◐ | **Grabación asciicast v3 con marcadores** | Depurar corridas largas y compartirlas | asciinema (externo) | media | Bytes del PTY en NDJSON v3, con los eventos de hook como marcadores. Opt-in. |
+| 18 ✅ | **Grabación asciicast v3 con marcadores** | Depurar corridas largas y compartirlas | asciinema (externo) | media | Bytes del PTY en NDJSON v3, con los eventos de hook como marcadores. Opt-in. |
 | 19 ✅ | **Lector en markdown de la última respuesta** | Las TUIs cortan los bloques de código | GUIs (T3 Code, Orca) | media | Último mensaje del transcript con `egui_commonmark` y botón para copiar cada bloque. |
-| 20 ◐ | **Tarjeta para compartir y resumen semanal local** | Lo que hace que la gente publique capturas | nadie | baja | PNG con `image.rs`: tiempo, tokens, `+/−`, archivos y la mascota celebrando. |
+| 20 ✅ | **Tarjeta para compartir y resumen semanal local** | Lo que hace que la gente publique capturas | nadie | baja | PNG con `image.rs`: tiempo, tokens, `+/−`, archivos y la mascota celebrando. |
 
 ## Pendientes
 
-Estado a diciembre de 2026 (v0.8.0): las 20 están hechas, 15 completas. A estas 5 les falta una parte:
+Estado a diciembre de 2026 (v0.10.0 en curso): las 20 están hechas, 19 completas. A esta le falta una parte:
 
 | # | Qué hay | Qué falta |
 |---|---|---|
 | 4 | Sesiones en segundo plano en el sidebar (`claude agents --json`) y clic para retomarlas | Botón «Mandar al fondo» (`claude --bg`) |
-| 6 | Avisos al teléfono con ntfy (`[integrations.push]`) | Botón que corre `/remote-control` |
-| 8 | Archivos tocados por sesión y choques avisados en el sidebar | Frenar la edición del segundo agente con `permissionDecision:"ask"` |
-| 18 | Grabación asciicast v2 (`⌘⇧O`) | asciicast v3 con los eventos de hook como marcadores |
-| 20 | Tarjeta PNG para compartir una sesión | Resumen semanal local |
+
+Completadas en diciembre de 2026:
+- **#6:** «Seguir en el teléfono (Remote Control de Claude)», en el menú del panel y en ⌘P, manda `/remote-control` a la sesión. Se suma al remoto propio de nictalope (`[remote]`): Remote Control sirve solo para Claude, pasa por Anthropic y funciona desde cualquier red; el de nictalope sirve para cualquier terminal y no sale de tu red.
+- **#8:** `[integrations.claude] clash_guard`: si otro agente editó el archivo por última vez, el `PreToolUse` de Claude responde `permissionDecision:"ask"` y Claude te pregunta antes de editarlo.
+- **#18:** las grabaciones son asciicast v3, con un marcador por prompt, permiso, subagente, compactación y fin de turno, y el código de salida al final.
+- **#20:** «Resumen de la semana» (⌘P o el panel de métricas): tarjeta PNG con tokens y costo contra la semana anterior, días y horas activas, una barra por día y los proyectos con más uso.
 
 ## Paquetes de release sugeridos
 

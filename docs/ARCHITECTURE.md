@@ -29,7 +29,7 @@ El código separa la lógica y los protocolos en `src/*.rs` (probables sin abrir
 | `src/ui_kit.rs` | Tokens de diseño, contraste WCAG, fuente negrita embebida (Geist SemiBold) y controles accesibles compartidos. |
 | `src/shell_integration.rs` | Inyección sin tocar dotfiles de marcas OSC 133 en `zsh` (`ZDOTDIR` puente) y `bash` (`PROMPT_COMMAND` / `PS0`). |
 | `src/shell_marks.rs` | Filtro en el lector del PTY que captura OSC 133, mide comandos y convierte los prompts en links OSC 8 internos. |
-| `src/record.rs` | Grabación en asciicast v2 (`.cast`) y envoltorio `RecPty` sobre el lector, escritor y `on_resize` del PTY. |
+| `src/record.rs` | Grabación en asciicast v3 (`.cast`, con marcadores de los hooks y el código de salida) y envoltorio `RecPty` sobre el lector, escritor y `on_resize` del PTY. |
 | `src/pasted_images.rs` | Copia local de imágenes pegadas o soltadas y asociación con los marcadores `[Image #N]` en pantalla. |
 | `src/quick.rs` | Terminal rápida desplegable: registro del atajo global (`global-hotkey`, o el portal `GlobalShortcuts` en Wayland), deslizamiento de 180 ms (`[quick_terminal] animate`, nunca con «Reducir movimiento») y manejo de foco entre aplicaciones. |
 
@@ -117,7 +117,7 @@ Shell / Agente (PTY de alacritty_terminal::tty)
    │  └─ io::Write + OnResize ◀── Notifier ◀── UI / Outbox (teclas, paste, resize)
    ▼
 RecPty (record.rs)
-   ├─▶ record::Tap ──────────▶ hilo nictalope-rec (.cast asciicast v2)
+   ├─▶ record::Tap ──────────▶ hilo nictalope-rec (.cast asciicast v3)
    ├─▶ agy_osc::Watch ───────▶ cola de estados OSC 7501 (permisos de agy)
    ├─▶ osc_notify::Watch ────▶ cola de avisos OSC 9 / 99 / 777
    └─▶ shell_marks::Tracker ─▶ mide C/D en Marks y reemplaza OSC 133 por OSC 8 (nictalope:prompt)

@@ -55,6 +55,7 @@ impl App {
         let c = &self.ui;
         let muted = c.muted;
 
+        let mut week = false;
         let kit = self.kit();
         let close = kit
             .header(
@@ -84,6 +85,13 @@ impl App {
                     }
                 },
                 |ui| {
+                    if ui
+                        .button(RichText::new(t("metrics.week_card")).size(ui_kit::TEXT_BODY))
+                        .on_hover_text(t("act.week"))
+                        .clicked()
+                    {
+                        week = true;
+                    }
                     let status = match progress {
                         Some((done, total)) if total > 0 => {
                             tf("metrics.indexing", &[("done", &done.to_string()), ("total", &total.to_string())])
@@ -162,6 +170,9 @@ impl App {
             self.metrics = Some(panel);
         } else {
             self.close_metrics();
+        }
+        if week {
+            self.share_week();
         }
     }
 

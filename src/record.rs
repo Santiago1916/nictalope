@@ -1,9 +1,16 @@
-//! Grabación de un panel en asciicast v2 (https://docs.asciinema.org/manual/asciicast/v2/).
+//! Grabación de un panel en asciicast v3 (https://docs.asciinema.org/manual/asciicast/v3/), que
+//! reproducen asciinema CLI 3.0 y asciinema-player 3.10 en adelante.
 //!
 //! El lector del PTY se envuelve en [`RecPty`]: cada lectura pasa intacta a alacritty y, si el
 //! panel está grabando, se copia a un hilo escritor con buffer. Se graba la **salida** con sus
-//! tiempos (`"o"`) y los cambios de tamaño (`"r"`); la entrada del usuario (`"i"`) solo si se
-//! activa `[recording] input = true`, porque puede llevar contraseñas o tokens.
+//! tiempos (`"o"`), los cambios de tamaño (`"r"`), los **marcadores** (`"m"`) que pone la app con
+//! los eventos de los hooks del agente (cada prompt, permiso, subagente, compactación y fin de
+//! turno: capítulos para saltar en el reproductor) y la salida del proceso (`"x"`); la entrada
+//! del usuario (`"i"`) solo si se activa `[recording] input = true`, porque puede llevar
+//! contraseñas o tokens.
+//!
+//! En v3 cada evento lleva el tiempo desde el anterior (no desde el inicio), redondeado a
+//! milisegundos sin que el error de redondeo se acumule (ver [`Clock`]).
 //!
 //! Cada línea del archivo es un JSON completo y el hilo vacía el buffer cada medio segundo, así que
 //! aunque nictalope se cierre de golpe el `.cast` queda válido hasta el último evento escrito.
@@ -81,20 +88,16 @@ pub struct Header {
 impl Header {
     pub fn to_json(&self) -> String {
         let mut h = serde_json::json!({
-            "version": 2,
-            "width": self.width,
-            "height": self.height,
+            "version": 3,
+            "term": {"cols": self.width, "rows": self.height},
             "timestamp": self.timestamp,
         });
-        let mut env = serde_json::Map::new();
-        if let Some(t) = &self.term {
-            env.insert("TERM".into(), t.clone().into());
+        if let Some(t) = self.term.as_ref().filter(|t| !t.is_empty()) {
+            h["term"]["type"] = t.clone().into();
         }
-        if let Some(s) = &self.shell {
-            env.insert("SHELL".into(), s.clone().into());
-        }
-        if !env.is_empty() {
-            h["env"] = env.into();
+        // The spec only records SHELL (other variables may carry secrets).
+        if let Some(s) = self.shell.as_ref().filter(|s| !s.is_empty()) {
+            h["env"] = serde_json::json!({"SHELL": s});
         }
         if let Some(t) = self.title.as_ref().filter(|t| !t.is_empty()) {
             h["title"] = t.clone().into();
@@ -103,10 +106,40 @@ impl Header {
     }
 }
 
-/// Una línea de evento: `[tiempo, "o", "datos"]` (el JSON se encarga de escapar todo).
-pub fn event_line(secs: f64, kind: &str, data: &str) -> String {
-    let t = (secs.max(0.0) * 1e6).round() / 1e6;
+/// Una línea de evento: `[intervalo, "o", "datos"]` (el JSON se encarga de escapar todo).
+pub fn event_line(interval: f64, kind: &str, data: &str) -> String {
+    let t = (interval.max(0.0) * 1e3).round() / 1e3;
     serde_json::to_string(&(t, kind, data)).unwrap_or_default()
+}
+
+/// Turns absolute times (seconds since the start) into v3 intervals rounded to milliseconds. The
+/// interval is measured from the time already written, not from the last real one, so rounding
+/// errors do not add up over a long recording.
+#[derive(Default)]
+pub struct Clock {
+    /// Milliseconds written so far.
+    written_ms: u64,
+}
+
+impl Clock {
+    pub fn interval(&mut self, secs: f64) -> f64 {
+        let at = (secs.max(0.0) * 1e3).round() as u64;
+        let step = at.saturating_sub(self.written_ms);
+        self.written_ms += step;
+        step as f64 / 1e3
+    }
+}
+
+/// A marker label: one line, without control characters or secrets, at most `max` characters.
+pub fn marker_label(text: &str, max: usize) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let clean: String = crate::secrets_guard::redact(line).chars().filter(|c| !c.is_control()).collect();
+    if clean.chars().count() <= max {
+        return clean;
+    }
+    let mut out: String = clean.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// UTF-8 que llega en pedazos: lo que queda cortado al final se guarda para la próxima lectura,
@@ -161,6 +194,8 @@ enum Msg {
     Out(Instant, Vec<u8>),
     In(Instant, Vec<u8>),
     Resize(Instant, u16, u16),
+    Mark(Instant, String),
+    Exit(Instant, i32),
 }
 
 /// Una grabación en curso: el hilo escritor y por dónde se le manda.
@@ -191,34 +226,37 @@ impl Recorder {
             let mut text = Utf8Stream::default();
             let mut keys = Utf8Stream::default();
             let secs = |at: Instant| at.saturating_duration_since(started).as_secs_f64();
-            let mut last = 0.0f64;
+            let mut clock = Clock::default();
+            let mut exit: Option<(Instant, i32)> = None;
             loop {
-                match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(Msg::Out(at, bytes)) => {
-                        let s = text.push(&bytes);
-                        last = secs(at);
-                        if !s.is_empty() {
-                            writeln!(out, "{}", event_line(last, "o", &s))?;
-                        }
+                let (at, kind, data) = match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(Msg::Out(at, bytes)) => (at, "o", text.push(&bytes)),
+                    Ok(Msg::In(at, bytes)) => (at, "i", keys.push(&bytes)),
+                    Ok(Msg::Resize(at, cols, rows)) => (at, "r", format!("{cols}x{rows}")),
+                    Ok(Msg::Mark(at, label)) => (at, "m", label),
+                    // Written last, when the recording closes: the PTY may still hand over output.
+                    Ok(Msg::Exit(at, code)) => {
+                        exit = exit.or(Some((at, code)));
+                        continue;
                     }
-                    Ok(Msg::In(at, bytes)) => {
-                        let s = keys.push(&bytes);
-                        last = secs(at);
-                        if !s.is_empty() {
-                            writeln!(out, "{}", event_line(last, "i", &s))?;
-                        }
+                    Err(RecvTimeoutError::Timeout) => {
+                        out.flush()?;
+                        continue;
                     }
-                    Ok(Msg::Resize(at, cols, rows)) => {
-                        last = secs(at);
-                        writeln!(out, "{}", event_line(last, "r", &format!("{cols}x{rows}")))?;
-                    }
-                    Err(RecvTimeoutError::Timeout) => out.flush()?,
                     Err(RecvTimeoutError::Disconnected) => break,
+                };
+                // Output and input cut mid-character wait for the rest; markers may be empty.
+                if data.is_empty() && kind != "m" {
+                    continue;
                 }
+                writeln!(out, "{}", event_line(clock.interval(secs(at)), kind, &data))?;
             }
             let tail = text.finish();
             if !tail.is_empty() {
-                writeln!(out, "{}", event_line(last, "o", &tail))?;
+                writeln!(out, "{}", event_line(0.0, "o", &tail))?;
+            }
+            if let Some((at, code)) = exit {
+                writeln!(out, "{}", event_line(clock.interval(secs(at)), "x", &code.to_string()))?;
             }
             out.flush()
         })?;
@@ -310,6 +348,16 @@ impl Tap {
 
     pub fn resize(&self, cols: u16, rows: u16) {
         self.with(|r| r.send(Msg::Resize(Instant::now(), cols, rows)));
+    }
+
+    /// A marker (a chapter in the player), e.g. at each agent hook event.
+    pub fn mark(&self, label: &str) {
+        self.with(|r| r.send(Msg::Mark(Instant::now(), label.to_string())));
+    }
+
+    /// The pane's process ended with `code`.
+    pub fn exit(&self, code: i32) {
+        self.with(|r| r.send(Msg::Exit(Instant::now(), code)));
     }
 }
 
@@ -431,7 +479,11 @@ impl<P: EventedReadWrite> EventedReadWrite for RecPty<P> {
 
 impl<P: EventedPty> EventedPty for RecPty<P> {
     fn next_child_event(&mut self) -> Option<ChildEvent> {
-        self.inner.next_child_event()
+        let ev = self.inner.next_child_event();
+        if let Some(ChildEvent::Exited(status)) = &ev {
+            self.tap.exit(status.and_then(|s| s.code()).unwrap_or(-1));
+        }
+        ev
     }
 }
 
@@ -539,14 +591,14 @@ mod tests {
     }
 
     #[test]
-    fn header_is_valid_asciicast_v2() {
+    fn header_is_valid_asciicast_v3() {
         let v: serde_json::Value = serde_json::from_str(&header().to_json()).unwrap();
-        assert_eq!(v["version"], 2);
-        assert_eq!(v["width"], 80);
-        assert_eq!(v["height"], 24);
+        assert_eq!(v["version"], 3);
+        assert_eq!(v["term"]["cols"], 80);
+        assert_eq!(v["term"]["rows"], 24);
+        assert_eq!(v["term"]["type"], "xterm-256color");
         assert_eq!(v["timestamp"], 1_700_000_000u64);
-        assert_eq!(v["env"]["TERM"], "xterm-256color");
-        assert_eq!(v["env"]["SHELL"], "/bin/zsh");
+        assert_eq!(v["env"], serde_json::json!({"SHELL": "/bin/zsh"}), "only SHELL");
         assert_eq!(v["title"], "demo \"uno\"");
         // Sin título ni entorno no se escriben claves vacías.
         let bare: serde_json::Value =
@@ -563,8 +615,27 @@ mod tests {
         assert_eq!(v[2], "\x1b[31mrojo\x1b[0m \"comillas\" \\ ñ\r\n\t\u{7}");
         assert!(line.contains("\\u001b[31m"), "los controles van escapados: {line}");
         assert!(!line.contains('\n'), "una línea por evento");
-        // Microsegundos, sin ruido de punto flotante.
-        assert_eq!(event_line(0.1234567891, "o", "x"), r#"[0.123457,"o","x"]"#);
+        // Milisegundos, sin ruido de punto flotante.
+        assert_eq!(event_line(0.1234567891, "o", "x"), r#"[0.123,"o","x"]"#);
+    }
+
+    #[test]
+    fn intervals_do_not_accumulate_rounding_errors() {
+        let mut c = Clock::default();
+        // 1000 events 0.4 ms apart: each interval rounds to 0 or 1 ms, but they add up to 0.4 s.
+        let total: f64 = (1..=1000).map(|i| c.interval(i as f64 * 0.0004)).sum();
+        assert!((total - 0.4).abs() < 1e-9, "{total}");
+        // Time never goes backwards.
+        assert_eq!(c.interval(0.1), 0.0);
+    }
+
+    #[test]
+    fn marker_labels_are_one_clean_line() {
+        assert_eq!(marker_label("\n  arregla el login\ny los tests", 40), "arregla el login");
+        assert_eq!(marker_label("abcdef", 4), "abc…");
+        assert_eq!(marker_label("a\x1b[31mb", 10), "a[31mb");
+        let label = marker_label("usa ghp_0123456789abcdefghijABCDEFGHIJ0123456 en el push", 80);
+        assert!(!label.contains("ghp_0123456789"), "{label}");
     }
 
     #[test]
@@ -595,6 +666,9 @@ mod tests {
         tap.output(&"ñandú\r\n".as_bytes()[2..]);
         tap.input(b"secreto");
         tap.resize(100, 30);
+        tap.mark("Prompt: arregla el login");
+        tap.exit(0);
+        tap.output(b"tras salir");
         let done = tap.stop().unwrap().unwrap();
         assert_eq!(done, path);
         assert!(!tap.active());
@@ -602,14 +676,18 @@ mod tests {
 
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        assert_eq!(lines[0]["version"], 2);
+        assert_eq!(lines[0]["version"], 3);
         let events = &lines[1..];
         let out: String = events.iter().filter(|e| e[1] == "o").map(|e| e[2].as_str().unwrap()).collect();
-        assert_eq!(out, "hola ñandú\r\n");
+        assert_eq!(out, "hola ñandú\r\ntras salir", "output after the exit is kept");
         assert!(events.iter().all(|e| e[1] != "i"), "la entrada no se graba por defecto");
         assert!(events.iter().any(|e| e[1] == "r" && e[2] == "100x30"));
+        assert!(events.iter().any(|e| e[1] == "m" && e[2] == "Prompt: arregla el login"));
+        let last = events.last().unwrap();
+        assert_eq!((last[1].as_str(), last[2].as_str()), (Some("x"), Some("0")), "the exit is the last event");
+        // Intervals since the previous event: never negative, and they add up to a short time.
         let times: Vec<f64> = events.iter().map(|e| e[0].as_f64().unwrap()).collect();
-        assert!(times.windows(2).all(|w| w[0] <= w[1]), "tiempos en orden: {times:?}");
+        assert!(times.iter().all(|t| *t >= 0.0) && times.iter().sum::<f64>() < 5.0, "{times:?}");
         assert!(text.ends_with('\n'));
         let _ = std::fs::remove_file(&path);
     }

@@ -293,6 +293,8 @@ pub struct App {
     ide: crate::ide::Hub,
     /// Tarjeta para compartir en pantalla, esperando su captura.
     share: Option<crate::share::Job>,
+    /// Weekly summary asked for while usage was still being indexed: shown when it is done.
+    week_wait: Option<Arc<crate::metrics::Indexer>>,
     /// Formulario para cerrar una tarea de cauce con su evidencia.
     cauce_done: Option<cauce_view::DoneForm>,
     /// Puntos de control por turno: el hilo que los guarda y la ventana con la lista.
@@ -507,6 +509,7 @@ impl App {
             plugins: crate::plugins::Runtime::new(wake.clone()),
             ide: crate::ide::Hub::new(wake.clone()),
             share: None,
+            week_wait: None,
             cauce_done: None,
             checkpoints: Default::default(),
             hidden_tick: Instant::now(),
@@ -527,6 +530,7 @@ impl App {
             features: Default::default(),
         };
         if let Some((b, rx)) = crate::bridge::start(wake.clone()) {
+            b.claims.set_enabled(app.cfg.integrations.claude.hooks && app.cfg.integrations.claude.clash_guard);
             app.bridge = Some(b);
             app.bridge_rx = Some(rx);
         }
@@ -902,6 +906,7 @@ impl App {
         }
         if let Some(b) = &self.bridge {
             b.tokens.revoke(id);
+            b.claims.forget(id);
         }
         self.procs.remove(&id);
         self.scroll_acc.remove(&id);
@@ -1158,6 +1163,9 @@ impl App {
         // Recargó bien: el aviso anterior se va y queda, si hay, el de secciones mal escritas.
         self.error = config::unknown_sections();
         self.cfg = cfg;
+        if let Some(b) = &self.bridge {
+            b.claims.set_enabled(self.cfg.integrations.claude.hooks && self.cfg.integrations.claude.clash_guard);
+        }
         crate::notice::set_style(&self.cfg);
         self.notice_pet = crate::notice::pet_for(&self.cfg);
         self.theme = Theme::from_config(&self.cfg);
@@ -1506,6 +1514,12 @@ impl App {
             Action::Share => {
                 if let Some(id) = self.focused_id() {
                     self.share_session(id);
+                }
+            }
+            Action::Week => self.share_week(),
+            Action::RemoteControl => {
+                if let Some(id) = self.focused_id() {
+                    self.remote_control(id);
                 }
             }
             Action::PrevPrompt => self.jump_prompt(true),

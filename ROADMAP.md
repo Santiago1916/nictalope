@@ -65,7 +65,7 @@ Ordenada por valor para una terminal de uso diario con agentes. El detalle de d�
 ## Después
 
 - **Pruebas a mano** en Linux y Windows, y con sesiones reales de Codex y opencode.
-- **Lo que falta de las 20 ideas** ([docs/IDEAS.md](docs/IDEAS.md#pendientes)): botón «Mandar al fondo» (`claude --bg`), botón de Remote Control, frenar la edición en un choque entre agentes con `permissionDecision:"ask"`, asciicast v3 con marcadores de hooks y resumen semanal local.
+- **Lo que falta de las 20 ideas** ([docs/IDEAS.md](docs/IDEAS.md#pendientes)): botón «Mandar al fondo» (`claude --bg`).
 
 ## Ideas propias (ninguna terminal las tiene, según lo revisado)
 
@@ -80,5 +80,6 @@ Ordenada por valor para una terminal de uso diario con agentes. El detalle de d�
 - **v0.5.0 y v0.6.0** (publicadas): visor de navegador integrado por CDP (`⌘⇧I`), panel de notas y checklists (`⌘⇧J`), vista dividida soltando pestañas/tarjetas en bordes, actualizador in-app opt-in con verificación SHA-256, endurecimiento de seguridad (`cauce`, `platform::open`, `ide`, `api`, `plugins`), modularización de `app.rs`, notarización en macOS y migración de capturas a WebP.
 - **v0.7.0** (publicada): terminal web remota local-first para móvil por LAN y Tailscale (`[remote]`) y corrección de sesiones independientes por panel en Claude.
 - **v0.8.0** (publicada): modo voz con dictado por micrófono, respuestas habladas de agentes, visualizador Nocturnal Iris en escritorio/móvil (`[voice]`), confirmación al cerrar para conservar o descartar datos (`[terminal] on_close`) y recuperación automática tras cierres inesperados.
-- **v0.9.0** (en curso): panel lateral de métricas de sistema y espacio (RAM, CPU por panel, peso en disco de proyectos abiertos y limpieza segura de caché de Níctalope, con botón junto a Notas y Navegador y acoplamiento derecha/izquierda `⇄`)), agente de demostración en la bienvenida, notificaciones nativas en macOS con el logo de nictalope que al clic abren el panel que avisó, mascota y color por tipo de aviso (Ajustes › Avisos) y vista previa de `.md` con ⌘+clic (`[terminal] markdown_preview`).
+- **v0.9.0** (publicada): panel lateral de métricas de sistema y espacio (RAM, CPU por panel, peso en disco de proyectos abiertos y limpieza segura de caché de Níctalope, con botón junto a Notas y Navegador y acoplamiento derecha/izquierda `⇄`)), agente de demostración en la bienvenida, notificaciones nativas en macOS con el logo de nictalope que al clic abren el panel que avisó, mascota y color por tipo de aviso (Ajustes › Avisos) y vista previa de `.md` con ⌘+clic (`[terminal] markdown_preview`).
+- **v0.10.0** (en curso): lo que faltaba de las ideas #6, #8, #18 y #20: botón de Remote Control, freno de choques entre agentes (`clash_guard`), grabación asciicast v3 con marcadores y resumen de la semana.
 - **Ideas propias ya hechas:** detector de choques entre agentes, archivos tocados por sesión, detector de agente atascado, costo por rama, guardia de secretos, grabadora de vuelo y vista previa de imágenes pegadas junto a su marcador.

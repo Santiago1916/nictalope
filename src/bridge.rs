@@ -100,6 +100,90 @@ pub fn same_token(a: &str, b: &str) -> bool {
 pub struct Bridge {
     pub addr: String,
     pub tokens: Tokens,
+    pub claims: Claims,
+}
+
+/// How long `nictalope hook PreToolUse` waits for the clash check. The bridge answers it on its own
+/// thread (it does not wait for a frame of the app), so this only matters if nictalope hangs.
+pub const CLASH_WAIT: Duration = Duration::from_secs(3);
+/// Files remembered for the clash guard; past this the oldest pass is forgotten all at once.
+const MAX_CLAIMS: usize = 4096;
+
+/// The clash guard: who edited each file last. Before Claude edits a file, its `PreToolUse` hook
+/// asks the bridge; if another open pane (any agent) edited that file last, the answer is
+/// `permissionDecision: "ask"` and Claude stops to ask you. Once you allow it, that pane is the
+/// last one to edit the file, so the other agent is the one asked if it comes back.
+///
+/// It is fed by `PostToolUse` on the bridge's own thread, so it keeps working while the window is
+/// hidden (the app only processes events on its frames).
+#[derive(Clone, Default)]
+pub struct Claims(Arc<Mutex<ClaimsInner>>);
+
+#[derive(Default)]
+struct ClaimsInner {
+    enabled: bool,
+    last: HashMap<String, PaneId>,
+    names: HashMap<PaneId, String>,
+}
+
+impl Claims {
+    /// `[integrations.claude] clash_guard`.
+    pub fn set_enabled(&self, on: bool) {
+        if let Ok(mut c) = self.0.lock() {
+            c.enabled = on;
+        }
+    }
+
+    /// The pane's name, for the reason Claude shows («Codex ya editó…»).
+    pub fn set_name(&self, pane: PaneId, name: &str) {
+        if let Ok(mut c) = self.0.lock()
+            && c.names.get(&pane).is_none_or(|n| n != name)
+        {
+            c.names.insert(pane, name.to_string());
+        }
+    }
+
+    fn record(&self, pane: PaneId, file: &str) {
+        if let Ok(mut c) = self.0.lock() {
+            if c.last.len() >= MAX_CLAIMS && !c.last.contains_key(file) {
+                c.last.clear();
+            }
+            c.last.insert(file.to_string(), pane);
+        }
+    }
+
+    /// Pane closed: its edits no longer block anyone.
+    pub fn forget(&self, pane: PaneId) {
+        if let Ok(mut c) = self.0.lock() {
+            c.last.retain(|_, p| *p != pane);
+            c.names.remove(&pane);
+        }
+    }
+
+    /// The name of another pane that edited `file` last, if the guard is on.
+    fn other_editor(&self, pane: PaneId, file: &str) -> Option<String> {
+        let c = self.0.lock().ok()?;
+        if !c.enabled {
+            return None;
+        }
+        let other = *c.last.get(file).filter(|p| **p != pane)?;
+        Some(c.names.get(&other).cloned().unwrap_or_else(|| crate::i18n::tf("clash.pane", &[("n", &other.to_string())])))
+    }
+
+    /// The `PreToolUse` answer for an edit by `pane`: "ask" on a clash, empty otherwise.
+    fn answer(&self, pane: PaneId, payload: &Value) -> String {
+        let Some(file) = edited_file(payload) else { return String::new() };
+        let Some(other) = self.other_editor(pane, file) else { return String::new() };
+        let short =
+            std::path::Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.into());
+        ask(&crate::i18n::tf("clash.ask", &[("b", &other), ("file", &short)]))
+    }
+}
+
+/// The file an edit tool touches (`tool_input.file_path` or `notebook_path`).
+fn edited_file(payload: &Value) -> Option<&str> {
+    let input = &payload["tool_input"];
+    input["file_path"].as_str().or(input["notebook_path"].as_str()).filter(|f| !f.is_empty())
 }
 
 /// Counts an active connection for its lifetime.
@@ -126,8 +210,10 @@ pub fn start(wake: Waker) -> Option<(Bridge, Receiver<BridgeEvent>)> {
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
     let addr = listener.local_addr().ok()?.to_string();
     let tokens = Tokens::default();
+    let claims = Claims::default();
     let (tx, rx) = mpsc::channel();
     let known = tokens.clone();
+    let guard = claims.clone();
     let active = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("nictalope-bridge".into())
@@ -135,15 +221,15 @@ pub fn start(wake: Waker) -> Option<(Bridge, Receiver<BridgeEvent>)> {
             for stream in listener.incoming().flatten() {
                 // When full, drop the connection immediately to prevent thread exhaustion.
                 let Some(slot) = Slot::take(&active) else { continue };
-                let (tx, wake, known) = (tx.clone(), wake.clone(), known.clone());
+                let (tx, wake, known, guard) = (tx.clone(), wake.clone(), known.clone(), guard.clone());
                 let _ = std::thread::Builder::new().name("nictalope-bridge-conn".into()).spawn(move || {
                     let _slot = slot;
-                    handle(stream, &known, &tx, &wake);
+                    handle(stream, &known, &guard, &tx, &wake);
                 });
             }
         })
         .ok()?;
-    Some((Bridge { addr, tokens }, rx))
+    Some((Bridge { addr, tokens, claims }, rx))
 }
 
 /// Reads a single request line: at most [`MAX_REQUEST`] bytes within [`READ_DEADLINE`] total.
@@ -174,7 +260,7 @@ fn read_request(stream: &mut TcpStream) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-fn handle(mut stream: TcpStream, tokens: &Tokens, tx: &Sender<BridgeEvent>, wake: &Waker) {
+fn handle(mut stream: TcpStream, tokens: &Tokens, claims: &Claims, tx: &Sender<BridgeEvent>, wake: &Waker) {
     let Some(line) = read_request(&mut stream) else { return };
     let at = crate::flight::now_ms();
     let Ok(msg) = serde_json::from_str::<Value>(&line) else { return };
@@ -190,6 +276,18 @@ fn handle(mut stream: TcpStream, tokens: &Tokens, tx: &Sender<BridgeEvent>, wake
     }
     let event = msg["event"].as_str().unwrap_or("").to_string();
     let payload = msg["payload"].clone();
+    // The clash guard answers here, without the app: an edit must not wait for a frame.
+    if event == "PreToolUse" {
+        let answer = claims.answer(pane, &payload);
+        let _ = stream.write_all(answer.as_bytes());
+        let _ = stream.write_all(b"\n");
+        return;
+    }
+    if event == "PostToolUse"
+        && let Some(file) = edited_file(&payload)
+    {
+        claims.record(pane, file);
+    }
     let wants_reply = event == "PermissionRequest";
     let (reply_tx, reply_rx) = mpsc::channel();
     let _ = tx.send(BridgeEvent { pane, event, payload, reply: wants_reply.then_some(reply_tx), at });
@@ -254,6 +352,12 @@ pub fn allow_for_session(suggestions: &Value) -> String {
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow", "updatedPermissions": rules}}}).to_string()
 }
 
+/// `PreToolUse` answer that makes Claude stop and ask you, showing `reason`.
+pub fn ask(reason: &str) -> String {
+    json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": reason}})
+        .to_string()
+}
+
 pub fn deny(message: &str) -> String {
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": message}}})
         .to_string()
@@ -272,6 +376,7 @@ pub const EVENTS: &[&str] = &[
     "PreCompact",
     "PostCompact",
     "PostToolUse",
+    "PreToolUse",
     "PermissionRequest",
 ];
 
@@ -287,8 +392,8 @@ pub fn claude_settings(exe: &str) -> Value {
             h["timeout"] = json!(10);
         }
         let mut entry = json!({"hooks": [h]});
-        if *ev == "PostToolUse" {
-            // File-editing tools only: used for "touched files" and cross-agent conflict detection.
+        if *ev == "PostToolUse" || *ev == "PreToolUse" {
+            // File-editing tools only: "touched files", clash warnings and the clash guard.
             entry["matcher"] = json!("Edit|Write|MultiEdit|NotebookEdit");
         }
         hooks.insert(ev.to_string(), json!([entry]));
@@ -301,7 +406,8 @@ pub fn claude_settings(exe: &str) -> Value {
 
 // ------------------------------------------------------------------ agent side (CLI)
 
-fn send(event: &str, payload: Value, wait: bool) -> Option<String> {
+/// Sends an event; with `wait`, reads the answer for at most that long.
+fn send(event: &str, payload: Value, wait: Option<Duration>) -> Option<String> {
     let addr = std::env::var("NICTALOPE_HOOK_ADDR").ok()?;
     let token = std::env::var("NICTALOPE_HOOK_TOKEN").ok()?;
     let mut s = TcpStream::connect_timeout(&addr.parse().ok()?, Duration::from_secs(2)).ok()?;
@@ -309,10 +415,8 @@ fn send(event: &str, payload: Value, wait: bool) -> Option<String> {
     let room = MAX_REQUEST.saturating_sub(json!({"token": token, "event": event, "payload": null}).to_string().len() + 16);
     let msg = json!({"token": token, "event": event, "payload": fit(payload, room)});
     s.write_all(format!("{msg}\n").as_bytes()).ok()?;
-    if !wait {
-        return None;
-    }
-    let _ = s.set_read_timeout(Some(PERMISSION_WAIT + Duration::from_secs(5)));
+    let wait = wait?;
+    let _ = s.set_read_timeout(Some(wait));
     let mut answer = String::new();
     BufReader::new(s).read_line(&mut answer).ok()?;
     Some(answer.trim().to_string()).filter(|a| !a.is_empty())
@@ -320,13 +424,13 @@ fn send(event: &str, payload: Value, wait: bool) -> Option<String> {
 
 /// Sends a Claude-style hook event from inside a pane without waiting for an answer (the demo agent).
 pub fn notify_event(event: &str, payload: Value) {
-    let _ = send(event, payload, false);
+    let _ = send(event, payload, None);
 }
 
 /// Sends a `PermissionRequest` and waits for the sidebar decision. `None` if nictalope is not
 /// reachable or nobody answered (the approvals tray is off).
 pub fn ask_permission(payload: Value) -> Option<String> {
-    send("PermissionRequest", payload, true)
+    send("PermissionRequest", payload, Some(PERMISSION_WAIT + Duration::from_secs(5)))
 }
 
 /// `nictalope hook [--agent <x>] <Event>`: invoked by agent hooks (defaults to Claude).
@@ -346,7 +450,12 @@ pub fn hook_cli(args: &[String]) -> i32 {
     let mut answer = None;
     let mut sent = Vec::new();
     for out in adapter.translate(event, payload) {
-        let wait = out.event == "PermissionRequest";
+        let wait = match out.event.as_str() {
+            "PermissionRequest" => Some(PERMISSION_WAIT + Duration::from_secs(5)),
+            // Only Claude asks before editing (the others' adapters do not send it).
+            "PreToolUse" if agent == "claude" => Some(CLASH_WAIT),
+            _ => None,
+        };
         sent.push(json!({"event": out.event, "payload": out.payload}));
         if let Some(a) = send(&out.event, out.payload, wait) {
             answer = Some(a);
@@ -371,7 +480,7 @@ pub fn statusline_cli() -> i32 {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
-    let _ = send("StatusLine", payload.clone(), false);
+    let _ = send("StatusLine", payload.clone(), None);
     if let Some(cmd) = user_statusline() {
         let shell = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
         if let Ok(mut child) = std::process::Command::new(shell.0)
@@ -484,6 +593,43 @@ mod tests {
             let _s = send_line(&bridge.addr, format!("{msg}\n").as_bytes());
         }
         assert!(rx.recv_timeout(Duration::from_millis(600)).is_err());
+    }
+
+    #[test]
+    fn the_clash_guard_asks_before_editing_another_agents_file() {
+        let (bridge, rx) = start(crate::waker::noop()).expect("canal local");
+        bridge.claims.set_enabled(true);
+        let (a, b) = (bridge.tokens.issue(1), bridge.tokens.issue(2));
+        bridge.claims.set_name(1, "Codex");
+        let edit = |token: &str, event: &str| {
+            let payload = json!({"tool_name": "Edit", "tool_input": {"file_path": "/w/src/app.rs"}});
+            let msg = json!({"token": token, "event": event, "payload": payload});
+            let s = send_line(&bridge.addr, format!("{msg}\n").as_bytes());
+            if event != "PreToolUse" {
+                // PostToolUse still reaches the app (touched files, the clash toast).
+                assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("llegó").event, "PostToolUse");
+                return String::new();
+            }
+            let mut answer = String::new();
+            BufReader::new(s).read_line(&mut answer).unwrap();
+            answer.trim().to_string()
+        };
+        assert_eq!(edit(&b, "PreToolUse"), "", "nobody edited it yet");
+        edit(&a, "PostToolUse");
+        assert_eq!(edit(&a, "PreToolUse"), "", "its own file");
+        let ask: Value = serde_json::from_str(&edit(&b, "PreToolUse")).expect("ask");
+        assert_eq!(ask["hookSpecificOutput"]["permissionDecision"], "ask");
+        assert!(ask["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("Codex"));
+        // Once allowed, pane 2 edited it last: now pane 1 is the one asked.
+        edit(&b, "PostToolUse");
+        assert_eq!(edit(&b, "PreToolUse"), "");
+        assert!(edit(&a, "PreToolUse").contains("\"ask\""));
+        // Pane 2 closed, or the guard off: no more asking.
+        bridge.claims.forget(2);
+        assert_eq!(edit(&a, "PreToolUse"), "");
+        edit(&b, "PostToolUse");
+        bridge.claims.set_enabled(false);
+        assert_eq!(edit(&a, "PreToolUse"), "");
     }
 
     #[test]
