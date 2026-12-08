@@ -37,7 +37,7 @@ Las demás terminales usan poco de eso, o lo instalan editando `~/.claude/settin
 
 ## Pendientes
 
-Estado a diciembre de 2026 (v0.9.0 en curso): las 20 están hechas, 19 completas. A esta le falta una parte:
+Estado a diciembre de 2026 (v0.10.0 en curso): las 20 están hechas, 19 completas. A esta le falta una parte:
 
 | # | Qué hay | Qué falta |
 |---|---|---|
