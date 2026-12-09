@@ -63,6 +63,9 @@ SHOT_PY=$(native "$ROOT/scripts/ui-shot.py")
 # [keys] del config base, todos en el mismo cuadro: varios `at:x:y` en un cuadro solo registran el último.
 DOCK="NICTALOPE_DEMO_INPUT_MS=2500;NICTALOPE_DEMO_INPUT"
 BROWSER_BOTTOM="[browser]\ndock = 'bottom'"
+# La página fija de navegador-formulario (form.html, más abajo), en píxeles CSS: el nombre, Tab al
+# correo, doble clic en «palabra» y Enviar, que abre un confirm(); la captura muestra el diálogo encima.
+FORM_STEPS="page:140:42,text:Ana,key:tab,text:ana@ejemplo.dev,pagedbl:130:160,page:60:205"
 ALL_PETS="[pet]\nkinds = ['buho', 'gato', 'zorro', 'fantasma', 'robot', 'perro', 'pinguino', 'rana', 'pulpo', 'capibara', 'ajolote', 'mapache', 'dragon', 'conejo', 'panda', 'tortuga', 'abeja']"
 SCENARIOS=(
     "arranque|Arranque con un panel y texto|"
@@ -84,6 +87,7 @@ SCENARIOS=(
     "sys-navegador-notas|Métricas de sistema, Navegador y Notas|$DOCK=ctrl+alt+m,ctrl+alt+b,ctrl+alt+n"
     "abajo-notas|Navegador acoplado abajo y Notas|$DOCK=ctrl+alt+b,ctrl+alt+n|$BROWSER_BOTTOM"
     "abajo-sys|Navegador acoplado abajo y Métricas de sistema|$DOCK=ctrl+alt+b,ctrl+alt+m|$BROWSER_BOTTOM"
+    "navegador-formulario|Navegador: clic, texto, Tab, doble clic y el confirm() de la página|NICTALOPE_DEMO_ACTION=browser:@FORM@;NICTALOPE_DEMO_ACTION_MS=1500;NICTALOPE_DEMO_BROWSER_MS=3500;NICTALOPE_DEMO_BROWSER=$FORM_STEPS;NICTALOPE_SHOT_DELAY_MS=9000"
 )
 if [[ $LIST == 1 ]]; then
     for s in "${SCENARIOS[@]}"; do IFS='|' read -r n d _ <<<"$s"; printf '%-22s %s\n' "$n" "$d"; done
@@ -138,6 +142,38 @@ CLAUDE_DIR="$WORK/claude"
 mkdir -p "$CLAUDE_DIR/projects/demo-carrito"
 TRANSCRIPT="$CLAUDE_DIR/projects/demo-carrito/0b7c1a52-demo-0000-0000-000000000001.jsonl"
 "$PY" "$SHOT_PY" transcript "$(native "$TRANSCRIPT")" "$(native "$REPO")" || exit 1
+
+# Página fija de navegador-formulario: todo en posiciones absolutas, para que los clics de
+# NICTALOPE_DEMO_BROWSER caigan en el mismo lugar en cualquier sistema. Muestra lo que le llega.
+cat >"$WORK/form.html" <<'HTML'
+<!doctype html>
+<meta charset="utf-8">
+<title>Formulario</title>
+<style>
+  body { margin: 0; font: 15px system-ui, sans-serif; background: #fff; color: #111; }
+  label { position: absolute; left: 16px; font-size: 12px; color: #555; }
+  input { position: absolute; left: 16px; width: 260px; height: 28px; font-size: 15px; box-sizing: border-box; }
+  #w { position: absolute; left: 100px; top: 150px; }
+  button { position: absolute; left: 16px; top: 190px; width: 120px; height: 30px; }
+  #log { position: absolute; left: 16px; top: 232px; width: 290px; margin: 0; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+</style>
+<label style="top: 12px">Nombre</label><input id="n" style="top: 28px">
+<label style="top: 68px">Correo</label><input id="c" style="top: 84px">
+<span style="position: absolute; left: 16px; top: 150px">Doble clic:</span><span id="w">palabra</span>
+<button id="b">Enviar</button>
+<pre id="log"></pre>
+<script>
+  const log = [];
+  const out = document.getElementById("log");
+  const add = (s) => { log.push(s); out.textContent = log.slice(-8).join("\n"); };
+  addEventListener("keydown", (e) => add("keydown " + e.key + (e.metaKey ? " ⌘" : "") + (e.ctrlKey ? " ctrl" : "")), true);
+  addEventListener("dblclick", () => add("dblclick «" + getSelection() + "»"));
+  document.getElementById("b").onclick = () => add("confirm → " + confirm("¿Enviar el formulario?"));
+  window.__log = log;
+</script>
+HTML
+FORM_URL="file://$WORK/form.html"
+[[ $IS_WINDOWS == 1 ]] && command -v cygpath >/dev/null && FORM_URL="file:///$(cygpath -m "$WORK/form.html")"
 
 # zsh sin el .zshrc del usuario (prompt corto y neutro).
 printf "PROMPT='%%1~ %%# '\nunsetopt PROMPT_SP\n" >"$WORK/zdot/.zshrc"
@@ -203,7 +239,10 @@ run_case() {
     if [[ -n "$vars" ]]; then
         local v
         IFS=';' read -ra extra <<<"$vars"
-        for v in "${extra[@]}"; do envs+=("${v//@TRANSCRIPT@/$(native "$TRANSCRIPT")}"); done
+        for v in "${extra[@]}"; do
+            v=${v//@TRANSCRIPT@/$(native "$TRANSCRIPT")}
+            envs+=("${v//@FORM@/$FORM_URL}")
+        done
     fi
 
     local start=$SECONDS
