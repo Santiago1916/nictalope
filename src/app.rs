@@ -389,6 +389,9 @@ struct DevHooks {
     /// Acciones de «Claves» (NICTALOPE_DEMO_SETTINGS=keys:...): las que esperan y las de este cuadro.
     settings_keys_later: Vec<vault_view::KeyDo>,
     settings_keys: Vec<vault_view::KeyDo>,
+    /// NICTALOPE_DEMO_BROWSER (ver `dev_browser`): los pasos que faltan y cuándo va el siguiente.
+    browser_steps: Option<std::collections::VecDeque<String>>,
+    browser_next: Duration,
 }
 
 const TERM_ID: &str = "nictalope-term";
