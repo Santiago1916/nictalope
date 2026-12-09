@@ -1600,11 +1600,14 @@ impl App {
             self.last_user_input = Instant::now();
         }
 
-        // Atajos globales (funcionan aunque el foco esté en el buscador).
+        // Atajos globales (funcionan aunque el foco esté en el buscador). Con el visor de navegador
+        // enfocado, los que solo sirven en el terminal (⌘↑, ⌘↓) son de la página.
+        let page_keys = self.browser_canvas_focused();
         let mut actions = Vec::new();
         for ev in &events {
             if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev
                 && let Some(a) = self.match_action(*key, modifiers)
+                && !(page_keys && a.terminal_only())
             {
                 actions.push(a);
             }

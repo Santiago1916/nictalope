@@ -418,9 +418,10 @@ impl App {
         }
         self.browser.had_focus = has_focus;
         let events = ui.input(|i| i.events.clone());
-        // Los atajos de nictalope siguen siendo de nictalope; lo demás va a la página.
+        // Los atajos de nictalope siguen siendo de nictalope, salvo los que solo sirven en el
+        // terminal (`Action::terminal_only`); lo demás va a la página.
         let key_ops = if has_focus && self.browser.dialog.is_none() {
-            browser::translate_keys(&events, IS_MAC, |k, m| self.match_action(k, m).is_some())
+            browser::translate_keys(&events, IS_MAC, |k, m| self.match_action(k, m).is_some_and(|a| !a.terminal_only()))
         } else {
             Vec::new()
         };
@@ -468,6 +469,11 @@ impl App {
         if close {
             self.close_browser();
         }
+    }
+
+    /// ¿El teclado es de la página? (el lienzo del visor tiene el foco).
+    pub(super) fn browser_canvas_focused(&self) -> bool {
+        self.browser.session.is_some() && self.ctx.memory(|m| m.has_focus(Id::unique(CANVAS_ID)))
     }
 
     /// Dónde cae en la ventana el punto (`x`, `y`) de la página, en píxeles CSS (para las demos).

@@ -1768,6 +1768,8 @@ mod tests {
             (K::ArrowLeft, M { shift: true, ..M::NONE }, vec!["moveLeftAndModifySelection"]),
             (K::ArrowRight, M { alt: true, ..M::NONE }, vec!["moveWordRight"]),
             (K::Backspace, M { alt: true, ..M::NONE }, vec!["deleteWordBackward"]),
+            (K::ArrowUp, cmd, vec!["moveToBeginningOfDocument"]),
+            (K::ArrowDown, cmd, vec!["moveToEndOfDocument"]),
         ] {
             let ops = translate_keys(&[key(k, true, m)], true, no_skip);
             let d = down(&ops[0]);

@@ -115,6 +115,12 @@ impl Action {
             _ => return None,
         })
     }
+
+    /// Atajos que solo sirven en el terminal. Con el visor de navegador enfocado, la tecla es de la
+    /// página: ⌘↑ y ⌘↓ van al principio y al final de un campo o de la página, no a otro prompt.
+    pub fn terminal_only(self) -> bool {
+        matches!(self, Self::PrevPrompt | Self::NextPrompt)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -370,6 +376,23 @@ fn ctrl_byte(key: Key) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_jumps_leave_cmd_arrows_to_a_focused_page() {
+        let keymap: Vec<(Action, Combo)> = crate::config::default_keys(true)
+            .into_iter()
+            .filter_map(|(name, combos)| Some((Action::from_name(name)?, combos)))
+            .flat_map(|(a, combos)| parse_list(combos).into_iter().map(move |c| (a, c)))
+            .collect();
+        let cmd = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
+        for key in [Key::ArrowUp, Key::ArrowDown] {
+            let a = keymap.iter().find(|(_, c)| c.matches(key, &cmd)).map(|(a, _)| *a);
+            assert!(a.is_some_and(Action::terminal_only), "⌘{key:?} es {a:?}: tiene que quedarle a la página");
+        }
+        for name in ["palette", "clear", "browser", "next_pane", "close_pane"] {
+            assert!(!Action::from_name(name).unwrap().terminal_only(), "{name} sigue siendo de nictalope");
+        }
+    }
 
     #[test]
     fn parses_lists_with_comma_and_plus_keys() {
