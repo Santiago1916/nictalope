@@ -379,14 +379,17 @@ mod tests {
 
     #[test]
     fn prompt_jumps_leave_cmd_arrows_to_a_focused_page() {
-        let keymap: Vec<(Action, Combo)> = crate::config::default_keys(true)
+        let mac = crate::platform::IS_MAC;
+        let keymap: Vec<(Action, Combo)> = crate::config::default_keys(mac)
             .into_iter()
             .filter_map(|(name, combos)| Some((Action::from_name(name)?, combos)))
             .flat_map(|(a, combos)| parse_list(combos).into_iter().map(move |c| (a, c)))
             .collect();
-        let cmd = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
         for key in [Key::ArrowUp, Key::ArrowDown] {
-            let a = keymap.iter().find(|(_, c)| c.matches(key, &cmd)).map(|(a, _)| *a);
+            // What `cmd+<flecha>` really presses on this system (⌘ on macOS, Ctrl+Shift elsewhere).
+            let (cmd, ctrl, alt, shift, _) = Combo::parse("cmd+up").expect("combo").physical(mac);
+            let mods = Modifiers { mac_cmd: cmd, command: cmd || ctrl, ctrl, alt, shift };
+            let a = keymap.iter().find(|(_, c)| c.matches(key, &mods)).map(|(a, _)| *a);
             assert!(a.is_some_and(Action::terminal_only), "⌘{key:?} es {a:?}: tiene que quedarle a la página");
         }
         for name in ["palette", "clear", "browser", "next_pane", "close_pane"] {
