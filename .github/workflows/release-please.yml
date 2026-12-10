@@ -2,7 +2,8 @@ name: Versionado automático
 
 # Lee los Conventional Commits que llegan a main y mantiene un PR de release que
 # sube la versión de Cargo.toml y escribe el CHANGELOG. Al fusionarlo crea el tag
-# vX.Y.Z y el release, y compila los paquetes de todos los sistemas.
+# vX.Y.Z y el release en borrador (`draft` y `force-tag-creation` en release-please-config.json),
+# compila los paquetes de todos los sistemas y publica el release con ellos ya arriba.
 on:
   push:
     branches: [main]
