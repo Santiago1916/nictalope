@@ -101,6 +101,7 @@ Locally detects GitHub, OpenAI, Anthropic, AWS, Slack, Google, and Stripe keys, 
 - **Click a line** to add a comment (drafts are kept per pane); **double-click** to open it in your editor.
 - **Send to agent** sends all your comments in a single prompt with `file:line` and the code snippet.
 - **Commit…** (or ⌘P › *Commit, push and PR…*) picks the files, asks for the message, and commits, pushes and opens the PR (`gh pr create`, with the repo's template and an optional draft), showing the exact commands before they run. On the main branch it proposes a new branch from the message (`feat(x): something` → `feat/something`). It runs with the pane profile's git identity and `gh` account; if a command fails it shows which one and its output, and what ran before stays done. `[review] ship = false` turns it off and `pr_draft = true` opens PRs as drafts.
+- **From the PR…** (in the review or on the task card, with a PR open; also ⌘P) gathers what the PR says: unresolved review threads with their `file:line`, the comments, and the failing checks with the last 80 lines of their log (`gh run view --log-failed`). Tick what you want and it goes to the agent as one prompt, with secrets masked.
 
 ![Review changes view with inline comments](img/review.webp)
 

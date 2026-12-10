@@ -418,6 +418,7 @@ impl App {
             Focus(PaneId),
             Review(PaneId),
             Ship(PaneId),
+            FromPr(PaneId),
             Archive(u64),
             Url(String),
             Port(u16),
@@ -545,6 +546,14 @@ impl App {
                                 if self.cfg.review.ship && ui.add(self.kit().small_button(t("ship.open"))).clicked() {
                                     act = Some(Act::Ship(p));
                                 }
+                                if git.as_ref().is_some_and(|g| g.pr.is_some())
+                                    && ui
+                                        .add(self.kit().small_button(t("prfb.open")))
+                                        .on_hover_text(t("prfb.open_hint"))
+                                        .clicked()
+                                {
+                                    act = Some(Act::FromPr(p));
+                                }
                             }
                             None => {
                                 if ui.add(self.kit().small_button(t("tasks.open"))).on_hover_text(t("tasks.open_hint")).clicked()
@@ -576,6 +585,7 @@ impl App {
                 self.open_review(p);
             }
             Some(Act::Ship(p)) => self.open_ship(p),
+            Some(Act::FromPr(p)) => self.open_pr_feedback(p),
             Some(Act::Archive(id)) => self.ask_archive(id),
             Some(Act::Url(u)) => platform::open(&u),
             Some(Act::Port(port)) => self.open_browser_url(&format!("http://127.0.0.1:{port}")),

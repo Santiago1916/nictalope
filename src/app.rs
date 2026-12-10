@@ -64,6 +64,7 @@ mod palette_view;
 mod pets_view;
 mod plugin_agent_view;
 mod plugins_view;
+mod pr_feedback_view;
 mod project_view;
 mod quick_view;
 mod reader_view;
@@ -1499,6 +1500,11 @@ impl App {
                 }
             }
             Action::NewTask => self.open_new_task(),
+            Action::PrFeedback => {
+                if let Some(id) = self.review.as_ref().map(|r| r.pane).or_else(|| self.focused_id()) {
+                    self.open_pr_feedback(id);
+                }
+            }
             Action::Ship => {
                 if let Some(id) = self.review.as_ref().map(|r| r.pane).or_else(|| self.focused_id()) {
                     self.open_ship(id);
