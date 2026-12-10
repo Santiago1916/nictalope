@@ -25,6 +25,7 @@
 | Lector en markdown | `⌘⇧M` | `Ctrl+Shift+Alt+M` |
 | Línea de tiempo del agente | `⌘⇧L` | `Ctrl+Shift+Alt+L` |
 | Visor de navegador integrado | `⌘⇧I` | `Ctrl+Shift+Alt+I` |
+| Elegir un elemento del navegador para el agente | `⌘⇧C` | `Ctrl+Shift+Alt+C` |
 | Notas y checklists en markdown | `⌘⇧J` | `Ctrl+Shift+Alt+J` |
 | Mandarle a Claude la selección | `⌘⌥K` | `Ctrl+Shift+Alt+K` |
 | Mostrar los secretos tapados | `⌘⌥V` | `Ctrl+Shift+Alt+V` |

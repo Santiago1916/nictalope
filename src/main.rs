@@ -25,6 +25,7 @@ mod crash;
 mod cursor;
 mod daemon;
 mod demo_agent;
+mod design_pick;
 mod distribution;
 mod dock;
 mod finder;

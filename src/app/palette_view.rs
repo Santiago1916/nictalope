@@ -69,6 +69,7 @@ impl App {
             (Action::Schedule, "act.schedule"),
             (Action::Awake, "act.awake"),
             (Action::Browser, "act.browser"),
+            (Action::DesignPick, "act.design_pick"),
             (Action::Notes, "act.notes"),
             (Action::SystemMetrics, "act.system_metrics"),
             (Action::Remote, "act.remote"),
