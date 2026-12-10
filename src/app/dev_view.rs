@@ -168,6 +168,13 @@ impl App {
                 Some("hints") => self.run_action(Action::QuickSelect),
                 // "browser:URL": abre esa página en el visor de navegador.
                 Some(a) if a.starts_with("browser:") => self.open_browser_url(&a["browser:".len()..]),
+                // "ship": the review of the focused pane with its commit dialog open.
+                Some("ship") => {
+                    if let Some(id) = self.focused_id() {
+                        self.open_review(id);
+                        self.open_ship(id);
+                    }
+                }
                 // "click:línea:columna": lo mismo que ⌘ + clic en esa celda de la pantalla.
                 Some(a) if a.starts_with("click:") => {
                     let mut it = a["click:".len()..].split(':').filter_map(|n| n.parse::<usize>().ok());

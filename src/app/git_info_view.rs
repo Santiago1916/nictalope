@@ -23,6 +23,13 @@ impl GitSide {
     pub(super) fn branch(&self, id: PaneId) -> Option<String> {
         self.watcher.as_ref()?.get(id).and_then(|g| g.repo.as_ref()?.branch.clone())
     }
+
+    /// Look again now instead of at the next interval (after a commit, push or new PR).
+    pub(super) fn kick(&self) {
+        if let Some(w) = &self.watcher {
+            w.kick();
+        }
+    }
 }
 
 impl App {

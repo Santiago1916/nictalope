@@ -38,6 +38,16 @@ paths = ["~/Documents/Working"]
 
 “New session” asks which profile to launch with, and folders matching `paths` pick theirs automatically—isolating `CLAUDE_CONFIG_DIR`, the `gh` token, and git identity per pane without touching your global system account.
 
+## Commit, push and PR from the review
+
+```toml
+[review]
+ship = true         # "Commit…" button in the review (⌘⇧R) and ⌘P › "Commit, push and PR…"
+pr_draft = false    # new PRs start as drafts
+```
+
+The commands (`git add`, `git commit -- <files>`, `git push` and `gh pr create`) are shown before they run and use the pane profile's git identity and `gh` token. The commit takes only the ticked files; anything you had staged in other files stays as it was. Without `gh` there is no PR option, and without a remote it only commits.
+
 ## Shared MCP and keychain secrets
 
 Declare your MCP servers once in `~/.config/nictalope/mcp.toml` (`%APPDATA%\nictalope\mcp.toml` on Windows):
