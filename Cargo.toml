@@ -84,7 +84,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graph
 # Este eframe va a la misma versión que el de arriba: si quedan distintas, Linux compila dos y falla (E0464).
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "x11", "wayland"] }
-zbus = "5.19.0"
+zbus = "6.6.0"
 
 [profile.release]
 lto = "fat"
