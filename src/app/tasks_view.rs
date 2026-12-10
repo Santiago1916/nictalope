@@ -17,7 +17,7 @@ const READY_WAIT: Duration = Duration::from_secs(4);
 /// With hooks, the wait after its `SessionStart`.
 const AFTER_START: Duration = Duration::from_millis(1500);
 /// Agents offered (if installed), in this order.
-const AGENTS: [&str; 4] = ["claude", "codex", "agy", "opencode"];
+const AGENTS: &[&str] = crate::sessions::LAUNCHABLE;
 
 /// What opening the dialog reads off the UI thread.
 struct Prep {
