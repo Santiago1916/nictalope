@@ -38,6 +38,9 @@ pub(super) struct TriggersSide {
 
 impl App {
     pub(super) fn tick_triggers(&mut self) {
+        for id in std::mem::take(&mut self.tasks.created_proposals) {
+            self.drop_proposal(id);
+        }
         let cfg = self.cfg.triggers.clone();
         if !cfg.enabled {
             self.triggers.webhook = None;
@@ -233,8 +236,9 @@ impl App {
                 let cwd = p.repo.clone().or_else(|| self.focused_cwd());
                 let issue =
                     p.issue.as_ref().map(|(n, url)| (*n, p.title.trim_start_matches(&format!("#{n} ")).to_string(), url.clone()));
-                self.open_new_task_with(cwd, Some(Prefill { title: p.title.clone(), prompt: p.prompt.clone(), issue }));
-                self.drop_proposal(p.id);
+                // The proposal stays until its task exists (a cancelled dialog keeps it).
+                let prefill = Prefill { title: p.title.clone(), prompt: p.prompt.clone(), issue, proposal: Some(p.id) };
+                self.open_new_task_with(cwd, Some(prefill));
             }
             Some(Act::Dismiss(id)) => self.drop_proposal(id),
             Some(Act::Checks(pane)) => {

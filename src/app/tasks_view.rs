@@ -64,6 +64,8 @@ struct NewDialog {
     creating: bool,
     /// Which dialog this is: results of jobs started by an earlier one are ignored.
     generation: u64,
+    /// The trigger proposal it came from: dropped from the sidebar only once the task exists.
+    proposal: Option<u64>,
     /// Slug, path and commands for what the fields say, recomputed only when they change (finding a
     /// free slug runs git).
     preview: Option<(PreviewKey, Preview)>,
@@ -219,6 +221,8 @@ pub(super) struct Tasks {
     panes: HashMap<PaneId, u64>,
     /// What the next "New task" dialog opens with.
     prefill: Option<Prefill>,
+    /// Trigger proposals whose task now exists (the triggers card drops them).
+    pub(super) created_proposals: Vec<u64>,
     /// Tasks agents asked for (`nictalope task new`), waiting for the person.
     asks: Vec<Ask>,
     /// Agent tasks being made off the UI thread: (request, caller, title), listed as pending.
@@ -236,6 +240,8 @@ pub(super) struct Prefill {
     pub(super) title: String,
     pub(super) prompt: String,
     pub(super) issue: Option<(u64, String, String)>,
+    /// The trigger proposal it comes from.
+    pub(super) proposal: Option<u64>,
 }
 
 /// A task an agent asked for through the API.
@@ -363,14 +369,29 @@ impl App {
                     focus: true,
                     creating: false,
                     generation: self.tasks.dialog_generation,
+                    proposal: None,
                     preview: None,
                 });
                 if let (Some(f), Some(d)) = (self.tasks.prefill.take(), self.tasks.dialog.as_mut()) {
                     d.title = f.title;
                     d.prompt = f.prompt;
+                    d.proposal = f.proposal;
                     if let Some(issue) = f.issue {
+                        // From an issue: load the list (so the tab isn't stuck loading) and the
+                        // issue itself, whose body becomes the first prompt like a manual pick.
                         d.from_issue = true;
+                        let (n, generation, repo, env) = (issue.0, d.generation, d.repo.clone(), d.env.clone());
                         d.issue = Some(issue);
+                        let (repo2, env2) = (repo.clone(), env.clone());
+                        self.tasks.spawn(&self.ctx, Kind::Other, "nictalope-tasks", move || {
+                            Done::Issues(generation, tasks::list_issues(&repo, &env))
+                        });
+                        self.tasks.spawn(&self.ctx, Kind::Other, "nictalope-tasks", move || {
+                            Done::Issue(
+                                generation,
+                                tasks::view_issue(&repo2, n, &env2).map(|(title, body, url)| (n, title, body, url)),
+                            )
+                        });
                     }
                 }
             }
@@ -469,8 +490,10 @@ impl App {
                 return;
             }
         };
-        if self.tasks.dialog.as_ref().is_some_and(|d| Some(d.generation) == generation) {
-            self.tasks.dialog = None;
+        if let Some(d) = self.tasks.dialog.take_if(|d| Some(d.generation) == generation)
+            && let Some(id) = d.proposal
+        {
+            self.tasks.created_proposals.push(id);
         }
         let msg = if copied.is_empty() {
             tf("tasks.created", &[("branch", &task.branch)])
