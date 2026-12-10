@@ -12,6 +12,8 @@ use super::*;
 use crate::remote::{NetAddrs, RemoteCommand, RemoteServer, capture_screen, detect_net_addrs, qr};
 use crate::waker::Waker;
 use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum BindMode {
@@ -36,6 +38,8 @@ pub(super) struct Remote {
     error: Option<String>,
     /// Whether dictated text is sent right away (the voice setting, mirrored for the phone).
     pub(super) voice_auto_send: bool,
+    /// A task's diff is being read: one at a time, and requests that come meanwhile are dropped.
+    diff_busy: Arc<AtomicBool>,
 }
 
 impl Default for Remote {
@@ -53,7 +57,47 @@ impl Default for Remote {
             state_dirty: false,
             error: None,
             voice_auto_send: true,
+            diff_busy: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+impl App {
+    /// A push to the phone (`[integrations.push]`), linking to the remote page when it is running
+    /// and `click = true`.
+    pub(super) fn phone_push(&self, title: &str, body: &str) {
+        let push = &self.cfg.integrations.push;
+        if push.enabled {
+            let click = push_link(push, || self.features.remote.page_url());
+            platform::push_click(&push.url, title, body, click.as_deref());
+        }
+    }
+}
+
+/// The link a push carries: the remote page, only when `[integrations.push] click = true` (it sends
+/// the remote's LAN or Tailscale address to the push service).
+fn push_link(push: &crate::config::PushConfig, page_url: impl FnOnce() -> Option<String>) -> Option<String> {
+    if push.click { page_url() } else { None }
+}
+
+/// The answer to a diff asked for while another is being read (the page shows `error`).
+fn diff_busy_event(task: u64) -> String {
+    json!({"type": "task_diff", "task": task, "error": "Hay otro diff leyéndose; vuelve a intentarlo en un momento."}).to_string()
+}
+
+/// Clears the diff flag when the worker ends, also if it panics.
+struct DiffBusy(Arc<AtomicBool>);
+
+impl DiffBusy {
+    /// Takes the one diff slot; `None` while another diff is being read.
+    fn claim(flag: &Arc<AtomicBool>) -> Option<Self> {
+        (!flag.swap(true, Ordering::AcqRel)).then(|| Self(flag.clone()))
+    }
+}
+
+impl Drop for DiffBusy {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -66,6 +110,27 @@ impl Feature for Remote {
         };
         let ran = !cmds.is_empty();
         for cmd in cmds {
+            // A task's diff is read off the UI thread and comes back as a `task_diff` event. One at
+            // a time: a request that comes while another runs is dropped, and the phone is told so
+            // (it asks again).
+            if let RemoteCommand::TaskDiff { task } = cmd {
+                if !cx.cfg.tasks.enabled {
+                    continue;
+                }
+                if let (Some(t), Some(srv)) = (cx.tasks.get(task).cloned(), &self.server) {
+                    let (events, mask) = (srv.events(), cx.cfg.secrets.mask);
+                    match DiffBusy::claim(&self.diff_busy) {
+                        Some(busy) => {
+                            let _ = std::thread::Builder::new().name("nictalope-remote-diff".into()).spawn(move || {
+                                let _busy = busy;
+                                events.publish(crate::tasks::phone_diff(&t, mask).to_string());
+                            });
+                        }
+                        None => events.publish(diff_busy_event(task)),
+                    }
+                }
+                continue;
+            }
             if let Some(request) = request_for(cmd, |id| cx.panes.get(id).is_some()) {
                 cx.request(request);
             }
@@ -147,6 +212,14 @@ impl Remote {
         }
     }
 
+    /// The remote page without its token (the phone already has the cookie), when it is reachable
+    /// from another device: what a push notification opens.
+    pub(super) fn page_url(&self) -> Option<String> {
+        let srv = self.server.as_ref()?;
+        let (bind, display) = self.bind_and_display();
+        (bind != "127.0.0.1").then(|| format!("http://{display}:{}/", srv.port()))
+    }
+
     pub(super) fn toggle_modal(&mut self) {
         self.modal_open = !self.modal_open;
         if self.modal_open {
@@ -193,6 +266,12 @@ impl Remote {
         self.error = None;
         match RemoteServer::start(bind, port, self.read_only, self.allow_spawn, wake.clone()) {
             Ok(srv) => {
+                // Test hook, debug builds only: where to leave the pairing link (it carries the
+                // token), owner-only (scripts drive the page with it).
+                #[cfg(debug_assertions)]
+                if let Some(path) = std::env::var_os("NICTALOPE_DEMO_REMOTE_URL_FILE") {
+                    crate::state::write_private(std::path::Path::new(&path), &srv.pairing_url("127.0.0.1"));
+                }
                 self.server = Some(srv);
                 self.last_state_push = Instant::now() - Duration::from_secs(10);
                 self.last_screen_push = Instant::now() - Duration::from_secs(10);
@@ -282,6 +361,7 @@ impl Remote {
             "voice_locale": voice_view::locale(cx.cfg, cx.lang),
             "voice_auto_send": self.voice_auto_send,
             "panes": panes_json,
+            "tasks": if cx.cfg.tasks.enabled { cx.tasks.remote_json(&cx.panes) } else { Vec::new() },
             "approvals": approvals_json,
             "launchers": launchers_json,
         })
@@ -461,6 +541,13 @@ fn request_for(cmd: RemoteCommand, pane_exists: impl Fn(PaneId) -> bool) -> Opti
             }
         }
         RemoteCommand::Focus { pane } => Request::FocusPane(pane),
+        RemoteCommand::NewTask { pane, title, prompt } => {
+            if !pane_exists(pane) {
+                return None;
+            }
+            Request::NewTask { pane, title, prompt }
+        }
+        RemoteCommand::TaskDiff { .. } => return None,
     })
 }
 
@@ -517,6 +604,17 @@ mod tests {
     }
 
     #[test]
+    fn a_task_from_the_phone_needs_its_pane_and_a_diff_is_not_a_request() {
+        let cmd = |pane| RemoteCommand::NewTask { pane, title: "Arreglar".into(), prompt: String::new() };
+        assert_eq!(
+            request_for(cmd(1), open),
+            Some(Request::NewTask { pane: 1, title: "Arreglar".into(), prompt: String::new() })
+        );
+        assert_eq!(request_for(cmd(7), open), None);
+        assert_eq!(request_for(RemoteCommand::TaskDiff { task: 3 }, open), None);
+    }
+
+    #[test]
     fn approvals_and_focus_pass_through() {
         let cmd = RemoteCommand::Approval { index: 2, decision: "deny".into() };
         assert_eq!(request_for(cmd, open), Some(Request::AnswerApproval { index: 2, decision: "deny".into() }));
@@ -541,6 +639,32 @@ mod tests {
         assert_eq!(request_for(spawn(dir.clone()), open), Some(Request::NewTab { cwd: Some(dir.clone()), command: None }));
         let missing = dir.join("nictalope-no-existe-esta-carpeta");
         assert_eq!(request_for(spawn(missing), open), Some(Request::NewTab { cwd: None, command: None }));
+    }
+
+    #[test]
+    fn a_push_links_to_the_remote_only_when_click_is_on() {
+        let page = || Some("http://100.64.0.1:7681/".to_string());
+        let mut push = crate::config::PushConfig { enabled: true, url: "https://ntfy.sh/x".into(), ..Default::default() };
+        assert!(!push.click);
+        assert_eq!(push_link(&push, page), None);
+        push.click = true;
+        assert_eq!(push_link(&push, page).as_deref(), Some("http://100.64.0.1:7681/"));
+        // On, but the remote is off or only local.
+        assert_eq!(push_link(&push, || None), None);
+    }
+
+    #[test]
+    fn one_diff_at_a_time() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let first = DiffBusy::claim(&flag).expect("free");
+        assert!(DiffBusy::claim(&flag).is_none());
+        drop(first);
+        assert!(DiffBusy::claim(&flag).is_some());
+        // Dropped right away above: free again.
+        assert!(!flag.load(Ordering::Acquire));
+        let busy: serde_json::Value = serde_json::from_str(&diff_busy_event(4)).unwrap();
+        assert_eq!((busy["type"].as_str(), busy["task"].as_u64()), (Some("task_diff"), Some(4)));
+        assert!(busy["error"].is_string());
     }
 
     #[test]

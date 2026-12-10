@@ -25,12 +25,15 @@ keyring = "4.2.0"
 memmap2 = "0.9.12"
 notify = "9.0.0"
 # Terminal rápida: atajo global del sistema (Carbon en macOS, sin permisos de accesibilidad; Win32; X11).
-global-hotkey = "0.10.0"
+global-hotkey = "0.11.0"
 # PNG comprimido para la tarjeta de compartir (ya venía con eframe/arboard); también decodifica las
 # imágenes del protocolo gráfico de kitty.
 png = "0.18.1"
 # zlib de las imágenes de kitty (`o=z`); ya venía en el árbol con png.
 flate2 = "1.1.11"
+# Cuadros JPEG del visor de navegador (CDP); ya venían en el árbol con arboard › image › tiff.
+zune-core = "0.5.3"
+zune-jpeg = "0.5.15"
 # Handle nativo de la ventana para el desenfoque de fondo (la misma versión que trae eframe).
 raw-window-handle = "0.6.2"
 # Para envolver el PTY de alacritty al grabar (la misma versión que usa alacritty_terminal).

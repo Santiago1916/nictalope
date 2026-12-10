@@ -95,6 +95,10 @@ pub enum RemoteCommand {
     Spawn { cwd: Option<PathBuf>, command: Option<String>, split: bool },
     /// Focus a pane in the desktop app.
     Focus { pane: PaneId },
+    /// The diff and recent commits of a task (answered as a `task_diff` event).
+    TaskDiff { task: u64 },
+    /// Make a task in the repo of `pane` (needs `allow_spawn`).
+    NewTask { pane: PaneId, title: String, prompt: String },
 }
 
 /// Snapshot of a single pane's screen sent over WebSocket.
@@ -116,6 +120,20 @@ struct Sub {
     history: usize,
 }
 
+/// Publishes one-off events to the connected clients, from any thread.
+#[derive(Clone)]
+pub struct Events(Arc<Shared>);
+
+impl Events {
+    pub fn publish(&self, json: String) {
+        if let Ok(mut guard) = self.0.event_json.lock() {
+            guard.0 = guard.0.wrapping_add(1);
+            guard.1 = json;
+        }
+        (self.0.wake)();
+    }
+}
+
 struct Shared {
     token: Mutex<String>,
     read_only: AtomicBool,
@@ -126,6 +144,8 @@ struct Shared {
     ws_clients: AtomicUsize,
     state_json: Mutex<(u64, String)>,
     voice_json: Mutex<(u64, String)>,
+    /// One-off answers (a task's diff), sent to the clients connected when they arrive.
+    event_json: Mutex<(u64, String)>,
     screens: Mutex<HashMap<PaneId, (u64, String)>>,
     subs: Mutex<HashMap<u64, Sub>>,
     next_sub: AtomicU64,
@@ -206,6 +226,7 @@ impl RemoteServer {
             ws_clients: AtomicUsize::new(0),
             state_json: Mutex::new((0, String::new())),
             voice_json: Mutex::new((0, String::new())),
+            event_json: Mutex::new((0, String::new())),
             screens: Mutex::new(HashMap::new()),
             subs: Mutex::new(HashMap::new()),
             next_sub: AtomicU64::new(1),
@@ -273,6 +294,16 @@ impl RemoteServer {
             guard.0 = guard.0.wrapping_add(1);
             guard.1 = json;
         }
+    }
+
+    /// A handle a worker thread can publish one-off events with (a task's diff).
+    pub fn events(&self) -> Events {
+        Events(self.shared.clone())
+    }
+
+    /// The port it listens on (for a link to the page without the token).
+    pub fn port(&self) -> u16 {
+        self.bind_addr.port()
     }
 
     pub fn publish_screen(&self, pane: PaneId, json: String) {
@@ -662,6 +693,7 @@ fn handle_ws(stream: TcpStream, ip: IpAddr, shared: Arc<Shared>) {
 
     let mut sent_state_ver = 0u64;
     let mut sent_voice_ver = shared.voice_json.lock().map(|g| g.0).unwrap_or(0);
+    let mut sent_event_ver = shared.event_json.lock().map(|g| g.0).unwrap_or(0);
     let mut watched_pane: Option<PaneId> = None;
     let mut sent_screen_ver = 0u64;
 
@@ -690,6 +722,19 @@ fn handle_ws(stream: TcpStream, ip: IpAddr, shared: Arc<Shared>) {
                 break;
             }
             sent_voice_ver = ver;
+        }
+
+        // Push a one-off event (a task's diff) if a new one arrived.
+        let next_event = shared
+            .event_json
+            .lock()
+            .ok()
+            .and_then(|g| if g.0 != sent_event_ver && !g.1.is_empty() { Some((g.0, g.1.clone())) } else { None });
+        if let Some((ver, payload)) = next_event {
+            if ws.send(Message::Text(payload.into())).is_err() {
+                break;
+            }
+            sent_event_ver = ver;
         }
 
         // Push latest screen for the subscribed pane if changed.
@@ -772,6 +817,23 @@ fn handle_ws_command(v: &Value, sub_id: u64, shared: &Arc<Shared>, watched_pane:
             let split = v["split"].as_bool().unwrap_or(false);
             let _ = shared.cmd_tx.send(RemoteCommand::Spawn { cwd, command, split });
             (shared.wake)();
+        }
+        "task_diff" => {
+            if let Some(task) = v["task"].as_u64() {
+                let _ = shared.cmd_tx.send(RemoteCommand::TaskDiff { task });
+                (shared.wake)();
+            }
+        }
+        "new_task" if !ro && shared.allow_spawn.load(Ordering::Relaxed) => {
+            let title = v["title"].as_str().map(str::trim).unwrap_or("");
+            if let Some(pane) = v["pane"].as_u64()
+                && !title.is_empty()
+            {
+                let prompt = v["prompt"].as_str().unwrap_or("").chars().take(20_000).collect();
+                let title = title.chars().take(200).collect();
+                let _ = shared.cmd_tx.send(RemoteCommand::NewTask { pane, title, prompt });
+                (shared.wake)();
+            }
         }
         "focus" => {
             if let Some(pane) = v["pane"].as_u64() {

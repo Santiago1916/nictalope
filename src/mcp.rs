@@ -26,6 +26,9 @@ pub struct McpServer {
     pub headers: HashMap<String, String>,
     /// Variables del servidor; un valor `secret:nombre` sale de la bóveda.
     pub env: HashMap<String, String>,
+    /// Names of variables from the pane's environment to pass through as they are (Codex only: it
+    /// starts stdio servers with a minimal environment). Only the names go on the command line.
+    pub env_vars: Vec<String>,
     /// A qué agentes se pasa (vacío = todos).
     pub agents: Vec<String>,
     /// En qué perfiles (vacío = todos).
@@ -55,6 +58,21 @@ pub fn load() -> Result<Vec<McpServer>, String> {
     let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
     let file: McpFile = toml::from_str(&text).map_err(|e| format!("mcp.toml: {e}"))?;
     Ok(file.servers.into_iter().filter(|s| !s.disabled && !s.name.is_empty()).collect())
+}
+
+/// The `nictalope mcp` server (the agents' API as MCP tools), for `[api] mcp = true`. It runs this
+/// same binary, inside the pane, so it carries the pane's token (Codex is told to pass it through,
+/// by name, with `env_vars`).
+pub fn nictalope_server() -> Option<McpServer> {
+    let exe = std::env::current_exe().ok()?;
+    Some(McpServer {
+        name: "nictalope".into(),
+        command: Some(exe.to_string_lossy().into_owned()),
+        args: vec!["mcp".into()],
+        env_vars: ["NICTALOPE_HOOK_ADDR", "NICTALOPE_HOOK_TOKEN", "NICTALOPE_PANE_ID"].map(String::from).to_vec(),
+        agents: vec!["claude".into(), "codex".into()],
+        ..Default::default()
+    })
 }
 
 /// El agente de un comando de lanzamiento (`claude --model x` → claude).
@@ -167,6 +185,10 @@ pub fn inject(command: &str, servers: &[McpServer], profile: Option<&str>) -> In
                     let env = s.env.iter().map(|(k, v)| format!("{k}={}", toml_str(v))).collect::<Vec<_>>().join(",");
                     parts.push(format!("{key}.env={{{env}}}"));
                 }
+                if !s.env_vars.is_empty() && s.command.is_some() && s.url.is_none() {
+                    let names = s.env_vars.iter().map(|v| toml_str(v)).collect::<Vec<_>>().join(",");
+                    parts.push(format!("{key}.env_vars=[{names}]"));
+                }
                 for p in parts {
                     inj.command.push_str(&format!(" -c {}", shell_quote(&p)));
                 }
@@ -230,6 +252,7 @@ const TEMPLATE: &str = r##"# nictalope — servidores MCP compartidos entre agen
 # command = "npx"
 # args = ["-y", "@aashari/mcp-server-atlassian-bitbucket"]
 # env = { ATLASSIAN_USER_EMAIL = "tu@correo.com", ATLASSIAN_API_TOKEN = "secret:bitbucket" }
+# env_vars = ["HOME"]                     # Codex: variables del panel que pasan tal cual (solo el nombre)
 # agents = ["claude", "codex", "agy"]     # vacío = todos
 # profiles = ["Trabajo"]                  # vacío = todos
 #
@@ -284,5 +307,21 @@ mod tests {
         assert_eq!(inj.servers, vec!["fs"]);
         // Un comando que no es de un agente no se toca.
         assert_eq!(inject("npm test", &[server("fs", &[])], None).command, "npm test");
+    }
+
+    #[test]
+    fn codex_gets_the_api_env_by_name_for_the_nictalope_server() {
+        let s = nictalope_server().unwrap();
+        let inj = inject("codex", std::slice::from_ref(&s), None);
+        let expected = shell_quote(
+            "mcp_servers.nictalope.env_vars=[\"NICTALOPE_HOOK_ADDR\",\"NICTALOPE_HOOK_TOKEN\",\"NICTALOPE_PANE_ID\"]",
+        );
+        assert!(inj.command.contains(&format!(" -c {expected}")), "{}", inj.command);
+        assert!(inj.command.contains("mcp_servers.nictalope.args=[\"mcp\"]"), "{}", inj.command);
+        // Only names: no `KEY=value` for the token and nothing goes to the pane's env.
+        assert!(!inj.command.contains("NICTALOPE_HOOK_TOKEN="), "{}", inj.command);
+        assert!(inj.env.is_empty());
+        // A server without env_vars gets no such override.
+        assert!(!inject("codex", &[server("fs", &[])], None).command.contains("env_vars"));
     }
 }

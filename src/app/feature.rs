@@ -52,12 +52,24 @@ pub(super) struct Features {
     pub(super) remote: remote_view::Remote,
     /// Voice mode: dictation and reading replies and permission requests aloud.
     pub(super) voice: voice_view::Voice,
+    /// Commit, push and PR from the review.
+    pub(super) ship: ship_view::Ship,
+    /// The PR's threads, comments and failing checks, to send to the agent.
+    pub(super) prfb: pr_feedback_view::PrFeedback,
 }
 
 impl Features {
     /// In tick and overlay order.
-    fn all(&mut self) -> [&mut dyn Feature; 5] {
-        [&mut self.sysmetrics, &mut self.close, &mut self.notes, &mut self.remote, &mut self.voice]
+    fn all(&mut self) -> [&mut dyn Feature; 7] {
+        [
+            &mut self.sysmetrics,
+            &mut self.close,
+            &mut self.notes,
+            &mut self.remote,
+            &mut self.voice,
+            &mut self.ship,
+            &mut self.prfb,
+        ]
     }
 
     fn tick(&mut self, cx: &mut Services) {
@@ -83,6 +95,8 @@ pub(super) struct Services<'a> {
     pub(super) lang: Lang,
     /// Permission requests waiting for an answer, oldest first.
     pub(super) approvals: &'a [Approval],
+    /// The tasks (worktrees with their agent).
+    pub(super) tasks: &'a tasks_view::Tasks,
     toast: &'a mut Option<(String, Instant, Option<crate::notice::Kind>)>,
     requests: &'a mut Vec<Request>,
 }
@@ -118,6 +132,14 @@ pub(super) enum Request {
     NewTab { cwd: Option<PathBuf>, command: Option<String> },
     /// Offer to remove the old attempt worktrees of the repo at that path (with a confirmation).
     SweepAttempts(PathBuf),
+    /// Look at the branches and PRs again now (after a commit, push or new PR).
+    RefreshGit,
+    /// Read the review's diff again if it is open on this pane.
+    ReloadReview(PaneId),
+    /// Send a prompt to the agent in a pane through the secrets guard (pasted, then Enter).
+    SendPrompt { pane: PaneId, text: String },
+    /// Make a task in the repo of `pane` (from the phone), with `prompt` as its first message.
+    NewTask { pane: PaneId, title: String, prompt: String },
 }
 
 impl Services<'_> {
@@ -206,10 +228,27 @@ impl<'a> Panes<'a> {
 impl App {
     /// Runs `f` with the features and the services they may use, then carries out their requests.
     pub(super) fn with_features<R>(&mut self, f: impl FnOnce(&mut Features, &mut Services) -> R) -> R {
+        // The phone's state lists the tasks: load them first if nothing else did yet.
+        self.ensure_tasks_loaded();
         let mut requests = Vec::new();
         let out = {
-            let App { cfg, wake, ui, theme, tabs, active, panes, procs, git, approvals, lang_override, toast, features, .. } =
-                self;
+            let App {
+                cfg,
+                wake,
+                ui,
+                theme,
+                tabs,
+                active,
+                panes,
+                procs,
+                git,
+                approvals,
+                lang_override,
+                toast,
+                features,
+                tasks,
+                ..
+            } = self;
             let focused = tabs.get(*active).map(|t| t.focused);
             let lang = i18n::resolve(lang_override.as_deref().unwrap_or(&cfg.ui.language));
             let mut cx = Services {
@@ -221,6 +260,7 @@ impl App {
                 focused,
                 lang,
                 approvals,
+                tasks,
                 toast,
                 requests: &mut requests,
             };
@@ -264,6 +304,18 @@ impl App {
                     self.new_tab_in(cwd, command.as_deref(), None);
                 }
                 Request::SweepAttempts(repo) => self.ask_sweep(Some(&repo)),
+                Request::RefreshGit => self.git.kick(),
+                Request::SendPrompt { pane, text } => self.send_prompt_guarded(pane, &text),
+                Request::NewTask { pane, title, prompt } => self.remote_new_task(pane, title, prompt),
+                Request::ReloadReview(pane) => {
+                    if let Some(r) = self.review.as_mut().filter(|r| r.pane == pane) {
+                        match r.reload() {
+                            Ok(()) if r.files.is_empty() => self.review = None,
+                            Ok(()) => {}
+                            Err(e) => self.toast(tf("review.error", &[("e", &e)])),
+                        }
+                    }
+                }
             }
         }
         out

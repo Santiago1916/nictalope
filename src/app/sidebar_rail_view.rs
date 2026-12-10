@@ -46,6 +46,8 @@ pub(super) struct CardActs {
     pub(super) compact: Option<PaneId>,
     pub(super) stuck: Option<StuckAct>,
     pub(super) budget: Option<BudgetAct>,
+    /// Open the pane's folder and agent with another profile.
+    pub(super) profile: Option<(PaneId, String)>,
 }
 
 impl App {
@@ -117,8 +119,7 @@ impl App {
                     // Con perfiles, cada lanzador pregunta con qué cuenta abrir.
                     ui.menu_button(&l.name, |ui| {
                         for p in &self.cfg.profiles {
-                            let color = p.color.as_deref().map(hex).unwrap_or(self.ui.accent);
-                            if ui.button(RichText::new(format!("● {}", p.name)).color(color)).clicked() {
+                            if self.profile_entry(ui, p) {
                                 launch = Some((l.command.clone(), Some(p.name.clone())));
                             }
                         }
@@ -240,6 +241,9 @@ impl App {
             acts.orch = Some(a);
         }
         self.pane_menu_extras(ui, id, &mut acts.extra);
+        if let Some(x) = self.switch_profile_menu(ui, id) {
+            acts.profile = Some(x);
+        }
         if let Some(b) = self.budget_menu(ui, id) {
             acts.budget = Some(b);
         }
@@ -278,6 +282,9 @@ impl App {
         }
         if let Some(b) = a.budget {
             self.budget_apply(b);
+        }
+        if let Some((id, profile)) = a.profile {
+            self.open_with_profile(id, profile);
         }
     }
 

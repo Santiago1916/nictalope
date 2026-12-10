@@ -24,7 +24,7 @@ use crate::review::{self, FileDiff};
 pub const MIN: usize = 2;
 pub const MAX: usize = 4;
 /// Agentes que se ofrecen (si están instalados), en este orden.
-pub const AGENTS: [&str; 4] = ["claude", "codex", "agy", "opencode"];
+pub const AGENTS: &[&str] = crate::sessions::LAUNCHABLE;
 /// Largo máximo del slug (la carpeta y la rama lo llevan).
 const SLUG_MAX: usize = 24;
 
@@ -36,7 +36,7 @@ pub struct GitCmd {
 }
 
 impl GitCmd {
-    fn new(dir: &Path, args: &[&str]) -> Self {
+    pub fn new(dir: &Path, args: &[&str]) -> Self {
         Self { dir: dir.to_path_buf(), args: args.iter().map(|s| s.to_string()).collect() }
     }
 

@@ -10,12 +10,22 @@ impl App {
             return;
         }
         let Some(started) = self.dev.started else { return };
-        let ms = std::env::var("NICTALOPE_DEMO_INPUT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(4000);
-        if self.dev.injected || started.elapsed() < Duration::from_millis(ms) {
+        let ms = |var: &str, default: u64| std::env::var(var).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+        // A second batch (`NICTALOPE_DEMO_INPUT2` at `NICTALOPE_DEMO_INPUT2_MS`) for what needs two
+        // frames apart, like opening a menu and then hovering one of its entries.
+        let spec = if !self.dev.injected && started.elapsed() >= Duration::from_millis(ms("NICTALOPE_DEMO_INPUT_MS", 4000)) {
+            self.dev.injected = true;
+            std::env::var("NICTALOPE_DEMO_INPUT")
+        } else if self.dev.injected
+            && !self.dev.injected2
+            && started.elapsed() >= Duration::from_millis(ms("NICTALOPE_DEMO_INPUT2_MS", 5000))
+        {
+            self.dev.injected2 = true;
+            std::env::var("NICTALOPE_DEMO_INPUT2")
+        } else {
             return;
-        }
-        self.dev.injected = true;
-        let Ok(spec) = std::env::var("NICTALOPE_DEMO_INPUT") else { return };
+        };
+        let Ok(spec) = spec else { return };
         let inner = self.last_area.shrink(self.cfg.window.padding);
         let mut events = Vec::new();
         for item in spec.split(',') {
@@ -92,6 +102,7 @@ impl App {
         self.dev_stuck(t);
         self.dev_budget(t);
         self.dev_verify(t);
+        self.dev_browser(t);
         let ms = |k: &str, d: u64| Duration::from_millis(std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d));
         // NICTALOPE_DEMO_APPROVE=allow|session|deny: responde el primer pedido de permiso pasado
         // NICTALOPE_DEMO_APPROVE_MS (para probar la bandeja sin hacer clic).
@@ -165,6 +176,25 @@ impl App {
             self.dev.action = true;
             match std::env::var("NICTALOPE_DEMO_ACTION").ok().as_deref() {
                 Some("hints") => self.run_action(Action::QuickSelect),
+                // "browser:URL": abre esa página en el visor de navegador.
+                Some(a) if a.starts_with("browser:") => self.open_browser_url(&a["browser:".len()..]),
+                // "task": the "New task" dialog; "task:Title": a real task in the focused pane's repo
+                // (worktree and branch), with its sidebar card.
+                Some("task") => self.open_new_task(),
+                // "prfb": "From the PR" with a sample PR (no network).
+                Some("prfb") => {
+                    if let Some(id) = self.focused_id() {
+                        self.features.prfb.demo(id);
+                    }
+                }
+                Some(a) if a.starts_with("task:") => self.demo_task(&a["task:".len()..]),
+                // "ship": the review of the focused pane with its commit dialog open.
+                Some("ship") => {
+                    if let Some(id) = self.focused_id() {
+                        self.open_review(id);
+                        self.open_ship(id);
+                    }
+                }
                 // "click:línea:columna": lo mismo que ⌘ + clic en esa celda de la pantalla.
                 Some(a) if a.starts_with("click:") => {
                     let mut it = a["click:".len()..].split(':').filter_map(|n| n.parse::<usize>().ok());
@@ -329,6 +359,131 @@ impl App {
             }
             self.ctx.request_repaint_after(Duration::from_millis(100));
         }
+    }
+
+    /// NICTALOPE_DEMO_BROWSER="page:40:60,text:hola,key:tab,key:cmd+a,key:cmd+c,pagedbl:40:90,…"
+    /// desde NICTALOPE_DEMO_BROWSER_MS: ratón y teclado sobre la página del visor, como si vinieran del
+    /// sistema, un paso cada 300 ms. Las posiciones van en píxeles CSS de la página.
+    /// - `page:X:Y`, `pagedbl:X:Y`, `pagetriple:X:Y`: uno, dos o tres clics.
+    /// - `down:X:Y`, `move:X:Y`, `up:X:Y`; `drag:X1:Y1:X2:Y2` (fuera de la página también vale).
+    /// - `text:abc` (cada letra con su tecla), `key:shift+left`, `key:cmd+a`, `paste:texto`, `wait:MS`.
+    /// - `pick`: el botón «Elegir» (elegir un elemento con el próximo clic).
+    fn dev_browser(&mut self, t: Duration) {
+        if self.dev.browser_steps.is_none() {
+            let Ok(spec) = std::env::var("NICTALOPE_DEMO_BROWSER") else { return };
+            self.dev.browser_steps = Some(spec.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect());
+            let ms = std::env::var("NICTALOPE_DEMO_BROWSER_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);
+            self.dev.browser_next = Duration::from_millis(ms);
+        }
+        if self.dev.browser_steps.as_ref().is_none_or(|s| s.is_empty()) {
+            return;
+        }
+        self.ctx.request_repaint_after(Duration::from_millis(50));
+        if t < self.dev.browser_next {
+            return;
+        }
+        self.dev.browser_next = t + Duration::from_millis(300);
+        let Some(step) = self.dev.browser_steps.as_mut().and_then(|s| s.pop_front()) else { return };
+        let (kind, rest) = step.split_once(':').unwrap_or((step.as_str(), ""));
+        let nums: Vec<f32> = rest.split(':').filter_map(|n| n.parse().ok()).collect();
+        let at = |i: usize| nums.get(i).zip(nums.get(i + 1)).and_then(|(x, y)| self.browser_page_pos(*x, *y));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut events = Vec::new();
+        match kind {
+            "wait" => self.dev.browser_next = t + Duration::from_millis(nums.first().copied().unwrap_or(500.0) as u64),
+            "pick" => self.design_pick_toggle(),
+            "page" | "pagedbl" | "pagetriple" | "down" | "move" | "up" => {
+                // Sin cuadro todavía: el paso espera.
+                let Some(pos) = at(0) else {
+                    if let Some(s) = self.dev.browser_steps.as_mut() {
+                        s.push_front(step);
+                    }
+                    return;
+                };
+                events.push(egui::Event::PointerMoved(pos));
+                let clicks = match kind {
+                    "page" => 1,
+                    "pagedbl" => 2,
+                    "pagetriple" => 3,
+                    _ => 0,
+                };
+                for _ in 0..clicks {
+                    events.extend([button(pos, true), button(pos, false)]);
+                }
+                match kind {
+                    "down" => events.push(button(pos, true)),
+                    "up" => events.push(button(pos, false)),
+                    _ => {}
+                }
+            }
+            "drag" if nums.len() == 4 => {
+                let (x1, y1, x2, y2) = (nums[0], nums[1], nums[2], nums[3]);
+                if let Some(s) = self.dev.browser_steps.as_mut() {
+                    let mid = format!("move:{}:{}", (x1 + x2) / 2.0, (y1 + y2) / 2.0);
+                    for st in [format!("up:{x2}:{y2}"), format!("move:{x2}:{y2}"), mid, format!("down:{x1}:{y1}")] {
+                        s.push_front(st);
+                    }
+                }
+                self.dev.browser_next = t;
+            }
+            "text" => {
+                for c in rest.chars() {
+                    let key = crate::keys::parse_key_name(&c.to_string());
+                    let modifiers = egui::Modifiers { shift: c.is_uppercase(), ..Default::default() };
+                    let ev = |pressed| egui::Event::Key {
+                        key: key.unwrap_or(Key::A),
+                        physical_key: key,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    };
+                    if key.is_some() {
+                        events.push(ev(true));
+                    }
+                    events.push(egui::Event::Text(c.to_string()));
+                    if key.is_some() {
+                        events.push(ev(false));
+                    }
+                }
+            }
+            "paste" => events.push(egui::Event::Paste(rest.to_string())),
+            "key" => {
+                let mut m = egui::Modifiers::default();
+                let mut key = None;
+                for part in rest.split('+') {
+                    match part {
+                        "shift" => m.shift = true,
+                        "ctrl" => m.ctrl = true,
+                        "alt" => m.alt = true,
+                        "cmd" => {
+                            m.command = true;
+                            m.mac_cmd = IS_MAC;
+                            m.ctrl |= !IS_MAC;
+                        }
+                        k => key = crate::keys::parse_key_name(k),
+                    }
+                }
+                let Some(key) = key else { return };
+                // Como egui-winit: ⌘C y ⌘X (Ctrl fuera de macOS) llegan como copiar y cortar, sin tecla.
+                match key {
+                    Key::C if m.command && !m.shift && !m.alt => events.push(egui::Event::Copy),
+                    Key::X if m.command && !m.shift && !m.alt => events.push(egui::Event::Cut),
+                    _ => {
+                        for pressed in [true, false] {
+                            events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: m });
+                        }
+                    }
+                }
+            }
+            _ => eprintln!("NICTALOPE_DEMO_BROWSER: paso desconocido «{step}»"),
+        }
+        eprintln!("demo browser: {step}");
+        self.dev.raw.extend(events);
     }
 }
 

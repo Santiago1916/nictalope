@@ -65,7 +65,7 @@ impl App {
         self.toast_kind(kind, msg.clone());
         platform::notify(kind, Some(id), "nictalope", &msg);
         if matches!(alert, Alert::Exhausted { .. }) && !window_focused && self.cfg.integrations.push.enabled {
-            platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
+            self.phone_push("nictalope", &msg);
         }
     }
 

@@ -13,6 +13,10 @@ nictalope send [--pane ID] [--enter] [--] TEXTO...
 nictalope read-screen [--pane ID] [--lines N]
 nictalope notify TÍTULO [CUERPO...]
 nictalope list [--json]
+nictalope task new TÍTULO... [--base RAMA] [--agent claude|codex|agy|opencode] [--prompt TEXTO]
+nictalope task list [--all] [--json]
+nictalope wait --pane ID [--timeout SEGUNDOS]
+nictalope mcp
 ```
 
 Sin `--pane`, el panel es **el que corre el comando** (cada panel tiene su id en `NICTALOPE_PANE_ID`, solo para
@@ -110,6 +114,61 @@ ID  TAB  AGENTE  ESTADO   CARPETA        TÍTULO
 `status` es `idle`, `working`, `done`, `waiting` o `permission` (el agente espera que apruebes algo). `agent` es
 el agente detectado en el panel (`claude`, `codex`, `agy`, `opencode`…) o `null`.
 
+### `task`: repartir trabajo en tareas
+
+Un agente coordinador puede crear [tareas](FEATURES.md): cada una es un worktree con su rama y un agente que
+arranca ahí, con `--prompt` como primer mensaje. Viene **apagado** (`[api] create_tasks = false`). Encendido, la
+primera tarea que pide cada panel la confirma la persona en la app («Crear», «Crear y no volver a preguntar a este
+panel» o «Rechazar»). Un panel de confianza puede crear hasta 5 tareas cada 10 minutos; después vuelve a preguntar.
+
+`task new` responde enseguida `{"pending": "...", "request": N}`: el worktree se crea aparte (un checkout grande
+tarda y no debe congelar la ventana). `task list` la muestra como `pending` hasta que existe, y entonces con su `id`,
+su `pane` y su rama. `--base` tiene que ser un commit o una rama que exista y no puede empezar con `-`.
+
+```sh
+$ nictalope task new Arreglar el carrito vacío --agent codex --prompt "Corrige el total con la lista vacía y agrega el test"
+{"pending": "creando la tarea: mira `nictalope task list` en un rato", "request": 1765300000}
+$ nictalope task list
+1765300000  Arreglar el carrito vacío  [working]  feat/arreglar-el-carrito-vacio  ·  panel 7  ·  +12 −3
+```
+
+El panel de la tarea cuenta como abierto por quien la pidió: puede leerlo (`read-screen --pane 7`) y escribirle
+(`send --pane 7`) sin encender los permisos de otros paneles. `task list` muestra las tareas del repo del panel
+(`--all`, todas), con su estado, su diff y su PR fusionado.
+
+### `wait`: esperar a que un agente termine su turno
+
+```sh
+nictalope wait --pane 7 --timeout 1800   # imprime el estado final: waiting, done, idle, permission o not_started
+nictalope read-screen --pane 7 --lines 60
+```
+
+Consulta `list` cada 1,5 s hasta que el agente pasa de `working` a otro estado (o pide permiso). Si en 20 s nunca
+empezó a trabajar (el prompt no le llegó), imprime `not_started` y sale con `1`. También sale con `1` si se acaba
+el tiempo.
+
+### `mcp`: lo mismo como herramientas MCP
+
+`nictalope mcp` es un servidor MCP por stdio con estas acciones como herramientas (`list_panes`, `read_screen`,
+`send`, `split`, `notify`, `task_new`, `task_list` y `wait`). Corre dentro del panel, así que tiene su token y sus
+mismos límites. Con `[api] mcp = true`, nictalope se lo pasa solo a cada Claude Code y Codex que abre; si no, se
+agrega a mano en `mcp.toml`:
+
+```toml
+[[servers]]
+name = "nictalope"
+command = "nictalope"     # o la ruta de NICTALOPE_BIN
+args = ["mcp"]
+env_vars = ["NICTALOPE_HOOK_ADDR", "NICTALOPE_HOOK_TOKEN", "NICTALOPE_PANE_ID"]  # Codex
+```
+
+Codex arranca los servidores MCP con un entorno mínimo: `env_vars` le dice qué variables del panel pasar tal
+cual (en la línea de comandos va solo el nombre, nunca el token).
+
+La herramienta `wait` espera como mucho 45 s por llamada (Codex corta una herramienta a los 60 s): si el agente
+sigue trabajando devuelve `{"status": "working", "again": true}` y hay que volver a llamarla con el mismo panel.
+Si nunca empezó devuelve `{"status": "not_started"}`.
+
 ## Ejemplo: un agente que prueba lo que hizo
 
 ```sh
@@ -164,7 +223,12 @@ nictalope send --pane "$rev" --enter "Revisa el diff de esta rama y dime qué ro
 enabled = true                  # false = nictalope no atiende ningún pedido de la API
 read_other_panes = false        # true = `read-screen --pane ID` de cualquier panel
 send_other_panes = false        # true = `send --pane ID` a cualquier panel
+create_tasks = false            # true = `nictalope task new` (la primera de cada panel se confirma en la app)
+mcp = false                     # true = Claude y Codex reciben el servidor `nictalope mcp`
 ```
+
+- Crear una tarea escribe en tu repo (un worktree y una rama) y abre un agente: por eso viene apagado y, aun
+  encendido, cada panel pide permiso la primera vez.
 
 - El canal no se deja tumbar: una línea de pedido tiene como mucho 64 KiB y 5 s para llegar entera, y se atienden
   hasta 64 conexiones a la vez (las demás se cierran enseguida). Un hook con un payload más grande (el contenido de
@@ -189,6 +253,8 @@ de pedido y una línea JSON de respuesta.
 | `read-screen` | `target`, `lines`                                              | `{"text": "..."}`                                |
 | `notify`      | `title`, `body`                                                | `null`                                           |
 | `list`        | —                                                              | `{"panes": [...]}`                               |
+| `task-new`    | `title`, `base`, `agent`, `prompt`                              | `{"pending": "...", "request": N}` (sigue en `task-list`) |
+| `task-list`   | `all`                                                          | `{"tasks": [...]}`                               |
 
 Respuesta: `{"ok": true, "result": ...}` o `{"ok": false, "error": "..."}`. El panel que pregunta es el dueño del
 token (un campo `pane`, si lo mandas, se ignora); `target`, el panel sobre el que se actúa (sin él, el que pregunta).

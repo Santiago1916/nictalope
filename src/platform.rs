@@ -350,17 +350,24 @@ pub fn which(name: &str) -> Option<std::path::PathBuf> {
 
 /// `curl` arguments for push notifications. The body is not passed here: it goes via stdin
 /// (`--data-binary @-`), so a body starting with `@` never makes curl upload a file.
-fn push_args(url: &str, title: &str) -> Vec<String> {
+fn push_args(url: &str, title: &str, click: Option<&str>) -> Vec<String> {
     let title = outgoing(title);
-    ["-fsS", "-m", "8", "-H", &format!("Title: {title}"), "--data-binary", "@-", "--", url].map(String::from).to_vec()
+    let mut args: Vec<String> = ["-fsS", "-m", "8", "-H", &format!("Title: {title}")].map(String::from).to_vec();
+    // ntfy opens this when the notification is tapped: the remote page, never with its token.
+    if let Some(c) = click.map(outgoing).filter(|c| c.starts_with("http://") || c.starts_with("https://")) {
+        args.extend(["-H".to_string(), format!("Click: {c}")]);
+    }
+    args.extend(["--data-binary", "@-", "--", url].map(String::from));
+    args
 }
 
 /// Sends a mobile push notification over HTTP (ntfy or any service accepting a plain-text POST). Opt-in.
-pub fn push(url: &str, title: &str, body: &str) {
+/// `click` is a link the phone opens when the notification is tapped (ntfy's `Click`).
+pub fn push_click(url: &str, title: &str, body: &str, click: Option<&str>) {
     if url.is_empty() || !url.starts_with("https://") {
         return;
     }
-    let (args, body) = (push_args(url, title), outgoing(body));
+    let (args, body) = (push_args(url, title, click), outgoing(body));
     std::thread::spawn(move || {
         use std::io::Write;
         use std::process::Stdio;
@@ -432,7 +439,7 @@ mod tests {
         let (_, args, _) = notify_command("linux", "t\x1b]0;x\x07", &format!("export KEY={key}"));
         assert!(!args[3].contains(&key), "{}", args[3]);
         assert!(!args[2].chars().any(char::is_control));
-        assert!(!push_args("https://ntfy.sh/x", &key).iter().any(|a| a.contains(&key)));
+        assert!(!push_args("https://ntfy.sh/x", &key, None).iter().any(|a| a.contains(&key)));
     }
 
     #[test]
@@ -448,10 +455,13 @@ mod tests {
 
     #[test]
     fn push_body_goes_by_stdin() {
-        let args = push_args("https://ntfy.sh/tema", "nictalope\r\nX-Evil: 1");
+        let args = push_args("https://ntfy.sh/tema", "nictalope\r\nX-Evil: 1", None);
         assert_eq!(args[4], "Title: nictalopeX-Evil: 1");
         // A `@/etc/passwd` body is never passed as an argument: curl reads the body from stdin.
         assert_eq!(&args[5..], ["--data-binary", "@-", "--", "https://ntfy.sh/tema"]);
+        let with = push_args("https://ntfy.sh/tema", "t", Some("http://100.64.0.1:7681/\r\nX-Evil: 1"));
+        assert!(with.iter().any(|a| a.starts_with("Click: http://100.64.0.1:7681/") && !a.contains('\n')));
+        assert!(!push_args("https://ntfy.sh/tema", "t", Some("javascript:alert(1)")).iter().any(|a| a.starts_with("Click")));
         assert!(!args.iter().any(|a| a == "-d"));
     }
 

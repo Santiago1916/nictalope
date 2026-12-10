@@ -286,10 +286,30 @@ fn agent_kind(args: &str) -> Option<&'static str> {
         return Some("demo");
     }
     let script = program_name(arg(args, 1));
-    // Agentes lanzados por un runtime o por un script envoltorio (`sh ~/bin/claude`).
-    let runtime = matches!(name.as_str(), "node" | "bun" | "deno" | "python" | "python3" | "sh" | "bash" | "zsh");
-    AGENTS.iter().find(|(bin, _)| name == *bin || (runtime && script == *bin)).map(|(_, kind)| *kind)
+    // Agents launched by the interpreter their package installs them with (`node …/bin/amp`).
+    let interpreter = matches!(name.as_str(), "node" | "bun" | "deno" | "python" | "python3");
+    // A shell running a script (`sh ~/bin/claude`) only counts for the long, distinctive names:
+    // `bash ~/bin/cn` is far more likely the user's own script than Continue.
+    let shell = matches!(name.as_str(), "sh" | "bash" | "zsh");
+    let (bin, kind, sub) = AGENTS.iter().find_map(|(bin, kind)| {
+        if name == *bin {
+            Some((*bin, *kind, 1))
+        } else if script == *bin && (interpreter || (shell && WRAPPABLE.contains(bin))) {
+            Some((*bin, *kind, 2))
+        } else {
+            None
+        }
+    })?;
+    // `goose` is also pressly/goose (database migrations: `goose up`, `goose status`): only the
+    // agent's interactive commands count.
+    if bin == "goose" && !matches!(arg(args, sub), "" | "session" | "run" | "web") {
+        return None;
+    }
+    Some(kind)
 }
+
+/// Agents whose names are distinctive enough to also count when a shell script wraps them.
+const WRAPPABLE: &[&str] = &["claude", "codex", "gemini", "agy", "antigravity", "opencode", "aider", "cursor-agent", "copilot"];
 
 pub const AGENTS: &[(&str, &str)] = &[
     ("claude", "claude"),
@@ -301,6 +321,66 @@ pub const AGENTS: &[(&str, &str)] = &[
     ("aider", "aider"),
     ("cursor-agent", "cursor"),
     ("copilot", "copilot"),
+    // Agents without a hook bridge: their status comes from the screen, like aider's.
+    ("amp", "amp"),
+    ("goose", "goose"),
+    ("qwen", "qwen"),
+    ("crush", "crush"),
+    ("droid", "droid"),
+    ("cline", "cline"),
+    ("kilocode", "kilocode"),
+    ("auggie", "auggie"),
+    ("kimi", "kimi"),
+    ("kiro-cli", "kiro"),
+    ("cn", "continue"),
+    ("grok", "grok"),
+    ("vibe", "vibe"),
+    ("codebuff", "codebuff"),
+    ("plandex", "plandex"),
+    ("openhands", "openhands"),
+    ("devin", "devin"),
+    ("hermes", "hermes"),
+    ("mimo", "mimo"),
+    ("openclaude", "openclaude"),
+    ("codebuddy", "codebuddy"),
+    ("commandcode", "commandcode"),
+    ("freebuff", "freebuff"),
+];
+
+/// Agents whose plain command opens an interactive session: what "New task" and the attempts
+/// offer (the installed ones), in this order. The first four have the full hook bridge.
+pub const LAUNCHABLE: &[&str] = &[
+    "claude",
+    "codex",
+    "agy",
+    "opencode",
+    "gemini",
+    "copilot",
+    "cursor-agent",
+    "amp",
+    "goose",
+    "qwen",
+    "crush",
+    "droid",
+    "cline",
+    "kilocode",
+    "auggie",
+    "kimi",
+    "kiro-cli",
+    "cn",
+    "grok",
+    "vibe",
+    "codebuff",
+    "plandex",
+    "openhands",
+    "devin",
+    "hermes",
+    "mimo",
+    "openclaude",
+    "codebuddy",
+    "commandcode",
+    "freebuff",
+    "aider",
 ];
 
 // ------------------------------------------------------------------ transcripts
@@ -617,12 +697,48 @@ mod tests {
         assert_eq!(agent_kind(&claude_win), Some("claude"));
         assert_eq!(agent_kind("Claude.exe"), Some("claude"));
         assert_eq!(agent_kind("-zsh"), None);
+        assert_eq!(agent_kind("/opt/homebrew/bin/goose session"), Some("goose"));
+        assert_eq!(agent_kind("node /usr/local/bin/amp"), Some("amp"));
+        assert_eq!(agent_kind("kiro-cli chat"), Some("kiro"));
+        assert_eq!(agent_kind("cn"), Some("continue"));
+        // Every agent offered for tasks and attempts is detected once it runs.
+        for bin in LAUNCHABLE {
+            assert!(agent_kind(bin).is_some(), "{bin} no se detecta");
+        }
         // La demo de la bienvenida cuenta como agente; nictalope a secas, no.
         assert_eq!(agent_kind("/Applications/nictalope.app/Contents/MacOS/nictalope demo-agent"), Some("demo"));
         assert_eq!(agent_kind("/Applications/nictalope.app/Contents/MacOS/nictalope"), None);
         assert_eq!(agent_kind(&["/bin/sh", "/Users/x/bin/claude"].join(&SEP.to_string())), Some("claude"));
         assert_eq!(agent_kind(&["zsh", "-l", "-i", "-c", "claude; exec zsh -l"].join(&SEP.to_string())), None);
         assert_eq!(program_name("-zsh"), "zsh");
+    }
+
+    #[test]
+    fn generic_names_only_count_when_they_are_the_agent() {
+        // antirez's `kilo` editor is not Kilo Code.
+        assert_eq!(agent_kind("kilo notes.txt"), None);
+        assert_eq!(agent_kind("node /usr/local/bin/kilocode"), Some("kilocode"));
+        // goose the agent vs pressly/goose migrations.
+        assert_eq!(agent_kind("goose"), Some("goose"));
+        assert_eq!(agent_kind("/opt/homebrew/bin/goose run -t hello"), Some("goose"));
+        assert_eq!(agent_kind("goose web"), Some("goose"));
+        assert_eq!(agent_kind("goose up"), None);
+        assert_eq!(agent_kind("goose postgres user=x dbname=y status"), None);
+        assert_eq!(agent_kind(&["goose", "create", "add_users", "sql"].join(&SEP.to_string())), None);
+        // Short names: run directly or by their package's interpreter, never through a shell script.
+        assert_eq!(agent_kind("cn"), Some("continue"));
+        assert_eq!(agent_kind("node /usr/local/bin/cn"), Some("continue"));
+        assert_eq!(agent_kind("bash /Users/x/bin/cn"), None);
+        assert_eq!(agent_kind("sh /Users/x/bin/vibe"), None);
+        assert_eq!(agent_kind("zsh /Users/x/bin/grok"), None);
+        assert_eq!(agent_kind("/Users/x/.local/bin/vibe"), Some("vibe"));
+        assert_eq!(agent_kind("bash /Users/x/bin/codex"), Some("codex"));
+        // The verified binary names, and the generic ones that are left out.
+        assert_eq!(agent_kind("node /usr/local/bin/commandcode"), Some("commandcode"));
+        assert_eq!(agent_kind("/usr/local/bin/devin"), Some("devin"));
+        for generic in ["pi", "agent", "cmd", "muse"] {
+            assert_eq!(agent_kind(generic), None, "{generic}");
+        }
     }
 
     #[test]

@@ -10,10 +10,12 @@ impl App {
         }
         let mut items = Vec::new();
         let rec_key = if self.focused_id().is_some_and(|id| self.is_recording(id)) { "act.record_stop" } else { "act.record" };
-        let actions: [(Action, &'static str); 29] = [
+        let actions: [(Action, &'static str); 31] = [
             (Action::Search, "act.search"),
             (Action::QuickSelect, "act.quick_select"),
             (Action::Review, "act.review"),
+            (Action::Ship, "act.ship"),
+            (Action::PrFeedback, "act.pr_feedback"),
             (Action::Compose, "act.compose"),
             (Action::Reader, "act.reader"),
             (Action::SendToClaude, "act.send_to_claude"),
@@ -47,6 +49,10 @@ impl App {
         for (a, key) in [(Action::Broadcast, "act.broadcast"), (Action::ProjectLayout, "act.project_layout")] {
             items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
         }
+        if self.cfg.tasks.enabled {
+            let (a, key) = (Action::NewTask, "act.new_task");
+            items.push(Item { choice: Choice::Action(a), title: t(key).into(), detail: String::new(), cat: "cat.action" });
+        }
         for (a, key) in [
             (Action::Attempts, "act.attempts"),
             (Action::CompareAttempts, "act.compare_attempts"),
@@ -69,6 +75,7 @@ impl App {
             (Action::Schedule, "act.schedule"),
             (Action::Awake, "act.awake"),
             (Action::Browser, "act.browser"),
+            (Action::DesignPick, "act.design_pick"),
             (Action::Notes, "act.notes"),
             (Action::SystemMetrics, "act.system_metrics"),
             (Action::Remote, "act.remote"),

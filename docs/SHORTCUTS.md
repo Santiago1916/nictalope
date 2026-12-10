@@ -25,9 +25,11 @@
 | Lector en markdown | `⌘⇧M` | `Ctrl+Shift+Alt+M` |
 | Línea de tiempo del agente | `⌘⇧L` | `Ctrl+Shift+Alt+L` |
 | Visor de navegador integrado | `⌘⇧I` | `Ctrl+Shift+Alt+I` |
+| Elegir un elemento del navegador para el agente | `⌘⇧C` | `Ctrl+Shift+Alt+C` |
 | Notas y checklists en markdown | `⌘⇧J` | `Ctrl+Shift+Alt+J` |
 | Mandarle a Claude la selección | `⌘⌥K` | `Ctrl+Shift+Alt+K` |
 | Mostrar los secretos tapados | `⌘⌥V` | `Ctrl+Shift+Alt+V` |
+| Nueva tarea (worktree, rama y agente) | `⌘⌥N` | `Ctrl+Shift+Alt+A` |
 | Mismo prompt a varios agentes | `⌘⇧N` | `Ctrl+Shift+Alt+N` |
 | Grabar el panel | `⌘⇧O` | `Ctrl+Shift+Alt+O` |
 | Métricas de uso | `⌘⇧U` | `Ctrl+Shift+Alt+U` |
@@ -39,4 +41,4 @@
 
 En Linux y Windows `cmd` se traduce a `Ctrl+Shift` (para que `Ctrl+letra` llegue al shell), `cmd+shift` y `cmd+alt` suman `Alt`, `Ctrl+C` copia si hay selección y si no interrumpe, y `Ctrl+Shift+C` / `Ctrl+Shift+V` copian y pegan. En macOS `⌘←`/`⌘→` van al inicio/fin de línea y `⌘⌫` borra la línea.
 
-Todos se personalizan en `[keys]` (también las acciones sin atajo de fábrica: `broadcast`, `project_layout`, `share`, `compare_attempts`, `sweep_attempts`, `checkpoints`, `quick_terminal`, `schedule` y `awake`). En teclado español `⌥` escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: `⌥←`/`⌥→` saltan palabras igual.
+Todos se personalizan en `[keys]` (también las acciones sin atajo de fábrica: `broadcast`, `project_layout`, `share`, `compare_attempts`, `sweep_attempts`, `checkpoints`, `quick_terminal`, `schedule`, `awake` y `ship`: commit, push y PR). En teclado español `⌥` escribe `@ # | [ ]`, por eso `option_as_alt` viene apagado: `⌥←`/`⌥→` saltan palabras igual.

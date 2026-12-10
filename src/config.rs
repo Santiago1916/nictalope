@@ -60,6 +60,12 @@ pub struct Config {
     pub budget: crate::budget::BudgetConfig,
     /// Verificar al terminar el turno (`[verify] enabled`): el comando lo declara cada repo. Ver verify.rs.
     pub verify: crate::verify::VerifyConfig,
+    /// Commit, push y PR desde la revisión (`[review]`). Ver ship.rs.
+    pub review: crate::ship::ReviewConfig,
+    /// Tareas: un worktree con su rama y su agente (`[tasks]`). Ver tasks.rs.
+    pub tasks: crate::tasks::TasksConfig,
+    /// Disparadores (`[triggers]`): issues etiquetados, webhook local y CI en rojo. Ver triggers.rs.
+    pub triggers: crate::triggers::TriggersConfig,
     /// Imágenes en la terminal (protocolo gráfico de kitty y sixel). Ver graphics.rs.
     pub images: crate::graphics::ImagesConfig,
     /// Daemon dueño de los PTY: los procesos sobreviven al cierre de la ventana. Ver daemon.rs.
@@ -90,6 +96,8 @@ pub struct Profile {
     pub github_user: Option<String>,
     pub git_name: Option<String>,
     pub git_email: Option<String>,
+    /// Carpeta de Codex de esta cuenta (`CODEX_HOME`); cada carpeta es un login distinto.
+    pub codex_home: Option<String>,
     /// Carpetas donde este perfil se elige solo.
     pub paths: Vec<String>,
     /// Variables de entorno extra.
@@ -195,6 +203,9 @@ impl Default for ClaudeIntegration {
 pub struct PushConfig {
     pub enabled: bool,
     pub url: String,
+    /// Tapping the notice opens the remote page (`[remote]`): the link sends its LAN or Tailscale
+    /// address and port (never the token) to the push service. Off by default.
+    pub click: bool,
 }
 
 /// [cauce](https://github.com/ingeniomaps/cauce): planificación verificable para agentes.
@@ -422,6 +433,9 @@ impl Default for Config {
             notify: crate::osc_notify::NotifyConfig::default(),
             budget: crate::budget::BudgetConfig::default(),
             verify: crate::verify::VerifyConfig::default(),
+            review: crate::ship::ReviewConfig::default(),
+            tasks: crate::tasks::TasksConfig::default(),
+            triggers: crate::triggers::TriggersConfig::default(),
             images: crate::graphics::ImagesConfig::default(),
             daemon: crate::daemon::DaemonConfig::default(),
             browser: crate::browser::BrowserConfig::default(),
@@ -529,7 +543,7 @@ impl Default for TerminalConfig {
 /// Atajos por defecto. El archivo de config los sobrescribe uno a uno.
 /// Atajos que cambian fuera de macOS, donde `cmd` es Ctrl+Shift y `cmd+shift`/`cmd+alt` son ambos
 /// Ctrl+Shift+Alt: ⌘⌥T (tema) chocaría con ⌘⇧T (nueva pestaña con Claude).
-pub const NON_MAC_KEYS: &[(&str, &str)] = &[("next_theme", "cmd+alt+y")];
+pub const NON_MAC_KEYS: &[(&str, &str)] = &[("next_theme", "cmd+alt+y"), ("new_task", "cmd+alt+a")];
 
 /// Los atajos de fábrica para macOS (`mac = true`) o para Linux y Windows.
 pub fn default_keys(mac: bool) -> Vec<(&'static str, &'static str)> {
@@ -577,12 +591,16 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("metrics", "cmd+shift+u"),
     // Mismo prompt a varios agentes, cada uno en su worktree, para comparar y quedarse con uno.
     ("attempts", "cmd+shift+n"),
+    // Nueva tarea: un worktree con su rama y su agente, desde un nombre o un issue de GitHub.
+    ("new_task", "cmd+alt+n"),
     // Mostrar unos segundos los secretos tapados en pantalla.
     ("reveal_secrets", "cmd+alt+v"),
     // Grabadora de vuelo: la línea de tiempo de lo que hizo el agente del panel.
     ("flight", "cmd+shift+l"),
     // Visor integrado por CDP (Playwright headless y puertos locales) y panel de Notas.
     ("browser", "cmd+shift+i"),
+    // Elegir un elemento de la página del visor y mandárselo al agente con lo que hay que cambiar.
+    ("design_pick", "cmd+shift+c"),
     ("notes", "cmd+shift+j"),
     // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘⌥, abre config.toml).
     ("settings", "cmd+,"),
@@ -835,6 +853,7 @@ opencode = true
 [integrations.push]
 enabled = false
 url = ""                        # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
+click = false                   # true = tocar el aviso abre el remoto; manda su IP:puerto (sin el token) al servicio
 
 # Panel de métricas (⌘⇧U): lee los transcripts de Claude Code de ~/.claude y de la carpeta de cada perfil.
 # [metrics]
@@ -917,6 +936,8 @@ input = false                   # true = graba también lo que tecleas (cuidado:
 enabled = true
 read_other_panes = false        # true = `read-screen --pane ID` de un panel que no es el tuyo (ni abriste tú)
 send_other_panes = false        # true = `send --pane ID` a un panel que no es el tuyo (ni abriste tú)
+create_tasks = false            # true = `nictalope task new` (un agente coordinador crea tareas; cada panel pide permiso)
+mcp = false                     # true = Claude y Codex reciben el servidor `nictalope mcp` con estas mismas acciones
 
 # Marcas de prompt (OSC 133) en zsh y bash, sin tocar tu ~/.zshrc: ⌘↑/⌘↓ saltan entre prompts,
 # ⌘⇧G copia la salida del último comando y clic derecho copia la del comando de abajo del ratón.
@@ -1024,6 +1045,38 @@ timeout_secs = 180              # corta un oneshot que tarde más que esto
 [verify]
 enabled = true
 
+# Revisión (⌘⇧R): el botón «Commit…» elige archivos, escribe el mensaje y hace commit, push y el PR
+# (`gh pr create`, con la plantilla del repo), mostrando antes los comandos exactos. Corre con la
+# identidad de git y la cuenta de `gh` del perfil del panel. Sin `gh` no aparece la opción del PR.
+[review]
+ship = true
+pr_draft = false                # los PR nuevos nacen en borrador
+
+# Tareas (⌘⌥N, ⌘P › «Nueva tarea…» o «＋ Tarea» en el sidebar): cada una es un worktree con su rama y su
+# agente, desde un nombre o un issue de GitHub (con `gh`). Viven en el sidebar con su estado, el diff,
+# el PR y su CI y sus puertos, sobreviven al cierre de la app y, cuando el PR se fusiona, ofrecen
+# archivarlas (borra el worktree y la rama local, siempre con confirmación).
+[tasks]
+enabled = true
+branch_prefix = "feat/"         # rama: feat/<nombre>, o feat/<n.º>-<título> desde un issue
+dir = ""                        # vacío: <repo>-tareas al lado del repo
+agent = "claude"                # el agente con que nace cada tarea (si está instalado)
+copy = [".env", ".env.local"]   # archivos ignorados que se copian del repo al worktree nuevo
+watch_merged = true             # preguntarle a GitHub (`gh pr view`) si el PR de cada tarea se fusionó
+
+# Disparadores: trabajo que llega solo y queda como propuesta en el sidebar (nunca arranca un agente
+# por su cuenta). Issues con una etiqueta (con `gh`), el CI en rojo del PR de una tarea, y un webhook
+# local en 127.0.0.1 para reenviar avisos de Slack, Sentry o lo que quieras.
+[triggers]
+enabled = false
+poll_mins = 10                  # cada cuánto se miran los issues
+ci_failed = true                # proponer mandarle al agente los checks en rojo del PR de su tarea
+webhook_port = 0                # 0 = sin webhook; si no, POST http://127.0.0.1:<puerto>/task
+webhook_token = ""              # Authorization: Bearer <token> (16+ caracteres; mejor secret:nombre)
+# [[triggers.issues]]
+# repo = "~/src/tienda"
+# label = "agente"
+
 # Visor integrado por CDP (⌘⇧I): cuando un agente usa Playwright MCP en modo headless, muestra la
 # página en un panel dividido sin abrir ventanas externas; también sirve para localhost, test --ui y show-report.
 [browser]
@@ -1031,6 +1084,9 @@ enabled = true
 auto_open = true
 dock = "right"                  # right | bottom
 size = 540.0
+# «Elegir» (⌘⇧C; fuera de macOS Ctrl+Shift+Alt+C): clic en un elemento de la página y se le manda al
+# agente su selector, HTML recortado, estilos y una captura, con lo que escribas que hay que cambiar.
+design_mode = true
 
 # Notas en Markdown (⌘⇧J): procesos, checklists (- [ ]) y bloques de comandos por proyecto o generales.
 [notes]
@@ -1106,12 +1162,16 @@ stt_cmd = ""                    # comando propio de voz a texto (imprime la tran
 # copy_last_output = "cmd+shift+g"   # copiar la salida del último comando
 # share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
 # metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
+# ship = ""                      # sin atajo de fábrica: commit, push y PR (también «Commit…» en la revisión)
+# pr_feedback = ""               # sin atajo de fábrica: comentarios del PR y checks en rojo al agente
+# new_task = "cmd+alt+n"         # fuera de macOS, "cmd+alt+a" (Ctrl+Shift+Alt+A): nueva tarea desde un nombre o un issue
 # attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
 # sweep_attempts = ""            # sin atajo de fábrica: quitar intentos viejos (con los comandos a la vista)
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
 # browser = "cmd+shift+i"        # visor integrado por CDP (Playwright headless y localhost)
+# design_pick = "cmd+shift+c"    # elegir un elemento del visor para el agente (fuera de macOS, Ctrl+Shift+Alt+C)
 # notes = "cmd+shift+j"          # notas y checklists de procesos (del proyecto y generales)
 # system_metrics = ""            # sin atajo de fábrica: panel lateral de RAM, CPU, disco y tiempos
 # checkpoints = ""               # sin atajo de fábrica: puntos de control del panel (ver y restaurar)
@@ -1229,6 +1289,9 @@ mod tests {
         assert_eq!(cfg.notify, d.notify);
         assert_eq!(cfg.budget, d.budget);
         assert_eq!(cfg.verify, d.verify);
+        assert_eq!(cfg.review, d.review);
+        assert_eq!(cfg.tasks, d.tasks);
+        assert_eq!(cfg.triggers, d.triggers);
         assert_eq!(cfg.checkpoints, d.checkpoints);
         assert_eq!(cfg.images.enabled, d.images.enabled);
         assert_eq!(cfg.images.max_mib, d.images.max_mib);
@@ -1243,6 +1306,10 @@ mod tests {
         assert!(!d.integrations.cauce.enabled);
         assert_eq!(cfg.system_metrics.enabled, d.system_metrics.enabled);
         assert_eq!(cfg.system_metrics.width, d.system_metrics.width);
+        assert_eq!(cfg.integrations.push.click, d.integrations.push.click);
+        assert!(!d.integrations.push.click);
+        let click: super::Config = toml::from_str("[integrations.push]\nenabled = true\nclick = true\n").unwrap();
+        assert!(click.integrations.push.click && click.integrations.push.url.is_empty());
         assert_eq!(cfg.remote.enabled, d.remote.enabled);
         assert!(!d.remote.enabled);
         assert_eq!(cfg.remote.bind, d.remote.bind);

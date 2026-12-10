@@ -892,6 +892,10 @@ impl App {
             k.toggle_hint(ui, t("settings.api_read_hint"));
             k.toggle(ui, &mut s.opts.api_send_other, t("settings.api_send"), None);
             k.toggle_hint(ui, t("settings.api_send_hint"));
+            k.toggle(ui, &mut s.opts.api_create_tasks, t("settings.api_tasks"), None);
+            k.toggle_hint(ui, t("settings.api_tasks_hint"));
+            k.toggle(ui, &mut s.opts.api_mcp, t("settings.api_mcp"), None);
+            k.toggle_hint(ui, t("settings.api_mcp_hint"));
         });
 
         head(ui, "settings.secrets");
