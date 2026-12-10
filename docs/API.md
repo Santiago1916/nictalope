@@ -119,11 +119,15 @@ el agente detectado en el panel (`claude`, `codex`, `agy`, `opencode`…) o `nul
 Un agente coordinador puede crear [tareas](FEATURES.md): cada una es un worktree con su rama y un agente que
 arranca ahí, con `--prompt` como primer mensaje. Viene **apagado** (`[api] create_tasks = false`). Encendido, la
 primera tarea que pide cada panel la confirma la persona en la app («Crear», «Crear y no volver a preguntar a este
-panel» o «Rechazar»); mientras tanto el pedido responde `{"pending": "..."}`.
+panel» o «Rechazar»). Un panel de confianza puede crear hasta 5 tareas cada 10 minutos; después vuelve a preguntar.
+
+`task new` responde enseguida `{"pending": "...", "request": N}`: el worktree se crea aparte (un checkout grande
+tarda y no debe congelar la ventana). `task list` la muestra como `pending` hasta que existe, y entonces con su `id`,
+su `pane` y su rama. `--base` tiene que ser un commit o una rama que exista y no puede empezar con `-`.
 
 ```sh
 $ nictalope task new Arreglar el carrito vacío --agent codex --prompt "Corrige el total con la lista vacía y agrega el test"
-{"id": 1765300000, "pane": 7, "branch": "feat/arreglar-el-carrito-vacio", "path": "/src/tienda-tareas/arreglar-el-carrito-vacio"}
+{"pending": "creando la tarea: mira `nictalope task list` en un rato", "request": 1765300000}
 $ nictalope task list
 1765300000  Arreglar el carrito vacío  [working]  feat/arreglar-el-carrito-vacio  ·  panel 7  ·  +12 −3
 ```
@@ -249,7 +253,7 @@ de pedido y una línea JSON de respuesta.
 | `read-screen` | `target`, `lines`                                              | `{"text": "..."}`                                |
 | `notify`      | `title`, `body`                                                | `null`                                           |
 | `list`        | —                                                              | `{"panes": [...]}`                               |
-| `task-new`    | `title`, `base`, `agent`, `prompt`                              | `{"id", "pane", "branch", "path"}` o `{"pending": "..."}` |
+| `task-new`    | `title`, `base`, `agent`, `prompt`                              | `{"pending": "...", "request": N}` (sigue en `task-list`) |
 | `task-list`   | `all`                                                          | `{"tasks": [...]}`                               |
 
 Respuesta: `{"ok": true, "result": ...}` o `{"ok": false, "error": "..."}`. El panel que pregunta es el dueño del
