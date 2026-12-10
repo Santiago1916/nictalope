@@ -141,7 +141,11 @@ nictalope send --pane 5 --enter "npm test"    # type text and press Enter
 nictalope read-screen --pane 5 --lines 100    # read screen and scrollback as plain text
 nictalope notify "Done" "tests pass"          # system notification
 nictalope list --json                         # list open panes
+nictalope task new "Fix the login" --prompt "…"   # a task with its own worktree and agent
+nictalope wait --pane 7                       # wait for that agent to end its turn
 ```
+
+A coordinating agent can split work into tasks (`[api] create_tasks`; you confirm each pane's first one) and follow them with `task list` and `wait`. The same is available as MCP tools through `nictalope mcp` (`[api] mcp = true` hands it to Claude and Codex).
 
 Traffic stays on localhost (`127.0.0.1`) and **every pane gets its own token** on launch (revoked when closed), so no pane can impersonate another. Reading or typing into other panes is off by default (`read_other_panes = false`, `send_other_panes = false`; child panes created by that same pane via `nictalope split` count as its own) and can be changed in **⚙ Settings › Privacy** or `[api]`. Details in [docs/API.md](API.md).
 

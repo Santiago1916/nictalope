@@ -104,6 +104,16 @@ impl App {
                 Ok(Value::Null)
             }
             Request::List => Ok(json!({"panes": self.api_list(caller)})),
+            Request::TaskNew { title, base, agent, prompt } => {
+                if !self.cfg.api.create_tasks {
+                    return Err("crear tareas desde un agente está apagado en el config ([api] create_tasks = false)".into());
+                }
+                if self.budget_holds(caller) {
+                    return Err("el panel está sin presupuesto: no puede abrir otra tarea".into());
+                }
+                self.api_task_new(caller, crate::app::tasks_view::ApiTask { title, base, agent, prompt })
+            }
+            Request::TaskList { all } => Ok(json!({"tasks": self.api_task_list(caller, all)})),
         }
     }
 
