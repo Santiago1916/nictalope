@@ -340,6 +340,7 @@ impl App {
     /// - `page:X:Y`, `pagedbl:X:Y`, `pagetriple:X:Y`: uno, dos o tres clics.
     /// - `down:X:Y`, `move:X:Y`, `up:X:Y`; `drag:X1:Y1:X2:Y2` (fuera de la página también vale).
     /// - `text:abc` (cada letra con su tecla), `key:shift+left`, `key:cmd+a`, `paste:texto`, `wait:MS`.
+    /// - `pick`: el botón «Elegir» (elegir un elemento con el próximo clic).
     fn dev_browser(&mut self, t: Duration) {
         if self.dev.browser_steps.is_none() {
             let Ok(spec) = std::env::var("NICTALOPE_DEMO_BROWSER") else { return };
@@ -368,6 +369,7 @@ impl App {
         let mut events = Vec::new();
         match kind {
             "wait" => self.dev.browser_next = t + Duration::from_millis(nums.first().copied().unwrap_or(500.0) as u64),
+            "pick" => self.design_pick_toggle(),
             "page" | "pagedbl" | "pagetriple" | "down" | "move" | "up" => {
                 // Sin cuadro todavía: el paso espera.
                 let Some(pos) = at(0) else {

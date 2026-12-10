@@ -25,6 +25,7 @@
 | Markdown reader | `⌘⇧M` | `Ctrl+Shift+Alt+M` |
 | Agent timeline | `⌘⇧L` | `Ctrl+Shift+Alt+L` |
 | Embedded browser | `⌘⇧I` | `Ctrl+Shift+Alt+I` |
+| Pick a browser element for the agent | `⌘⇧C` | `Ctrl+Shift+Alt+C` |
 | Markdown notes & checklists | `⌘⇧J` | `Ctrl+Shift+Alt+J` |
 | Send selection to Claude | `⌘⌥K` | `Ctrl+Shift+Alt+K` |
 | Reveal masked secrets | `⌘⌥V` | `Ctrl+Shift+Alt+V` |

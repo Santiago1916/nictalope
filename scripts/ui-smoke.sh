@@ -66,6 +66,9 @@ BROWSER_BOTTOM="[browser]\ndock = 'bottom'"
 # La página fija de navegador-formulario (form.html, más abajo), en píxeles CSS: el nombre, Tab al
 # correo, doble clic en «palabra» y Enviar, que abre un confirm(); la captura muestra el diálogo encima.
 FORM_STEPS="page:140:42,text:Ana,key:tab,text:ana@ejemplo.dev,pagedbl:130:160,page:60:205"
+# navegador-elemento: «Elegir» sobre la misma página, el puntero encima de Enviar (resaltado), clic y lo
+# que hay que cambiar; la captura muestra la tarjeta con el elemento.
+PICK_STEPS="pick,move:60:205,wait:700,page:60:205,wait:1500,text:Que sea azul"
 ALL_PETS="[pet]\nkinds = ['buho', 'gato', 'zorro', 'fantasma', 'robot', 'perro', 'pinguino', 'rana', 'pulpo', 'capibara', 'ajolote', 'mapache', 'dragon', 'conejo', 'panda', 'tortuga', 'abeja']"
 SCENARIOS=(
     "arranque|Arranque con un panel y texto|"
@@ -88,6 +91,7 @@ SCENARIOS=(
     "abajo-notas|Navegador acoplado abajo y Notas|$DOCK=ctrl+alt+b,ctrl+alt+n|$BROWSER_BOTTOM"
     "abajo-sys|Navegador acoplado abajo y Métricas de sistema|$DOCK=ctrl+alt+b,ctrl+alt+m|$BROWSER_BOTTOM"
     "navegador-formulario|Navegador: clic, texto, Tab, doble clic y el confirm() de la página|NICTALOPE_DEMO_ACTION=browser:@FORM@;NICTALOPE_DEMO_ACTION_MS=1500;NICTALOPE_DEMO_BROWSER_MS=3500;NICTALOPE_DEMO_BROWSER=$FORM_STEPS;NICTALOPE_SHOT_DELAY_MS=9000"
+    "navegador-elemento|Navegador: Elegir un elemento (resaltado, clic y la tarjeta para el agente)|NICTALOPE_DEMO_ACTION=browser:@FORM@;NICTALOPE_DEMO_ACTION_MS=1500;NICTALOPE_DEMO_BROWSER_MS=3500;NICTALOPE_DEMO_BROWSER=$PICK_STEPS;NICTALOPE_SHOT_DELAY_MS=10000"
 )
 if [[ $LIST == 1 ]]; then
     for s in "${SCENARIOS[@]}"; do IFS='|' read -r n d _ <<<"$s"; printf '%-22s %s\n' "$n" "$d"; done

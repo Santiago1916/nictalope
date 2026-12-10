@@ -583,6 +583,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("flight", "cmd+shift+l"),
     // Visor integrado por CDP (Playwright headless y puertos locales) y panel de Notas.
     ("browser", "cmd+shift+i"),
+    // Elegir un elemento de la página del visor y mandárselo al agente con lo que hay que cambiar.
+    ("design_pick", "cmd+shift+c"),
     ("notes", "cmd+shift+j"),
     // Panel de Ajustes: diseños, colores, mascota y transparencia (⌘⌥, abre config.toml).
     ("settings", "cmd+,"),
@@ -1031,6 +1033,9 @@ enabled = true
 auto_open = true
 dock = "right"                  # right | bottom
 size = 540.0
+# «Elegir» (⌘⇧C; fuera de macOS Ctrl+Shift+Alt+C): clic en un elemento de la página y se le manda al
+# agente su selector, HTML recortado, estilos y una captura, con lo que escribas que hay que cambiar.
+design_mode = true
 
 # Notas en Markdown (⌘⇧J): procesos, checklists (- [ ]) y bloques de comandos por proyecto o generales.
 [notes]
@@ -1112,6 +1117,7 @@ stt_cmd = ""                    # comando propio de voz a texto (imprime la tran
 # reveal_secrets = "cmd+alt+v"   # mostrar unos segundos los secretos tapados (también ⌘ + clic sobre uno)
 # flight = "cmd+shift+l"         # línea de tiempo del agente: trabajo, esperas, herramientas y tokens
 # browser = "cmd+shift+i"        # visor integrado por CDP (Playwright headless y localhost)
+# design_pick = "cmd+shift+c"    # elegir un elemento del visor para el agente (fuera de macOS, Ctrl+Shift+Alt+C)
 # notes = "cmd+shift+j"          # notas y checklists de procesos (del proyecto y generales)
 # system_metrics = ""            # sin atajo de fábrica: panel lateral de RAM, CPU, disco y tiempos
 # checkpoints = ""               # sin atajo de fábrica: puntos de control del panel (ver y restaurar)

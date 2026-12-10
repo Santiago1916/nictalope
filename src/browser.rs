@@ -27,6 +27,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tungstenite::Message;
 
+use crate::design_pick::{self, Picked, Reply};
 use crate::layout::PaneId;
 use crate::waker::Waker;
 
@@ -58,11 +59,14 @@ pub struct BrowserConfig {
     pub dock: String,
     /// Ancho (o alto si va abajo) inicial del panel dividido.
     pub size: f32,
+    /// «Elegir elemento» (⌘⇧C): clic en un elemento de la página y mandárselo al agente con lo que
+    /// hay que cambiar. Ver design_pick.rs.
+    pub design_mode: bool,
 }
 
 impl Default for BrowserConfig {
     fn default() -> Self {
-        Self { enabled: true, auto_open: true, dock: "right".into(), size: 540.0 }
+        Self { enabled: true, auto_open: true, dock: "right".into(), size: 540.0, design_mode: true }
     }
 }
 
@@ -134,11 +138,19 @@ pub struct Shared {
     pub dialog: Option<JsDialog>,
     /// Lo seleccionado en la página tras un ⌘C/⌘X, para el portapapeles.
     pub copied: Option<String>,
+    /// El elemento elegido con [`Cmd::PickAt`], o la clave i18n de por qué no se pudo.
+    pub picked: Option<Result<Picked, &'static str>>,
 }
 
 impl Default for Shared {
     fn default() -> Self {
-        Self { status: StatusSnap { connecting: true, ..Default::default() }, frame: None, dialog: None, copied: None }
+        Self {
+            status: StatusSnap { connecting: true, ..Default::default() },
+            frame: None,
+            dialog: None,
+            copied: None,
+            picked: None,
+        }
     }
 }
 
@@ -263,6 +275,12 @@ pub enum Cmd {
         accept: bool,
         prompt: Option<String>,
     },
+    /// Modo de elegir un elemento («Design Mode»): el puntero resalta en vez de llegar a la página.
+    PickMode(bool),
+    /// El puntero en (x, y) de la página (píxeles CSS) con el modo de elegir encendido.
+    PickHover(f32, f32),
+    /// Elegir el elemento en (x, y): el resultado queda en [`Shared::picked`].
+    PickAt(f32, f32),
 }
 
 pub enum Source {
@@ -663,6 +681,15 @@ fn session_loop(
     // only after it): this is what caps an idle animation at ~30 frames per second.
     let mut pending_ack: Option<(i64, Instant)> = None;
     let mut copy_req: Option<u64> = None;
+    // Elegir un elemento: el modo pedido y la secuencia de CDP en curso.
+    let mut pick = design_pick::Flow::default();
+    let mut pick_mode = false;
+    let set_picked = |r: Result<Picked, &'static str>| {
+        if let Ok(mut s) = shared.lock() {
+            s.picked = Some(r);
+        }
+        wake();
+    };
     let mut dialog_seq: u64 = 0;
     let set_dialog = |d: Option<JsDialog>| {
         if let Ok(mut s) = shared.lock()
@@ -793,6 +820,29 @@ fn session_loop(
                     }
                     set_dialog(None);
                 }
+                Cmd::PickMode(on) => {
+                    pick_mode = on;
+                    if let Some(sock) = ws.as_mut() {
+                        let mut send = |m: &str, p: Value| send_cdp(sock, &mut next_id, m, p);
+                        if on {
+                            pick.begin(&mut send);
+                        } else {
+                            pick.end(&mut send);
+                        }
+                    }
+                }
+                Cmd::PickHover(x, y) => {
+                    if let Some(sock) = ws.as_mut() {
+                        pick.hover(x, y, &mut |m: &str, p: Value| send_cdp(sock, &mut next_id, m, p));
+                    }
+                }
+                Cmd::PickAt(x, y) => {
+                    pick_mode = false;
+                    match ws.as_mut() {
+                        Some(sock) => pick.pick_at(x, y, &mut |m: &str, p: Value| send_cdp(sock, &mut next_id, m, p)),
+                        None => set_picked(Err("browser.pick_failed")),
+                    }
+                }
             }
         }
 
@@ -816,10 +866,16 @@ fn session_loop(
                         pending_ack = None;
                         copy_req = None;
                         set_dialog(None);
+                        if pick.reset() {
+                            set_picked(Err("browser.pick_failed"));
+                        }
                         if let Some(sock) = ws.as_mut() {
                             connected_tab = Some(tab.id.clone());
                             desired_tab = Some(tab.id.clone());
                             send_cdp(sock, &mut next_id, "Page.enable", json!({}));
+                            if pick_mode {
+                                pick.begin(&mut |m: &str, p: Value| send_cdp(sock, &mut next_id, m, p));
+                            }
                             // Una pestaña tapada por otra no manda cuadros. Solo en el navegador propio:
                             // al de un agente no se le cambia la pestaña visible.
                             if is_managed {
@@ -855,6 +911,9 @@ fn session_loop(
                     connected_tab = None;
                     pending_ack = None;
                     set_dialog(None);
+                    if pick.reset() {
+                        set_picked(Err("browser.pick_failed"));
+                    }
                     if let Ok(mut s) = shared.lock() {
                         s.status.connecting = true;
                     }
@@ -893,6 +952,17 @@ fn session_loop(
                                 drop(s);
                                 wake();
                             }
+                            continue;
+                        }
+                        if let Some(id) = v.get("id").and_then(Value::as_u64) {
+                            let mut send = |m: &str, p: Value| send_cdp(sock, &mut next_id, m, p);
+                            if let Reply::Done(r) = pick.on_reply(id, &v, &mut send, &design_pick::save_shot) {
+                                set_picked(r);
+                                // La captura con `clip` mueve la vista un momento y el screencast se queda
+                                // con ese cuadro: se reinicia para que llegue uno nuevo.
+                                applied_viewport = None;
+                            }
+                            // Una respuesta no trae `method`: no hay nada más que mirar.
                             continue;
                         }
                         match v.get("method").and_then(Value::as_str) {
@@ -977,6 +1047,9 @@ fn session_loop(
                 connected_tab = None;
                 pending_ack = None;
                 set_dialog(None);
+                if pick.reset() {
+                    set_picked(Err("browser.pick_failed"));
+                }
             }
         } else {
             std::thread::sleep(Duration::from_millis(80));
@@ -1566,6 +1639,47 @@ mod tests {
     fn alive(pid: i32) -> bool {
         // SAFETY: signal 0 only checks that the process exists.
         unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// «Elegir elemento» contra un navegador de verdad: `cargo test -- --ignored picks_an_element`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "necesita Chrome, Chromium, Brave o Edge"]
+    fn picks_an_element_in_a_real_browser() {
+        let dir = std::env::temp_dir().join(format!("nictalope-pick-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("p.html");
+        let html = "<!doctype html><style>body { margin: 0 } #b { position: absolute; left: 20px; top: 30px; \
+                    width: 120px; height: 40px; color: rgb(255, 0, 0) }</style><button id=b>Enviar</button>";
+        std::fs::write(&page, html).unwrap();
+        let s = Session::spawn(Source::Managed { initial_url: format!("file://{}", page.display()) }, 1.0, crate::waker::noop());
+        let wait = |what: &str, done: &dyn Fn(&Shared) -> bool| {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(20) {
+                if s.shared.lock().is_ok_and(|g| done(&g)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("timed out waiting for {what}");
+        };
+        wait("the page", &|g| g.frame.is_some() && g.status.current_url.starts_with("file:"));
+        std::thread::sleep(Duration::from_millis(500));
+        s.send(Cmd::PickMode(true));
+        s.send(Cmd::PickHover(60.0, 50.0));
+        s.send(Cmd::PickAt(60.0, 50.0));
+        wait("the element", &|g| g.picked.is_some());
+        let picked = s.shared.lock().unwrap().picked.take().unwrap().expect("an element");
+        s.shutdown();
+        assert_eq!((picked.selector.as_str(), picked.tag.as_str(), picked.text.as_str()), ("#b", "button", "Enviar"));
+        assert_eq!((picked.rect.w, picked.rect.h), (120.0, 40.0));
+        assert!(picked.styles.iter().any(|(k, v)| k == "color" && v == "rgb(255, 0, 0)"), "{:?}", picked.styles);
+        let shot = picked.shot.expect("a screenshot");
+        let png = std::fs::read(&shot).unwrap();
+        let _ = std::fs::remove_file(&shot);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (w, h, _) = decode_png_rgba(&png).unwrap();
+        assert_eq!((w, h), (136, 56), "the button with an 8 px margin");
     }
 
     #[cfg(unix)]

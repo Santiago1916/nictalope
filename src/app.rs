@@ -1532,6 +1532,7 @@ impl App {
             Action::Schedule => self.toggle_schedule(),
             Action::Awake => self.awake_cycle(),
             Action::Browser => self.toggle_browser(),
+            Action::DesignPick => self.design_pick_toggle(),
             Action::Notes => self.toggle_notes(),
             Action::SystemMetrics => self.with_features(|fs, cx| fs.sysmetrics.toggle(cx)),
             Action::Remote => self.features.remote.toggle_modal(),
