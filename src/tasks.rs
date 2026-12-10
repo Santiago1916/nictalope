@@ -334,7 +334,9 @@ mod tests {
         let dir = std::env::temp_dir();
         let t = task(Path::new("/r"), &dir);
         let shown: Vec<String> = archive_plan(&t, true, false).iter().map(GitCmd::display).collect();
-        assert_eq!(shown, vec![format!("git -C /r worktree remove --force {}", dir.display())]);
+        // The path is quoted the way the platform needs (Windows paths carry `\`).
+        let remove = GitCmd::new(Path::new("/r"), &["worktree", "remove", "--force", &dir.to_string_lossy()]);
+        assert_eq!(shown, vec![remove.display()]);
         let gone = task(Path::new("/r"), Path::new("/no/existe"));
         assert_eq!(archive_plan(&gone, false, false)[0].display(), "git -C /r worktree prune");
     }
@@ -394,12 +396,15 @@ mod tests {
             ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
         review::git(&repo, &["add", ".gitignore"]).unwrap();
         review::git(&repo, &[&commit[..], &["commit", "-q", "-m", "base"]].concat()).unwrap();
-        let repo = repo.canonicalize().unwrap();
-        assert_eq!(main_repo(&repo), Some(repo.clone()));
+        // git prints `C:/…` on Windows and can't take a `\\?\` path: hand it the plain path and
+        // compare canonical ones.
+        let canon = |p: &Path| p.canonicalize().unwrap();
+        let repo_c = canon(&repo);
+        assert_eq!(main_repo(&repo).map(|p| canon(&p)), Some(repo_c.clone()));
         let path = tasks_dir(&repo, "").join("carrito");
         let copied = create(&repo, &path, "feat/carrito", "main", &[".env".into()]).unwrap();
         assert_eq!(copied, vec![".env".to_string()]);
-        assert_eq!(main_repo(&path).map(|p| p.canonicalize().unwrap()), Some(repo.clone()));
+        assert_eq!(main_repo(&path).map(|p| canon(&p)), Some(repo_c.clone()));
         std::fs::write(path.join("a.rs"), "fn a() {}\n").unwrap();
         let t = Task { path: path.clone(), branch: "feat/carrito".into(), ..task(&repo, &path) };
         assert_eq!(summary(&t), Some(Summary { files: 1, added: 0, removed: 0 }));
