@@ -33,10 +33,13 @@ name = "Work"
 color = "#7aa2d9"
 claude_config_dir = "~/.claude-work"   # run /login inside Claude the first time
 github_user = "your-work-user"
+codex_home = "~/.codex-work"             # optional: another Codex account (CODEX_HOME)
 paths = ["~/Documents/Working"]
 ```
 
 “New session” asks which profile to launch with, and folders matching `paths` pick theirs automatically—isolating `CLAUDE_CONFIG_DIR`, the `gh` token, and git identity per pane without touching your global system account.
+
+Each profile remembers the last 5-hour and 7-day quota its panes reported (`profile_quotas.json` in the data folder), and "New session" shows it next to its name, in orange from 80 %. Right-click a card › **Open with another profile** opens the same folder and agent with another account, as a new session: the conversation does not move, since its transcript lives with the account.
 
 ## Commit, push and PR from the review
 
@@ -61,6 +64,38 @@ watch_merged = true             # ask GitHub (`gh pr view`) whether each task's 
 ```
 
 Tasks are saved in `tasks.json` (data folder, `0600`). A pane working inside a task's folder is that task's pane, so a restored session links it again. `copy` only takes relative paths inside the repo and never overwrites a file already in the worktree. Issues and the merged-PR check use `gh` with the account of the task folder's profile; without `gh`, tasks are made from a name and archived by hand.
+
+## Triggers
+
+Work that arrives on its own becomes a **proposal** in the sidebar ("Work arrived"): "Create task…" opens "New task" already filled in, and you confirm it. It never starts an agent by itself.
+
+```toml
+[triggers]
+enabled = false
+poll_mins = 10                  # how often issues are checked
+ci_failed = true                # propose sending a task's red PR checks to its agent
+webhook_port = 0                # 0 = no webhook; otherwise POST http://127.0.0.1:<port>/task
+webhook_token = "secret:nictalope-webhook"   # Authorization: Bearer <token>, 16+ characters
+
+[[triggers.issues]]
+repo = "~/src/shop"
+label = "agent"
+```
+
+- **Issues:** every `poll_mins`, `gh issue list --label` in each `[[triggers.issues]]` repo (with that folder's profile account). The first round only records what is there: what arrives later is proposed.
+- **Red CI:** when a task's PR goes red, the proposal opens "From the PR…" to send the checks to its agent.
+- **Local webhook:** listens on `127.0.0.1` only. A `POST /task` with `{"title": "…", "body": "…", "repo": "shop"}` and the token proposes a task (`body` is the first prompt; `repo` is the name or path of a watched repo or one with tasks). For Slack or Sentry, a forwarder running on your machine. Bodies up to 64 KiB and 20 pending proposals at once.
+
+## Phone notices
+
+```toml
+[integrations.push]
+enabled = false
+url = ""            # e.g. "https://ntfy.sh/my-secret-topic-123"
+click = false       # true = tapping the notice opens the remote ([remote])
+```
+
+With `click = true` and the remote running over LAN or Tailscale, the notice carries a link to its page: that sends the remote's IP and port (never the token) to the push service. That is why it is off by default.
 
 ## Shared MCP and keychain secrets
 

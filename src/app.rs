@@ -67,6 +67,7 @@ mod plugins_view;
 mod pr_feedback_view;
 mod project_view;
 mod quick_view;
+mod quota_view;
 mod reader_view;
 mod remote_view;
 mod review_view;
@@ -85,6 +86,7 @@ pub(crate) mod tasks_view;
 mod term_input;
 mod terminals_view;
 mod translucency_view;
+mod triggers_view;
 mod ui_kit_view;
 mod unattended_view;
 mod vault_view;
@@ -213,6 +215,10 @@ pub struct App {
     attempts: attempts_view::Attempts,
     /// Tareas: un worktree con su agente, de un nombre o un issue, archivadas al fusionarse.
     tasks: tasks_view::Tasks,
+    /// La última cuota conocida de cada perfil de cuenta.
+    quota: quota_view::QuotaSide,
+    /// Disparadores: issues etiquetados, webhook local y CI en rojo, como propuestas.
+    triggers: triggers_view::TriggersSide,
     /// Comentarios sin mandar de la última revisión cerrada (vuelven si se reabre el mismo panel).
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
@@ -381,6 +387,8 @@ struct DevHooks {
     palette: bool,
     action: bool,
     injected: bool,
+    /// The second batch (`NICTALOPE_DEMO_INPUT2`) went in.
+    injected2: bool,
     review_sent: bool,
     shot: Option<PathBuf>,
     /// The frame the capture came due on: it is taken two frames later (see `dev_hooks`).
@@ -460,6 +468,8 @@ impl App {
             term_search: Search::default(),
             attempts: Default::default(),
             tasks: Default::default(),
+            quota: Default::default(),
+            triggers: Default::default(),
             review: None,
             orch: Default::default(),
             review_kept: None,
@@ -1364,6 +1374,7 @@ impl App {
         let focused = self.focused_id();
         let mut any_working = false;
         let mut status_changed = false;
+        let mut pushes = Vec::new();
         for (id, p) in self.panes.iter_mut() {
             let agent = self.procs.get(id).and_then(|x| x.agent);
             // Con hooks, el estado es el que avisa el agente; si no, se deduce de la salida reciente.
@@ -1386,11 +1397,14 @@ impl App {
                 notify_done(*id, agent.unwrap_or("agente"), &p.title);
                 if self.cfg.integrations.push.enabled {
                     let msg = tf("notify.done", &[("agent", agent.unwrap_or("agente"))]);
-                    platform::push(&self.cfg.integrations.push.url, "nictalope", &format!("{msg} · {}", clean_title(&p.title)));
+                    pushes.push(format!("{msg} · {}", clean_title(&p.title)));
                 }
             }
             any_working |= p.status == Status::Working;
             status_changed |= prev != p.status;
+        }
+        for msg in pushes {
+            self.phone_push("nictalope", &msg);
         }
         if status_changed {
             self.sidebar_dirty();
@@ -1874,6 +1888,8 @@ impl eframe::App for App {
         self.ide_tick(focused_now);
         self.tick_attempts();
         self.tick_tasks();
+        self.tick_quotas();
+        self.tick_triggers();
         self.update_status(focused_now);
         self.shell_marks_tick(focused_now);
         self.stuck_tick(focused_now);

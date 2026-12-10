@@ -163,7 +163,7 @@ impl App {
                     let msg = tf(key, &[("agent", name), ("tool", &req.tool)]);
                     platform::notify(Notice::Approval, Some(pane), "nictalope", &msg);
                     if self.cfg.integrations.push.enabled {
-                        platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
+                        self.phone_push("nictalope", &msg);
                     }
                 }
                 self.voice_on_approval(pane, name, &req.tool, &summary);

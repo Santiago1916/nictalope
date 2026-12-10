@@ -207,7 +207,7 @@ impl App {
                 let kind = if f.exit == Some(0) { Notice::Done } else { Notice::Error };
                 platform::notify(kind, Some(id), "nictalope", &msg);
                 if self.cfg.integrations.push.enabled {
-                    platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
+                    self.phone_push("nictalope", &msg);
                 }
             } else if !visible.contains(&id) {
                 self.toast(msg);

@@ -40,7 +40,11 @@ impl App {
     /// Le pasa al hilo los paneles abiertos (carpeta y procesos descendientes del shell). Evita
     /// canonicalizar rutas de métricas y tomar el candado si no cambió nada desde el último cuadro.
     pub(super) fn git_sync(&mut self) {
-        let cfg = self.cfg.sidebar.git.clone();
+        let mut cfg = self.cfg.sidebar.git.clone();
+        // The red-CI trigger needs the PRs even when the sidebar doesn't show them.
+        if self.cfg.triggers.enabled && self.cfg.triggers.ci_failed {
+            cfg.pr = true;
+        }
         if !cfg.any() {
             self.git = GitSide::default();
             return;
@@ -91,6 +95,11 @@ impl App {
             None => shared,
         };
         (!g.is_empty()).then_some(g)
+    }
+
+    /// What the watcher has for a pane, not filtered by `[sidebar.git]` (for logic, not display).
+    pub(super) fn git_raw(&self, id: PaneId) -> Option<Arc<PaneGit>> {
+        self.git.watcher.as_ref()?.get(id)
     }
 
     /// Dibuja la línea de chips al pie de la tarjeta (`y` relativo a la tarjeta). Los clics de PR

@@ -64,6 +64,8 @@ pub struct Config {
     pub review: crate::ship::ReviewConfig,
     /// Tareas: un worktree con su rama y su agente (`[tasks]`). Ver tasks.rs.
     pub tasks: crate::tasks::TasksConfig,
+    /// Disparadores (`[triggers]`): issues etiquetados, webhook local y CI en rojo. Ver triggers.rs.
+    pub triggers: crate::triggers::TriggersConfig,
     /// Imágenes en la terminal (protocolo gráfico de kitty y sixel). Ver graphics.rs.
     pub images: crate::graphics::ImagesConfig,
     /// Daemon dueño de los PTY: los procesos sobreviven al cierre de la ventana. Ver daemon.rs.
@@ -94,6 +96,8 @@ pub struct Profile {
     pub github_user: Option<String>,
     pub git_name: Option<String>,
     pub git_email: Option<String>,
+    /// Carpeta de Codex de esta cuenta (`CODEX_HOME`); cada carpeta es un login distinto.
+    pub codex_home: Option<String>,
     /// Carpetas donde este perfil se elige solo.
     pub paths: Vec<String>,
     /// Variables de entorno extra.
@@ -199,6 +203,9 @@ impl Default for ClaudeIntegration {
 pub struct PushConfig {
     pub enabled: bool,
     pub url: String,
+    /// Tapping the notice opens the remote page (`[remote]`): the link sends its LAN or Tailscale
+    /// address and port (never the token) to the push service. Off by default.
+    pub click: bool,
 }
 
 /// [cauce](https://github.com/ingeniomaps/cauce): planificación verificable para agentes.
@@ -428,6 +435,7 @@ impl Default for Config {
             verify: crate::verify::VerifyConfig::default(),
             review: crate::ship::ReviewConfig::default(),
             tasks: crate::tasks::TasksConfig::default(),
+            triggers: crate::triggers::TriggersConfig::default(),
             images: crate::graphics::ImagesConfig::default(),
             daemon: crate::daemon::DaemonConfig::default(),
             browser: crate::browser::BrowserConfig::default(),
@@ -845,6 +853,7 @@ opencode = true
 [integrations.push]
 enabled = false
 url = ""                        # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
+click = false                   # true = tocar el aviso abre el remoto; manda su IP:puerto (sin el token) al servicio
 
 # Panel de métricas (⌘⇧U): lee los transcripts de Claude Code de ~/.claude y de la carpeta de cada perfil.
 # [metrics]
@@ -1054,6 +1063,19 @@ dir = ""                        # vacío: <repo>-tareas al lado del repo
 agent = "claude"                # el agente con que nace cada tarea (si está instalado)
 copy = [".env", ".env.local"]   # archivos ignorados que se copian del repo al worktree nuevo
 watch_merged = true             # preguntarle a GitHub (`gh pr view`) si el PR de cada tarea se fusionó
+
+# Disparadores: trabajo que llega solo y queda como propuesta en el sidebar (nunca arranca un agente
+# por su cuenta). Issues con una etiqueta (con `gh`), el CI en rojo del PR de una tarea, y un webhook
+# local en 127.0.0.1 para reenviar avisos de Slack, Sentry o lo que quieras.
+[triggers]
+enabled = false
+poll_mins = 10                  # cada cuánto se miran los issues
+ci_failed = true                # proponer mandarle al agente los checks en rojo del PR de su tarea
+webhook_port = 0                # 0 = sin webhook; si no, POST http://127.0.0.1:<puerto>/task
+webhook_token = ""              # Authorization: Bearer <token> (16+ caracteres; mejor secret:nombre)
+# [[triggers.issues]]
+# repo = "~/src/tienda"
+# label = "agente"
 
 # Visor integrado por CDP (⌘⇧I): cuando un agente usa Playwright MCP en modo headless, muestra la
 # página en un panel dividido sin abrir ventanas externas; también sirve para localhost, test --ui y show-report.
@@ -1269,6 +1291,7 @@ mod tests {
         assert_eq!(cfg.verify, d.verify);
         assert_eq!(cfg.review, d.review);
         assert_eq!(cfg.tasks, d.tasks);
+        assert_eq!(cfg.triggers, d.triggers);
         assert_eq!(cfg.checkpoints, d.checkpoints);
         assert_eq!(cfg.images.enabled, d.images.enabled);
         assert_eq!(cfg.images.max_mib, d.images.max_mib);
@@ -1283,6 +1306,10 @@ mod tests {
         assert!(!d.integrations.cauce.enabled);
         assert_eq!(cfg.system_metrics.enabled, d.system_metrics.enabled);
         assert_eq!(cfg.system_metrics.width, d.system_metrics.width);
+        assert_eq!(cfg.integrations.push.click, d.integrations.push.click);
+        assert!(!d.integrations.push.click);
+        let click: super::Config = toml::from_str("[integrations.push]\nenabled = true\nclick = true\n").unwrap();
+        assert!(click.integrations.push.click && click.integrations.push.url.is_empty());
         assert_eq!(cfg.remote.enabled, d.remote.enabled);
         assert!(!d.remote.enabled);
         assert_eq!(cfg.remote.bind, d.remote.bind);

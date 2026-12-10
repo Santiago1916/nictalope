@@ -128,7 +128,7 @@ impl App {
             let msg = tf("approvals.notify", &[("agent", &self.display_name(pane)), ("tool", &tool)]);
             platform::notify(Notice::Approval, Some(pane), "nictalope", &msg);
             if self.cfg.integrations.push.enabled {
-                platform::push(&self.cfg.integrations.push.url, "nictalope", &msg);
+                self.phone_push("nictalope", &msg);
             }
         }
         self.approvals.push(Approval {
