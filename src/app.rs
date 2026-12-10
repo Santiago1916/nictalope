@@ -81,7 +81,7 @@ mod sidebar_rail_view;
 mod sidebar_view;
 mod stuck_view;
 mod system_metrics_view;
-mod tasks_view;
+pub(crate) mod tasks_view;
 mod term_input;
 mod terminals_view;
 mod translucency_view;
@@ -803,7 +803,14 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         // Servidores MCP compartidos: se agregan al comando del agente, y sus secretos van al entorno del panel.
-        let inj = command.map(|c| crate::mcp::inject(c, &self.mcp, prof.as_ref().map(|p| p.name.as_str())));
+        let with_api;
+        let servers: &[crate::mcp::McpServer] = if self.cfg.api.enabled && self.cfg.api.mcp {
+            with_api = self.mcp.iter().cloned().chain(crate::mcp::nictalope_server()).collect::<Vec<_>>();
+            &with_api
+        } else {
+            &self.mcp
+        };
+        let inj = command.map(|c| crate::mcp::inject(c, servers, prof.as_ref().map(|p| p.name.as_str())));
         if let Some(i) = inj.as_ref().filter(|i| !i.missing_secrets.is_empty()) {
             self.toast(tf("secret.missing", &[("names", &i.missing_secrets.join(", "))]));
         }

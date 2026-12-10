@@ -927,6 +927,8 @@ input = false                   # true = graba también lo que tecleas (cuidado:
 enabled = true
 read_other_panes = false        # true = `read-screen --pane ID` de un panel que no es el tuyo (ni abriste tú)
 send_other_panes = false        # true = `send --pane ID` a un panel que no es el tuyo (ni abriste tú)
+create_tasks = false            # true = `nictalope task new` (un agente coordinador crea tareas; cada panel pide permiso)
+mcp = false                     # true = Claude y Codex reciben el servidor `nictalope mcp` con estas mismas acciones
 
 # Marcas de prompt (OSC 133) en zsh y bash, sin tocar tu ~/.zshrc: ⌘↑/⌘↓ saltan entre prompts,
 # ⌘⇧G copia la salida del último comando y clic derecho copia la del comando de abajo del ratón.

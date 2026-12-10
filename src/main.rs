@@ -7,6 +7,7 @@ mod a11y;
 mod agent_bridge;
 mod agy_osc;
 mod api;
+mod api_tasks;
 mod app;
 mod attempts;
 mod awake;
@@ -115,6 +116,9 @@ fn main() -> eframe::Result {
     // API for agents: `nictalope split|send|read-screen|notify|list` (see docs/API.md).
     if let Some(cmd) = args.get(1).filter(|c| api::COMMANDS.contains(&c.as_str())) {
         std::process::exit(api::cli(cmd, &args[2..]));
+    }
+    if let Some(cmd) = args.get(1).filter(|c| api::MORE_COMMANDS.contains(&c.as_str())) {
+        std::process::exit(api_tasks::cli(cmd, &args[2..]));
     }
     // `nictalope demo-agent`: the fake agent the welcome opens to show the flow in 30 seconds.
     if args.get(1).map(String::as_str) == Some(demo_agent::COMMAND) {

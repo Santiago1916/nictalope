@@ -118,6 +118,19 @@ pub(super) struct Tasks {
     announced: HashSet<u64>,
     /// The pane each task opened.
     panes: HashMap<PaneId, u64>,
+    /// Tasks agents asked for (`nictalope task new`), waiting for the person: (caller, request).
+    asks: Vec<(PaneId, ApiTask)>,
+    /// Panes the person let make tasks without asking again.
+    trusted: HashSet<PaneId>,
+}
+
+/// A task an agent asked for through the API.
+#[derive(Clone, Debug)]
+pub(crate) struct ApiTask {
+    pub(crate) title: String,
+    pub(crate) base: Option<String>,
+    pub(crate) agent: Option<String>,
+    pub(crate) prompt: Option<String>,
 }
 
 impl App {
@@ -595,24 +608,192 @@ impl App {
 
     /// With the dialog or the archive confirmation open, the keyboard is theirs (Esc closes).
     pub(super) fn tasks_own_keyboard(&mut self, events: &[egui::Event]) -> bool {
-        if self.tasks.dialog.is_none() && self.tasks.archive.is_none() {
+        if self.tasks.dialog.is_none() && self.tasks.archive.is_none() && self.tasks.asks.is_empty() {
             return false;
         }
         let esc = events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
         if esc && !self.palette.open {
             if self.tasks.archive.is_some() {
                 self.tasks.archive = None;
-            } else {
+            } else if self.tasks.dialog.is_some() {
                 self.tasks.dialog = None;
+            } else if !self.tasks.asks.is_empty() {
+                self.tasks.asks.remove(0);
             }
         }
         true
     }
 
-    /// The dialogs: "New task" and the archive confirmation.
+    /// The dialogs: "New task", the archive confirmation and an agent's request.
     pub(super) fn tasks_ui(&mut self, ui: &mut egui::Ui) {
         self.new_task_dialog(ui);
         self.archive_dialog(ui);
+        self.api_ask_dialog(ui);
+    }
+
+    /// `nictalope task new`: made right away for a trusted pane, otherwise asked to the person.
+    pub(super) fn api_task_new(&mut self, caller: PaneId, req: ApiTask) -> Result<serde_json::Value, String> {
+        if req.title.trim().is_empty() {
+            return Err("la tarea necesita un título".into());
+        }
+        if !self.cfg.tasks.enabled {
+            return Err("las tareas están apagadas en el config ([tasks] enabled = false)".into());
+        }
+        if !self.tasks.trusted.contains(&caller) {
+            if self.tasks.asks.len() >= 8 {
+                return Err("ya hay varias tareas esperando que la persona las confirme".into());
+            }
+            self.tasks.asks.push((caller, req));
+            return Ok(
+                serde_json::json!({"pending": "nictalope le pidió confirmación a la persona: mira `nictalope task list` en un rato"}),
+            );
+        }
+        let (task, pane) = self.make_api_task(caller, req)?;
+        Ok(serde_json::json!({"id": task.id, "pane": pane, "branch": task.branch, "path": task.path}))
+    }
+
+    /// Makes the task now (git runs here: one `worktree add`), opens its pane as the caller's.
+    fn make_api_task(&mut self, caller: PaneId, req: ApiTask) -> Result<(Task, Option<PaneId>), String> {
+        let cwd = self.procs.get(&caller).and_then(|p| p.cwd.clone());
+        let p = prep(cwd, &self.cfg).map_err(|k| t(k).to_string())?;
+        let cfg = self.cfg.tasks.clone();
+        let base = req.base.clone().filter(|b| !b.trim().is_empty()).unwrap_or(p.base);
+        let agent = req.agent.clone().filter(|a| p.installed.contains(&a.as_str())).unwrap_or_else(|| {
+            if p.installed.contains(&cfg.agent.as_str()) { cfg.agent.clone() } else { p.installed[0].to_string() }
+        });
+        let dir = tasks::tasks_dir(&p.repo, &cfg.dir);
+        let slug = tasks::free_slug(&tasks::slug(&req.title), |s| {
+            dir.join(s).exists() || crate::attempts::branch_exists(&p.repo, &tasks::branch_for(&cfg.branch_prefix, s, None))
+        });
+        let path = dir.join(&slug);
+        let branch = tasks::branch_for(&cfg.branch_prefix, &slug, None);
+        tasks::create(&p.repo, &path, &branch, &base, &cfg.copy)?;
+        let id = self.tasks.list.iter().map(|t| t.id).max().unwrap_or(0).max(unix_now() as u64) + 1;
+        let task = Task {
+            id,
+            title: req.title.trim().to_string(),
+            repo: p.repo,
+            path: path.canonicalize().unwrap_or(path),
+            branch,
+            base,
+            agent: agent.clone(),
+            profile: p.profile,
+            issue: None,
+            created: unix_now(),
+            merged: None,
+        };
+        self.tasks.list.push(task.clone());
+        // The caller keeps the focus: the task opens in its own tab without taking it.
+        let active = self.active;
+        let focused = self.focused_id();
+        let pane = self.open_task_pane(id);
+        self.active = active.min(self.tabs.len().saturating_sub(1));
+        if let Some(f) = focused {
+            self.focus_pane(f);
+        }
+        if let Some(pane) = pane {
+            if let Some(pp) = self.panes.get_mut(&pane) {
+                pp.opened_by = Some(caller);
+            }
+            if let Some(text) = req.prompt.filter(|t| !t.trim().is_empty()) {
+                let hooks =
+                    self.cfg.integrations.claude.hooks && self.bridge.is_some() && crate::mcp::agent_of(&agent) == Some("claude");
+                self.tasks.first.push(FirstPrompt { pane, text, opened: Instant::now(), hooks });
+            }
+        }
+        Ok((task, pane))
+    }
+
+    /// `nictalope task list`: the tasks of the caller's repo (or all), with how they go.
+    pub(super) fn api_task_list(&self, caller: PaneId, all: bool) -> Vec<serde_json::Value> {
+        let repo = self.procs.get(&caller).and_then(|p| p.cwd.as_deref()).and_then(tasks::main_repo);
+        let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let repo = repo.map(|r| canon(&r));
+        let mut out: Vec<serde_json::Value> = self
+            .tasks
+            .list
+            .iter()
+            .filter(|t| all || repo.as_ref().is_some_and(|r| canon(&t.repo) == *r))
+            .map(|t| {
+                let pane = self.task_pane(t);
+                let status = pane.and_then(|p| self.panes.get(&p)).map(|p| match p.status {
+                    Status::Idle => "idle",
+                    Status::Working => "working",
+                    Status::Done => "done",
+                    Status::Waiting => "waiting",
+                });
+                let s = self.tasks.summaries.get(&t.id).copied().unwrap_or_default();
+                serde_json::json!({
+                    "id": t.id, "title": t.title, "branch": t.branch, "path": t.path, "agent": t.agent,
+                    "pane": pane, "status": status, "files": s.files, "added": s.added, "removed": s.removed,
+                    "merged": t.merged.as_ref().map(|m| m.number),
+                })
+            })
+            .collect();
+        for (c, a) in &self.tasks.asks {
+            if *c == caller {
+                out.push(serde_json::json!({"title": a.title, "status": "pending"}));
+            }
+        }
+        out
+    }
+
+    fn api_ask_dialog(&mut self, ui: &mut egui::Ui) {
+        if self.tasks.dialog.is_some() || self.tasks.archive.is_some() {
+            return;
+        }
+        let Some((caller, req)) = self.tasks.asks.first().cloned() else { return };
+        if !self.panes.contains_key(&caller) {
+            self.tasks.asks.remove(0);
+            return;
+        }
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))));
+        let name = self.display_name(caller);
+        let kit = self.kit();
+        let (text_c, muted) = (self.ui.text, self.ui.muted);
+        let mut choice: Option<(bool, bool)> = None;
+        egui::Modal::new(Id::unique("tasks-api-ask")).frame(self.modal_frame(false)).show(ui.ctx(), |ui| {
+            ui.set_width(560.0);
+            ui.label(
+                ui_kit::bold(tf("tasks.ask_title", &[("pane", &caller.to_string()), ("name", &name)]), ui_kit::TEXT_HEADING)
+                    .color(text_c),
+            );
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("«{}»", req.title)).size(ui_kit::TEXT_LEAD).color(text_c));
+            if let Some(p) = req.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
+                ui.label(RichText::new(t("tasks.ask_prompt")).size(ui_kit::TEXT_SMALL).color(muted));
+                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(crate::secrets_guard::redact(p)).monospace().size(ui_kit::TEXT_SMALL))
+                            .wrap(),
+                    );
+                });
+            }
+            kit.hint(ui, t("tasks.ask_body"));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(kit.primary_button(t("tasks.ask_ok"))).clicked() {
+                    choice = Some((true, false));
+                }
+                if ui.add(kit.button(t("tasks.ask_always"))).clicked() {
+                    choice = Some((true, true));
+                }
+                if ui.button(RichText::new(t("tasks.ask_no")).size(ui_kit::TEXT_BODY)).clicked() {
+                    choice = Some((false, false));
+                }
+            });
+        });
+        let Some((yes, always)) = choice else { return };
+        self.tasks.asks.remove(0);
+        if always {
+            self.tasks.trusted.insert(caller);
+        }
+        if yes {
+            match self.make_api_task(caller, req) {
+                Ok((task, _)) => self.toast(tf("tasks.created", &[("branch", &task.branch)])),
+                Err(e) => self.toast(tf("tasks.error", &[("e", &e)])),
+            }
+        }
     }
 
     fn new_task_dialog(&mut self, ui: &mut egui::Ui) {

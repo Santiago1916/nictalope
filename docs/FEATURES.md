@@ -141,7 +141,13 @@ nictalope send --pane 5 --enter "npm test"    # escribe y pulsa Enter
 nictalope read-screen --pane 5 --lines 100    # lee pantalla e historial en texto plano
 nictalope notify "Listo" "los tests pasan"    # notificación del sistema
 nictalope list --json                         # paneles abiertos
+nictalope task new "Arreglar el login" --prompt "…"   # una tarea con su worktree y su agente
+nictalope wait --pane 7                       # espera a que ese agente termine su turno
 ```
+
+Un agente coordinador reparte trabajo en tareas (`[api] create_tasks`, la primera de cada panel la confirmas tú) y
+las sigue con `task list` y `wait`. Lo mismo está como herramientas MCP con `nictalope mcp` (`[api] mcp = true` se
+lo pasa a Claude y Codex).
 
 Viaja por el canal local (`127.0.0.1`) y **cada panel recibe su propio token** al abrirse (revocado al cerrarlo), así que ningún panel puede hacerse pasar por otro. Leer o escribir en paneles ajenos viene apagado (`read_other_panes = false`, `send_other_panes = false`; los paneles creados por ese mismo panel con `nictalope split` sí cuentan como suyos) y se cambia en **⚙ Ajustes › Privacidad** o `[api]`. Detalle en [docs/API.md](API.md).
 

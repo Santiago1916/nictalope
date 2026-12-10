@@ -50,13 +50,17 @@ pub struct ApiConfig {
     pub read_other_panes: bool,
     /// Allow `send --pane` to panes other than the caller (or panes it opened).
     pub send_other_panes: bool,
+    /// Allow `nictalope task new` (a coordinating agent making tasks). Each pane asks first.
+    pub create_tasks: bool,
+    /// Give every Claude and Codex pane the `nictalope mcp` server (the same API as MCP tools).
+    pub mcp: bool,
 }
 
 impl Default for ApiConfig {
     /// Disabled by default: every process in a pane (including agent tools) inherits its token,
     /// so reading or writing other panes must be opted into explicitly.
     fn default() -> Self {
-        Self { enabled: true, read_other_panes: false, send_other_panes: false }
+        Self { enabled: true, read_other_panes: false, send_other_panes: false, create_tasks: false, mcp: false }
     }
 }
 
@@ -101,6 +105,21 @@ pub enum Request {
     },
     /// Lists open panes.
     List,
+    /// Makes a task (worktree, branch and agent) in the caller's repo; `prompt` is its first prompt.
+    TaskNew {
+        title: String,
+        #[serde(default)]
+        base: Option<String>,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
+    /// Lists the tasks of the caller's repo (all of them with `all`).
+    TaskList {
+        #[serde(default)]
+        all: bool,
+    },
 }
 
 /// Kind of access a command requires on its target pane.
@@ -251,6 +270,8 @@ fn tidy(rows: Vec<String>, lines: Option<usize>) -> String {
 
 /// API subcommands.
 pub const COMMANDS: &[&str] = &["split", "send", "read-screen", "notify", "list"];
+/// Subcommands handled in `api_tasks.rs` (tasks, waiting for a turn, the MCP server).
+pub const MORE_COMMANDS: &[&str] = &["task", "wait", "mcp"];
 
 const USAGE: &str = "uso (dentro de un panel de nictalope):
   nictalope split [--right|--down] [--pane ID] [--cwd DIR] [--focus] [--json] [-- comando...]
@@ -434,7 +455,7 @@ pub fn cli(cmd: &str, args: &[String]) -> i32 {
             println!("{}", serde_json::to_string_pretty(&result["panes"]).unwrap_or_default())
         }
         Request::List => print!("{}", format_list(&result["panes"])),
-        Request::Send { .. } | Request::Notify { .. } => {}
+        Request::Send { .. } | Request::Notify { .. } | Request::TaskNew { .. } | Request::TaskList { .. } => {}
     }
     0
 }
