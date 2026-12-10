@@ -214,9 +214,44 @@ pub fn default_base(repo: &Path) -> String {
     crate::attempts::current_branch(repo).unwrap_or_else(|| "HEAD".into())
 }
 
-/// The commands that make the task's worktree.
+/// The commands that make the task's worktree (`--` keeps the path and base from being read as options).
 pub fn create_plan(repo: &Path, path: &Path, branch: &str, base: &str) -> Vec<GitCmd> {
-    vec![GitCmd::new(repo, &["worktree", "add", "-b", branch, &path.to_string_lossy(), base])]
+    vec![GitCmd::new(repo, &["worktree", "add", "-b", branch, "--", &path.to_string_lossy(), base])]
+}
+
+/// A base that could only be a revision, not an option or junk (it may come from an agent).
+pub fn check_base(base: &str) -> Result<(), String> {
+    if base.is_empty() {
+        return Err("falta la base de la tarea".into());
+    }
+    if base.starts_with('-') || base.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("«{base}» no es una base válida (una rama, tag o commit)"));
+    }
+    Ok(())
+}
+
+/// [`check_base`], and that git resolves it to a commit of `repo`.
+pub fn verify_base(repo: &Path, base: &str) -> Result<(), String> {
+    check_base(base)?;
+    review::git(repo, &["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")])
+        .map(|_| ())
+        .map_err(|_| format!("«{base}» no es una rama, tag o commit de este repo"))
+}
+
+/// A sliding-window rate limit: records `now` and says yes while fewer than `max` were recorded in
+/// the last `window`.
+pub fn within_rate(
+    stamps: &mut Vec<std::time::Instant>,
+    now: std::time::Instant,
+    max: usize,
+    window: std::time::Duration,
+) -> bool {
+    stamps.retain(|t| now.saturating_duration_since(*t) < window);
+    if stamps.len() >= max {
+        return false;
+    }
+    stamps.push(now);
+    true
 }
 
 /// The files of `copy` that exist in the repo and not in the worktree: (from, to). A destination
@@ -252,6 +287,7 @@ fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Makes the worktree and copies the files. If the worktree was made but a copy fails, the task
 /// still exists (the error says which file).
 pub fn create(repo: &Path, path: &Path, branch: &str, base: &str, copy: &[String]) -> Result<Vec<String>, String> {
+    verify_base(repo, base)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -514,6 +550,32 @@ mod tests {
     }
 
     #[test]
+    fn bases_must_be_revisions() {
+        assert!(check_base("main").is_ok() && check_base("origin/main").is_ok() && check_base("v1.2^").is_ok());
+        for bad in ["", "--upload-pack=x", "-b", "main dev", "a\nb"] {
+            assert!(check_base(bad).is_err(), "{bad:?}");
+        }
+        let shown: Vec<String> =
+            create_plan(Path::new("/r"), Path::new("/w/x"), "feat/x", "main").iter().map(GitCmd::display).collect();
+        assert_eq!(shown, vec!["git -C /r worktree add -b feat/x -- /w/x main".to_string()]);
+    }
+
+    #[test]
+    fn rate_limit_slides() {
+        use std::time::{Duration, Instant};
+        let (t0, window) = (Instant::now(), Duration::from_secs(600));
+        let mut stamps = Vec::new();
+        for i in 0..5 {
+            assert!(within_rate(&mut stamps, t0 + Duration::from_secs(i), 5, window));
+        }
+        assert!(!within_rate(&mut stamps, t0 + Duration::from_secs(10), 5, window));
+        assert_eq!(stamps.len(), 5, "a refused one isn't counted");
+        // Once the first falls out of the window, there is room for one more.
+        assert!(within_rate(&mut stamps, t0 + Duration::from_secs(600), 5, window));
+        assert!(!within_rate(&mut stamps, t0 + Duration::from_secs(600), 5, window));
+    }
+
+    #[test]
     fn ids_never_repeat_in_the_same_second() {
         let mut ids = IdCounter::new([5, 1_000_000_010], 1_000_000_000);
         assert_eq!((ids.next(), ids.next()), (1_000_000_011, 1_000_000_012));
@@ -633,6 +695,8 @@ mod tests {
         let repo_c = canon(&repo);
         assert_eq!(main_repo(&repo).map(|p| canon(&p)), Some(repo_c.clone()));
         let path = tasks_dir(&repo, "").join("carrito");
+        assert!(create(&repo, &path, "feat/x", "no-existe", &[]).is_err() && !path.exists());
+        assert!(verify_base(&repo, "main").is_ok());
         let copied = create(&repo, &path, "feat/carrito", "main", &[".env".into()]).unwrap();
         assert_eq!(copied, vec![".env".to_string()]);
         assert_eq!(main_repo(&path).map(|p| canon(&p)), Some(repo_c.clone()));

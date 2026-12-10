@@ -21,6 +21,12 @@ const FIRST_DEADLINE: Duration = Duration::from_secs(30);
 /// `worktree remove` tries while the closed panes' processes leave the folder.
 const ARCHIVE_TRIES: u32 = 5;
 const ARCHIVE_PAUSE: Duration = Duration::from_millis(400);
+/// An agent's request shows this long before its buttons answer (a click meant for something else
+/// can't land on "always").
+const ASK_ARM: Duration = Duration::from_millis(600);
+/// A trusted pane makes at most this many tasks per window without asking; then it asks again.
+const TRUSTED_MAX: usize = 5;
+const TRUSTED_WINDOW: Duration = Duration::from_secs(600);
 /// Agents offered (if installed), in this order.
 const AGENTS: &[&str] = crate::sessions::LAUNCHABLE;
 
@@ -157,9 +163,28 @@ enum Done {
 
 /// A finished create job: the task and the files copied, with the first prompt to send.
 struct Created {
-    generation: u64,
+    origin: Origin,
     result: Result<(Task, Vec<String>), String>,
     prompt: Option<String>,
+}
+
+/// Who asked for a task being made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// The "New task" dialog of this generation.
+    Dialog(u64),
+    /// An agent (`nictalope task new`, `link`: its pane counts as the caller's) or the phone.
+    Api { request: u64, caller: PaneId, link: bool },
+}
+
+/// An agent's request waiting for the person.
+#[derive(Clone)]
+struct Ask {
+    request: u64,
+    caller: PaneId,
+    task: ApiTask,
+    /// When the modal first showed it (its buttons answer `ASK_ARM` later).
+    shown: Option<Instant>,
 }
 
 /// What a job was for, so a lost one (its thread died) resets the right state.
@@ -167,7 +192,7 @@ struct Created {
 enum Kind {
     Other,
     Poll,
-    Create(u64),
+    Create(Origin),
     Archive(u64),
 }
 
@@ -194,10 +219,16 @@ pub(super) struct Tasks {
     panes: HashMap<PaneId, u64>,
     /// What the next "New task" dialog opens with.
     prefill: Option<Prefill>,
-    /// Tasks agents asked for (`nictalope task new`), waiting for the person: (caller, request).
-    asks: Vec<(PaneId, ApiTask)>,
+    /// Tasks agents asked for (`nictalope task new`), waiting for the person.
+    asks: Vec<Ask>,
+    /// Agent tasks being made off the UI thread: (request, caller, title), listed as pending.
+    making: Vec<(u64, PaneId, String)>,
+    /// The id the next agent request answers with.
+    last_request: u64,
     /// Panes the person let make tasks without asking again.
     trusted: HashSet<PaneId>,
+    /// When each trusted pane made its recent tasks (the rate limit).
+    made: HashMap<PaneId, Vec<Instant>>,
 }
 
 /// The fields a "New task" dialog opens with: title, first prompt and issue (number, title, URL).
@@ -281,13 +312,17 @@ impl App {
         match kind {
             Kind::Other => {}
             Kind::Poll => self.tasks.polling = false,
-            Kind::Create(generation) => match self.tasks.dialog.as_mut().filter(|d| d.generation == generation) {
+            Kind::Create(Origin::Dialog(generation)) => match self.tasks.dialog.as_mut().filter(|d| d.generation == generation) {
                 Some(d) => {
                     d.creating = false;
                     d.error = Some(t("tasks.lost").to_string());
                 }
                 None => self.toast(t("tasks.lost")),
             },
+            Kind::Create(Origin::Api { request, .. }) => {
+                self.tasks.making.retain(|m| m.0 != request);
+                self.toast(t("tasks.lost"));
+            }
             Kind::Archive(id) => {
                 self.tasks.busy.remove(&id);
                 self.toast(t("tasks.lost"));
@@ -409,14 +444,22 @@ impl App {
     }
 
     /// A create job ended: on success the dialog that started it closes and the task opens with its
-    /// first prompt; on failure the error goes to that dialog or, if it is gone, to a toast.
+    /// first prompt; on failure the error goes to that dialog or, if it is gone, to a toast. An
+    /// agent's task opens without taking the focus, as a pane of the caller when linked.
     fn task_created(&mut self, c: Created) {
-        let Created { generation, result, prompt } = c;
+        let Created { origin, result, prompt } = c;
+        let generation = match origin {
+            Origin::Dialog(g) => Some(g),
+            Origin::Api { request, .. } => {
+                self.tasks.making.retain(|m| m.0 != request);
+                None
+            }
+        };
         let (task, copied) = match result {
             Ok(r) => r,
             Err(e) => {
                 let msg = tf("tasks.error", &[("e", &e)]);
-                match self.tasks.dialog.as_mut().filter(|d| d.generation == generation) {
+                match self.tasks.dialog.as_mut().filter(|d| Some(d.generation) == generation) {
                     Some(d) => {
                         d.creating = false;
                         d.error = Some(msg);
@@ -426,7 +469,7 @@ impl App {
                 return;
             }
         };
-        if self.tasks.dialog.as_ref().is_some_and(|d| d.generation == generation) {
+        if self.tasks.dialog.as_ref().is_some_and(|d| Some(d.generation) == generation) {
             self.tasks.dialog = None;
         }
         let msg = if copied.is_empty() {
@@ -437,7 +480,27 @@ impl App {
         self.toast(msg);
         let (id, agent) = (task.id, task.agent.clone());
         self.tasks.list.push(task);
-        if let Some(pane) = self.open_task_pane(id)
+        let pane = match origin {
+            Origin::Dialog(_) => self.open_task_pane(id),
+            Origin::Api { caller, link, .. } => {
+                // The caller keeps the focus: the task opens in its own tab without taking it.
+                let active = self.active;
+                let focused = self.focused_id();
+                let pane = self.open_task_pane(id);
+                self.active = active.min(self.tabs.len().saturating_sub(1));
+                if let Some(f) = focused {
+                    self.focus_pane(f);
+                }
+                if link
+                    && self.panes.contains_key(&caller)
+                    && let Some(pp) = pane.and_then(|p| self.panes.get_mut(&p))
+                {
+                    pp.opened_by = Some(caller);
+                }
+                pane
+            }
+        };
+        if let Some(pane) = pane
             && let Some(text) = prompt
         {
             self.queue_first_prompt(pane, text, &agent);
@@ -809,7 +872,9 @@ impl App {
         self.api_ask_dialog(ui);
     }
 
-    /// `nictalope task new`: made right away for a trusted pane, otherwise asked to the person.
+    /// `nictalope task new`: started right away for a trusted pane (within its rate limit), otherwise
+    /// asked to the person. Either way it answers at once with a request id; `task list` shows it as
+    /// pending until the task exists (git runs off the UI thread).
     pub(super) fn api_task_new(&mut self, caller: PaneId, req: ApiTask) -> Result<serde_json::Value, String> {
         self.ensure_tasks_loaded();
         if req.title.trim().is_empty() {
@@ -818,68 +883,40 @@ impl App {
         if !self.cfg.tasks.enabled {
             return Err("las tareas están apagadas en el config ([tasks] enabled = false)".into());
         }
-        if !self.tasks.trusted.contains(&caller) {
-            if self.tasks.asks.len() >= 8 {
-                return Err("ya hay varias tareas esperando que la persona las confirme".into());
-            }
-            self.tasks.asks.push((caller, req));
-            return Ok(
-                serde_json::json!({"pending": "nictalope le pidió confirmación a la persona: mira `nictalope task list` en un rato"}),
-            );
+        if let Some(b) = req.base.as_deref().filter(|b| !b.trim().is_empty()) {
+            tasks::check_base(b.trim())?;
         }
-        let (task, pane) = self.make_api_task(caller, req, true)?;
-        Ok(serde_json::json!({"id": task.id, "pane": pane, "branch": task.branch, "path": task.path}))
+        let trusted = self.tasks.trusted.contains(&caller)
+            && tasks::within_rate(self.tasks.made.entry(caller).or_default(), Instant::now(), TRUSTED_MAX, TRUSTED_WINDOW);
+        if !trusted && self.tasks.asks.len() >= 8 {
+            return Err("ya hay varias tareas esperando que la persona las confirme".into());
+        }
+        self.tasks.last_request += 1;
+        let request = self.tasks.last_request;
+        if !trusted {
+            self.tasks.asks.push(Ask { request, caller, task: req, shown: None });
+            return Ok(serde_json::json!({
+                "pending": "nictalope le pidió confirmación a la persona: mira `nictalope task list` en un rato",
+                "request": request,
+            }));
+        }
+        self.start_api_task(caller, request, req, true);
+        Ok(serde_json::json!({"pending": "creando la tarea: mira `nictalope task list` en un rato", "request": request}))
     }
 
-    /// Makes the task now (git runs here: one `worktree add`), opens its pane as the caller's.
-    fn make_api_task(&mut self, caller: PaneId, req: ApiTask, link: bool) -> Result<(Task, Option<PaneId>), String> {
+    /// Makes an agent's (or the phone's) task off the UI thread: the repo, base, agent and slug are
+    /// read and the worktree made in a job; `task_created` opens its pane.
+    fn start_api_task(&mut self, caller: PaneId, request: u64, req: ApiTask, link: bool) {
         let cwd = self.procs.get(&caller).and_then(|p| p.cwd.clone());
-        let p = prep(cwd, &self.cfg).map_err(|k| t(k).to_string())?;
-        let cfg = self.cfg.tasks.clone();
-        let base = req.base.clone().filter(|b| !b.trim().is_empty()).unwrap_or(p.base);
-        let agent = req.agent.clone().filter(|a| p.installed.contains(&a.as_str())).unwrap_or_else(|| {
-            if p.installed.contains(&cfg.agent.as_str()) { cfg.agent.clone() } else { p.installed[0].to_string() }
-        });
-        let dir = tasks::tasks_dir(&p.repo, &cfg.dir);
-        let slug = tasks::free_slug(&tasks::slug(&req.title), |s| {
-            dir.join(s).exists() || crate::attempts::branch_exists(&p.repo, &tasks::branch_for(&cfg.branch_prefix, s, None))
-        });
-        let path = dir.join(&slug);
-        let branch = tasks::branch_for(&cfg.branch_prefix, &slug, None);
-        tasks::create(&p.repo, &path, &branch, &base, &cfg.copy)?;
+        let cfg = self.cfg.clone();
         let id = self.tasks.take_id();
-        let task = Task {
-            id,
-            title: req.title.trim().to_string(),
-            repo: p.repo,
-            path: tasks::canonical(&path),
-            branch,
-            base,
-            agent: agent.clone(),
-            profile: p.profile,
-            issue: None,
-            created: unix_now(),
-            merged: None,
-            announced: false,
-        };
-        self.tasks.list.push(task.clone());
-        // The caller keeps the focus: the task opens in its own tab without taking it.
-        let active = self.active;
-        let focused = self.focused_id();
-        let pane = self.open_task_pane(id);
-        self.active = active.min(self.tabs.len().saturating_sub(1));
-        if let Some(f) = focused {
-            self.focus_pane(f);
-        }
-        if let Some(pane) = pane {
-            if link && let Some(pp) = self.panes.get_mut(&pane) {
-                pp.opened_by = Some(caller);
-            }
-            if let Some(text) = req.prompt.filter(|t| !t.trim().is_empty()) {
-                self.queue_first_prompt(pane, text, &agent);
-            }
-        }
-        Ok((task, pane))
+        let prompt = req.prompt.clone().filter(|t| !t.trim().is_empty());
+        self.tasks.making.push((request, caller, req.title.trim().to_string()));
+        let origin = Origin::Api { request, caller, link };
+        self.tasks.spawn(&self.ctx, Kind::Create(origin), "nictalope-tasks-create", move || {
+            let result = api_create(cwd, &cfg, &req, id);
+            Done::Created(Box::new(Created { origin, result, prompt }))
+        });
     }
 
     /// (id, pane, title, repo) of every task.
@@ -894,15 +931,16 @@ impl App {
         }
         self.ensure_tasks_loaded();
         let req = ApiTask { title, base: None, agent: None, prompt: Some(prompt).filter(|p| !p.trim().is_empty()) };
-        match self.make_api_task(pane, req, false) {
-            Ok((task, _)) => self.toast(tf("tasks.created", &[("branch", &task.branch)])),
-            Err(e) => self.toast(tf("tasks.error", &[("e", &e)])),
-        }
+        self.tasks.last_request += 1;
+        let request = self.tasks.last_request;
+        self.start_api_task(pane, request, req, false);
     }
 
-    /// `nictalope task list`: the tasks of the caller's repo (or all), with how they go.
+    /// `nictalope task list`: the tasks of the caller's repo and those whose pane it opened (every
+    /// repo's with `--all`, only if `[api] read_other_panes`), with how they go.
     pub(super) fn api_task_list(&mut self, caller: PaneId, all: bool) -> Vec<serde_json::Value> {
         self.ensure_tasks_loaded();
+        let all = all && self.cfg.api.read_other_panes;
         let repo = self.procs.get(&caller).and_then(|p| p.cwd.as_deref()).and_then(tasks::main_repo);
         let canon = |p: &std::path::Path| tasks::canonical(p);
         let repo = repo.map(|r| canon(&r));
@@ -910,9 +948,12 @@ impl App {
             .tasks
             .list
             .iter()
-            .filter(|t| all || repo.as_ref().is_some_and(|r| canon(&t.repo) == *r))
-            .map(|t| {
-                let pane = self.task_pane(t);
+            .map(|t| (t, self.task_pane(t)))
+            .filter(|(t, pane)| {
+                let opened = pane.and_then(|p| self.panes.get(&p)).is_some_and(|p| p.opened_by == Some(caller));
+                all || opened || repo.as_ref().is_some_and(|r| canon(&t.repo) == *r)
+            })
+            .map(|(t, pane)| {
                 let status = pane.and_then(|p| self.panes.get(&p)).map(|p| match p.status {
                     Status::Idle => "idle",
                     Status::Working => "working",
@@ -927,10 +968,11 @@ impl App {
                 })
             })
             .collect();
-        for (c, a) in &self.tasks.asks {
-            if *c == caller {
-                out.push(serde_json::json!({"title": a.title, "status": "pending"}));
-            }
+        for a in self.tasks.asks.iter().filter(|a| a.caller == caller) {
+            out.push(serde_json::json!({"request": a.request, "title": a.task.title, "status": "pending"}));
+        }
+        for (request, _, title) in self.tasks.making.iter().filter(|m| m.1 == caller) {
+            out.push(serde_json::json!({"request": request, "title": title, "status": "pending"}));
         }
         out
     }
@@ -939,13 +981,21 @@ impl App {
         if self.tasks.dialog.is_some() || self.tasks.archive.is_some() {
             return;
         }
-        let Some((caller, req)) = self.tasks.asks.first().cloned() else { return };
+        let Some(ask) = self.tasks.asks.first_mut() else { return };
+        let shown = *ask.shown.get_or_insert_with(Instant::now);
+        let Ask { request, caller, task: req, .. } = ask.clone();
         if !self.panes.contains_key(&caller) {
             self.tasks.asks.remove(0);
             return;
         }
+        let armed = shown.elapsed() >= ASK_ARM;
+        if !armed {
+            ui.ctx().request_repaint_after(ASK_ARM.saturating_sub(shown.elapsed()));
+        }
         ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))));
         let name = self.display_name(caller);
+        let base = req.base.clone().filter(|b| !b.trim().is_empty()).unwrap_or_else(|| t("tasks.ask_default_base").into());
+        let agent = req.agent.clone().filter(|a| !a.trim().is_empty()).unwrap_or_else(|| self.cfg.tasks.agent.clone());
         let kit = self.kit();
         let (text_c, muted) = (self.ui.text, self.ui.muted);
         let mut choice: Option<(bool, bool)> = None;
@@ -966,16 +1016,25 @@ impl App {
                     );
                 });
             }
+            ui.add_space(4.0);
+            egui::Grid::new("tasks-ask-grid").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                ui.label(RichText::new(t("tasks.base")).size(ui_kit::TEXT_SMALL).color(muted));
+                ui.label(RichText::new(&base).monospace().size(ui_kit::TEXT_SMALL).color(text_c));
+                ui.end_row();
+                ui.label(RichText::new(t("tasks.agent")).size(ui_kit::TEXT_SMALL).color(muted));
+                ui.label(RichText::new(&agent).monospace().size(ui_kit::TEXT_SMALL).color(text_c));
+                ui.end_row();
+            });
             kit.hint(ui, t("tasks.ask_body"));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(kit.primary_button(t("tasks.ask_ok"))).clicked() {
+                if ui.add_enabled(armed, kit.primary_button(t("tasks.ask_ok"))).clicked() {
                     choice = Some((true, false));
                 }
-                if ui.add(kit.button(t("tasks.ask_always"))).clicked() {
+                if ui.add_enabled(armed, kit.button(t("tasks.ask_always"))).clicked() {
                     choice = Some((true, true));
                 }
-                if ui.button(RichText::new(t("tasks.ask_no")).size(ui_kit::TEXT_BODY)).clicked() {
+                if ui.add_enabled(armed, egui::Button::new(RichText::new(t("tasks.ask_no")).size(ui_kit::TEXT_BODY))).clicked() {
                     choice = Some((false, false));
                 }
             });
@@ -986,10 +1045,7 @@ impl App {
             self.tasks.trusted.insert(caller);
         }
         if yes {
-            match self.make_api_task(caller, req, true) {
-                Ok((task, _)) => self.toast(tf("tasks.created", &[("branch", &task.branch)])),
-                Err(e) => self.toast(tf("tasks.error", &[("e", &e)])),
-            }
+            self.start_api_task(caller, request, req, true);
         }
     }
 
@@ -1197,14 +1253,15 @@ impl App {
             let prompt = (d.send_prompt && !d.prompt.trim().is_empty()).then(|| d.prompt.clone());
             d.error = None;
             d.creating = true;
-            self.tasks.spawn(&self.ctx, Kind::Create(generation), "nictalope-tasks-create", move || {
+            let origin = Origin::Dialog(generation);
+            self.tasks.spawn(&self.ctx, Kind::Create(origin), "nictalope-tasks-create", move || {
                 let r = tasks::create(&task.repo, &task.path, &task.branch, &task.base, &copy);
                 let result = r.map(|copied| {
                     let mut task = task;
                     task.path = tasks::canonical(&task.path);
                     (task, copied)
                 });
-                Done::Created(Box::new(Created { generation, result, prompt }))
+                Done::Created(Box::new(Created { origin, result, prompt }))
             });
         }
         self.tasks.dialog = Some(d);
@@ -1357,6 +1414,41 @@ impl Tasks {
 
 fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// An agent's task, made in a job: the repo of `cwd`, the requested base (checked) or the default,
+/// the requested agent if installed, a free slug, then the worktree.
+fn api_create(cwd: Option<PathBuf>, cfg: &Config, req: &ApiTask, id: u64) -> Result<(Task, Vec<String>), String> {
+    let p = prep(cwd, cfg).map_err(|k| t(k).to_string())?;
+    let tc = &cfg.tasks;
+    let base = req.base.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).unwrap_or(p.base);
+    tasks::verify_base(&p.repo, &base)?;
+    let agent =
+        req.agent.clone().filter(|a| p.installed.contains(&a.as_str())).unwrap_or_else(|| {
+            if p.installed.contains(&tc.agent.as_str()) { tc.agent.clone() } else { p.installed[0].to_string() }
+        });
+    let dir = tasks::tasks_dir(&p.repo, &tc.dir);
+    let slug = tasks::free_slug(&tasks::slug(&req.title), |s| {
+        dir.join(s).exists() || crate::attempts::branch_exists(&p.repo, &tasks::branch_for(&tc.branch_prefix, s, None))
+    });
+    let path = dir.join(&slug);
+    let branch = tasks::branch_for(&tc.branch_prefix, &slug, None);
+    let copied = tasks::create(&p.repo, &path, &branch, &base, &tc.copy)?;
+    let task = Task {
+        id,
+        title: req.title.trim().to_string(),
+        repo: p.repo,
+        path: tasks::canonical(&path),
+        branch,
+        base,
+        agent,
+        profile: p.profile,
+        issue: None,
+        created: unix_now(),
+        merged: None,
+        announced: false,
+    };
+    Ok((task, copied))
 }
 
 /// The repo of `cwd` (its main repo, also from inside a worktree), with what the dialog shows.
