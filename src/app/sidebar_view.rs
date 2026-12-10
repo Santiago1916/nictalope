@@ -12,10 +12,22 @@ impl App {
         ui.add_space(if IS_MAC { 30.0 } else { 6.0 });
         let mut launch: Option<(String, Option<String>)> = None;
         let mut to_rail = false;
+        let mut new_task = false;
         ui.horizontal(|ui| {
             launch = self.new_session_menu(ui, RichText::new(t("side.new")).color(self.ui.text)).1;
+            if self.cfg.tasks.enabled
+                && ui
+                    .add(egui::Button::new(RichText::new(t("tasks.new_button")).color(self.ui.text)))
+                    .on_hover_text(t("tasks.new_button_hint"))
+                    .clicked()
+            {
+                new_task = true;
+            }
             to_rail = self.rail_collapse_button(ui);
         });
+        if new_task {
+            self.open_new_task();
+        }
         if to_rail {
             self.toggle_rail();
         }
@@ -82,6 +94,7 @@ impl App {
         self.background_section(ui);
         self.layout_card(ui);
         self.attempts_card(ui);
+        self.tasks_card(ui);
         self.picked_bar(ui);
 
         let stuck_color = self.kit().stuck;

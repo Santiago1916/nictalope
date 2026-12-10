@@ -48,6 +48,20 @@ pr_draft = false    # los PR nuevos nacen en borrador
 
 Los comandos (`git add`, `git commit -- <archivos>`, `git push` y `gh pr create`) se muestran antes de correr y usan la identidad de git y el token de `gh` del perfil del panel. El commit lleva solo los archivos marcados; lo que ya tuvieras en el *stage* de otros archivos queda como estaba. Sin `gh` no aparece la opción del PR, y sin remoto solo se hace commit.
 
+## Tareas
+
+```toml
+[tasks]
+enabled = true
+branch_prefix = "feat/"         # rama: feat/<nombre>, o feat/<n.º>-<título> desde un issue
+dir = ""                        # vacío: <repo>-tareas al lado del repo; si no, <dir>/<repo>
+agent = "claude"                # el agente con que nace cada tarea (si está instalado)
+copy = [".env", ".env.local"]   # archivos ignorados que se copian del repo al worktree nuevo
+watch_merged = true             # preguntarle a GitHub (`gh pr view`) si el PR de cada tarea se fusionó
+```
+
+Las tareas se guardan en `tasks.json` (carpeta de datos, permisos `0600`). Un panel que trabaja dentro de la carpeta de una tarea es su panel, así que al restaurar la sesión vuelve a quedar enlazado. `copy` solo acepta rutas relativas dentro del repo y nunca pisa un archivo que ya esté en el worktree. Para los issues y el PR fusionado se usa `gh` con la cuenta del perfil de la carpeta de la tarea; sin `gh`, las tareas se crean desde un nombre y se archivan a mano.
+
 ## MCP compartido y bóveda de secretos
 
 Declara tus servidores MCP una vez en `~/.config/nictalope/mcp.toml` (`%APPDATA%\nictalope\mcp.toml` en Windows):

@@ -48,6 +48,20 @@ pr_draft = false    # new PRs start as drafts
 
 The commands (`git add`, `git commit -- <files>`, `git push` and `gh pr create`) are shown before they run and use the pane profile's git identity and `gh` token. The commit takes only the ticked files; anything you had staged in other files stays as it was. Without `gh` there is no PR option, and without a remote it only commits.
 
+## Tasks
+
+```toml
+[tasks]
+enabled = true
+branch_prefix = "feat/"         # branch: feat/<name>, or feat/<number>-<title> from an issue
+dir = ""                        # empty: <repo>-tareas next to the repo; otherwise <dir>/<repo>
+agent = "claude"                # the agent each task starts with (if installed)
+copy = [".env", ".env.local"]   # ignored files copied from the repo into the new worktree
+watch_merged = true             # ask GitHub (`gh pr view`) whether each task's PR was merged
+```
+
+Tasks are saved in `tasks.json` (data folder, `0600`). A pane working inside a task's folder is that task's pane, so a restored session links it again. `copy` only takes relative paths inside the repo and never overwrites a file already in the worktree. Issues and the merged-PR check use `gh` with the account of the task folder's profile; without `gh`, tasks are made from a name and archived by hand.
+
 ## Shared MCP and keychain secrets
 
 Declare your MCP servers once in `~/.config/nictalope/mcp.toml` (`%APPDATA%\nictalope\mcp.toml` on Windows):

@@ -80,6 +80,7 @@ mod sidebar_rail_view;
 mod sidebar_view;
 mod stuck_view;
 mod system_metrics_view;
+mod tasks_view;
 mod term_input;
 mod terminals_view;
 mod translucency_view;
@@ -209,6 +210,8 @@ pub struct App {
     orch: orchestrate_view::Orch,
     /// Mismo prompt a varios agentes en worktrees: los grupos de intentos, su cuadro y la comparación.
     attempts: attempts_view::Attempts,
+    /// Tareas: un worktree con su agente, de un nombre o un issue, archivadas al fusionarse.
+    tasks: tasks_view::Tasks,
     /// Comentarios sin mandar de la última revisión cerrada (vuelven si se reabre el mismo panel).
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
@@ -455,6 +458,7 @@ impl App {
             last_click: None,
             term_search: Search::default(),
             attempts: Default::default(),
+            tasks: Default::default(),
             review: None,
             orch: Default::default(),
             review_kept: None,
@@ -1494,6 +1498,7 @@ impl App {
                     self.open_checkpoints(id);
                 }
             }
+            Action::NewTask => self.open_new_task(),
             Action::Ship => {
                 if let Some(id) = self.review.as_ref().map(|r| r.pane).or_else(|| self.focused_id()) {
                     self.open_ship(id);
@@ -1644,6 +1649,13 @@ impl App {
         }
         // Ajustes: Esc cancela; lo demás no va al terminal.
         if self.settings_own_keyboard(&events) {
+            for a in actions {
+                self.run_action(a);
+            }
+            return;
+        }
+        // Tareas: con «Nueva tarea» o la confirmación de archivar abiertas, el teclado es suyo.
+        if self.tasks_own_keyboard(&events) {
             for a in actions {
                 self.run_action(a);
             }
@@ -1848,6 +1860,7 @@ impl eframe::App for App {
         self.budget_tick();
         self.ide_tick(focused_now);
         self.tick_attempts();
+        self.tick_tasks();
         self.update_status(focused_now);
         self.shell_marks_tick(focused_now);
         self.stuck_tick(focused_now);
@@ -1918,6 +1931,7 @@ impl eframe::App for App {
         self.plugins_frame(ui);
         self.broadcast_ui(ui);
         self.attempts_ui(ui);
+        self.tasks_ui(ui);
         self.layout_trust_ui(ui);
         self.share_ui(ui);
         self.features_overlay(ui);
