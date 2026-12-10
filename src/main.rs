@@ -75,6 +75,7 @@ mod sixel;
 mod state;
 mod stuck;
 mod system_metrics;
+mod tasks;
 mod themes;
 mod tips;
 mod translucency;

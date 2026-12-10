@@ -62,6 +62,8 @@ pub struct Config {
     pub verify: crate::verify::VerifyConfig,
     /// Commit, push y PR desde la revisión (`[review]`). Ver ship.rs.
     pub review: crate::ship::ReviewConfig,
+    /// Tareas: un worktree con su rama y su agente (`[tasks]`). Ver tasks.rs.
+    pub tasks: crate::tasks::TasksConfig,
     /// Imágenes en la terminal (protocolo gráfico de kitty y sixel). Ver graphics.rs.
     pub images: crate::graphics::ImagesConfig,
     /// Daemon dueño de los PTY: los procesos sobreviven al cierre de la ventana. Ver daemon.rs.
@@ -425,6 +427,7 @@ impl Default for Config {
             budget: crate::budget::BudgetConfig::default(),
             verify: crate::verify::VerifyConfig::default(),
             review: crate::ship::ReviewConfig::default(),
+            tasks: crate::tasks::TasksConfig::default(),
             images: crate::graphics::ImagesConfig::default(),
             daemon: crate::daemon::DaemonConfig::default(),
             browser: crate::browser::BrowserConfig::default(),
@@ -532,7 +535,7 @@ impl Default for TerminalConfig {
 /// Atajos por defecto. El archivo de config los sobrescribe uno a uno.
 /// Atajos que cambian fuera de macOS, donde `cmd` es Ctrl+Shift y `cmd+shift`/`cmd+alt` son ambos
 /// Ctrl+Shift+Alt: ⌘⌥T (tema) chocaría con ⌘⇧T (nueva pestaña con Claude).
-pub const NON_MAC_KEYS: &[(&str, &str)] = &[("next_theme", "cmd+alt+y")];
+pub const NON_MAC_KEYS: &[(&str, &str)] = &[("next_theme", "cmd+alt+y"), ("new_task", "cmd+alt+a")];
 
 /// Los atajos de fábrica para macOS (`mac = true`) o para Linux y Windows.
 pub fn default_keys(mac: bool) -> Vec<(&'static str, &'static str)> {
@@ -580,6 +583,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("metrics", "cmd+shift+u"),
     // Mismo prompt a varios agentes, cada uno en su worktree, para comparar y quedarse con uno.
     ("attempts", "cmd+shift+n"),
+    // Nueva tarea: un worktree con su rama y su agente, desde un nombre o un issue de GitHub.
+    ("new_task", "cmd+alt+n"),
     // Mostrar unos segundos los secretos tapados en pantalla.
     ("reveal_secrets", "cmd+alt+v"),
     // Grabadora de vuelo: la línea de tiempo de lo que hizo el agente del panel.
@@ -1036,6 +1041,18 @@ enabled = true
 ship = true
 pr_draft = false                # los PR nuevos nacen en borrador
 
+# Tareas (⌘⌥N, ⌘P › «Nueva tarea…» o «＋ Tarea» en el sidebar): cada una es un worktree con su rama y su
+# agente, desde un nombre o un issue de GitHub (con `gh`). Viven en el sidebar con su estado, el diff,
+# el PR y su CI y sus puertos, sobreviven al cierre de la app y, cuando el PR se fusiona, ofrecen
+# archivarlas (borra el worktree y la rama local, siempre con confirmación).
+[tasks]
+enabled = true
+branch_prefix = "feat/"         # rama: feat/<nombre>, o feat/<n.º>-<título> desde un issue
+dir = ""                        # vacío: <repo>-tareas al lado del repo
+agent = "claude"                # el agente con que nace cada tarea (si está instalado)
+copy = [".env", ".env.local"]   # archivos ignorados que se copian del repo al worktree nuevo
+watch_merged = true             # preguntarle a GitHub (`gh pr view`) si el PR de cada tarea se fusionó
+
 # Visor integrado por CDP (⌘⇧I): cuando un agente usa Playwright MCP en modo headless, muestra la
 # página en un panel dividido sin abrir ventanas externas; también sirve para localhost, test --ui y show-report.
 [browser]
@@ -1122,6 +1139,7 @@ stt_cmd = ""                    # comando propio de voz a texto (imprime la tran
 # share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
 # metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
 # ship = ""                      # sin atajo de fábrica: commit, push y PR (también «Commit…» en la revisión)
+# new_task = "cmd+alt+n"         # fuera de macOS, "cmd+alt+a" (Ctrl+Shift+Alt+A): nueva tarea desde un nombre o un issue
 # attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
 # sweep_attempts = ""            # sin atajo de fábrica: quitar intentos viejos (con los comandos a la vista)
@@ -1247,6 +1265,7 @@ mod tests {
         assert_eq!(cfg.budget, d.budget);
         assert_eq!(cfg.verify, d.verify);
         assert_eq!(cfg.review, d.review);
+        assert_eq!(cfg.tasks, d.tasks);
         assert_eq!(cfg.checkpoints, d.checkpoints);
         assert_eq!(cfg.images.enabled, d.images.enabled);
         assert_eq!(cfg.images.max_mib, d.images.max_mib);

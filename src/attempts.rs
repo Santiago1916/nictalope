@@ -36,7 +36,7 @@ pub struct GitCmd {
 }
 
 impl GitCmd {
-    fn new(dir: &Path, args: &[&str]) -> Self {
+    pub fn new(dir: &Path, args: &[&str]) -> Self {
         Self { dir: dir.to_path_buf(), args: args.iter().map(|s| s.to_string()).collect() }
     }
 

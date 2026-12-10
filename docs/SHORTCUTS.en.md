@@ -29,6 +29,7 @@
 | Markdown notes & checklists | `⌘⇧J` | `Ctrl+Shift+Alt+J` |
 | Send selection to Claude | `⌘⌥K` | `Ctrl+Shift+Alt+K` |
 | Reveal masked secrets | `⌘⌥V` | `Ctrl+Shift+Alt+V` |
+| New task (worktree, branch and agent) | `⌘⌥N` | `Ctrl+Shift+Alt+A` |
 | Send same prompt to multiple agents | `⌘⇧N` | `Ctrl+Shift+Alt+N` |
 | Record pane | `⌘⇧O` | `Ctrl+Shift+Alt+O` |
 | Usage metrics | `⌘⇧U` | `Ctrl+Shift+Alt+U` |
@@ -40,4 +41,4 @@
 
 On Linux and Windows, `cmd` maps to `Ctrl+Shift` (so `Ctrl+letter` still reaches the shell), `cmd+shift` and `cmd+alt` add `Alt`, `Ctrl+C` copies when text is selected and sends SIGINT otherwise, and `Ctrl+Shift+C` / `Ctrl+Shift+V` always copy and paste. On macOS, `⌘←`/`⌘→` jump to start/end of line and `⌘⌫` deletes the line.
 
-Every shortcut is customizable under `[keys]` (including unbound actions: `broadcast`, `project_layout`, `share`, `compare_attempts`, `sweep_attempts`, `checkpoints`, `quick_terminal`, `schedule`, and `awake`). On Spanish keyboards `⌥` types `@ # | [ ]`, so `option_as_alt` defaults to `false` while `⌥←`/`⌥→` still jump by word.
+Every shortcut is customizable under `[keys]` (including unbound actions: `broadcast`, `project_layout`, `share`, `compare_attempts`, `sweep_attempts`, `checkpoints`, `quick_terminal`, `schedule`, `awake`, and `ship`: commit, push and PR). On Spanish keyboards `⌥` types `@ # | [ ]`, so `option_as_alt` defaults to `false` while `⌥←`/`⌥→` still jump by word.

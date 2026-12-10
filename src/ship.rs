@@ -512,6 +512,11 @@ pub fn run_all(cmds: &[Cmd], env: &[(String, String)]) -> Outcome {
     out
 }
 
+/// Runs `gh` in `dir` with the pane's environment and returns its stdout.
+pub fn gh(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String, String> {
+    run(&Cmd::gh(dir, args.iter().map(|s| s.to_string()).collect()), env)
+}
+
 pub fn gh_bin() -> Option<&'static str> {
     crate::platform::gh_candidates().iter().copied().find(|p| !Path::new(p).is_absolute() || Path::new(p).exists())
 }
