@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.11.0](https://github.com/Santiago1916/nictalope/compare/v0.10.0...v0.11.0) (2026-12-10)
+
+
+### Añadido
+
+* **api:** task new/list, wait and an MCP server for coordinating agents ([#150](https://github.com/Santiago1916/nictalope/issues/150)) ([6758709](https://github.com/Santiago1916/nictalope/commit/6758709f9d3b09a6c16bb0385c8129e917dd12c7))
+* **browser:** pick a page element and send it to the agent ([#156](https://github.com/Santiago1916/nictalope/issues/156)) ([d463f56](https://github.com/Santiago1916/nictalope/commit/d463f569d62aaa9dce89c369747abe8a35efce1f))
+* **review:** commit, push and open the PR from the review ([#147](https://github.com/Santiago1916/nictalope/issues/147)) ([112c633](https://github.com/Santiago1916/nictalope/commit/112c63362ab53d45f29316a736a21551287caf98))
+* **review:** send PR threads, comments and failing checks to agent ([#149](https://github.com/Santiago1916/nictalope/issues/149)) ([16f6bd3](https://github.com/Santiago1916/nictalope/commit/16f6bd30095d4cfbbc4f59b28815016786a541c8))
+* **sessions:** detect 23 more agents and offer them for tasks ([#151](https://github.com/Santiago1916/nictalope/issues/151)) ([762409c](https://github.com/Santiago1916/nictalope/commit/762409ca51b0bd8b5b7043a07c2a3348210e99ec))
+* **tasks:** tasks as a worktree with its agent, from a name or issue ([#148](https://github.com/Santiago1916/nictalope/issues/148)) ([7516176](https://github.com/Santiago1916/nictalope/commit/7516176d8b85bdc1e7caec19199ef940381963dc))
+
+
+### Corregido
+
+* **browser:** sharp viewer with real keys, clicks and page dialogs ([#146](https://github.com/Santiago1916/nictalope/issues/146)) ([a71cd73](https://github.com/Santiago1916/nictalope/commit/a71cd7335ff9546b28bec540166a620aedb6b0a4))
+* **tasks:** harden tasks and agent-made tasks after review ([#155](https://github.com/Santiago1916/nictalope/issues/155)) ([25d6976](https://github.com/Santiago1916/nictalope/commit/25d69769c1847099e55c92f97d805180377a15c1))
+
 ## [0.10.0](https://github.com/Santiago1916/nictalope/compare/v0.9.0...v0.10.0) (2026-12-08)
 
 
