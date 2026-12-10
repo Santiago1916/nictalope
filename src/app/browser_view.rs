@@ -4,11 +4,19 @@
 
 use std::collections::{HashMap, HashSet};
 
+use egui::emath::GuiRounding;
+
 use super::*;
-use crate::browser::{self, Cmd, Dock, MouseBtn, MouseKind, PortProbe, Session, Source, cdp_modifiers, egui_key_to_cdp};
+use crate::browser::{
+    self, ClickCounter, Cmd, Dock, JsDialog, KeyEvent, KeyOp, MouseBtn, MouseKind, PortProbe, Session, Source, cdp_modifiers,
+};
 use crate::dock::Panel;
 
 const CANVAS_ID: &str = "browser-canvas";
+const DIALOG_INPUT_ID: &str = "browser-dialog-input";
+/// Al redimensionar el panel, la página cambia de tamaño como mucho cada tanto (cada cambio reinicia
+/// el screencast); el tamaño final siempre llega, para que el cuadro quede a escala 1 y nítido.
+const VIEWPORT_EVERY: Duration = Duration::from_millis(120);
 
 #[derive(Default)]
 pub(super) struct BrowserSide {
@@ -26,6 +34,37 @@ pub(super) struct BrowserSide {
     /// Esperando a que un panel (p. ej. `playwright test --ui` o `show-report`) levante su puerto HTTP.
     watch_pane: Option<(PaneId, HashSet<u16>, Instant)>,
     last_sent_viewport: (u32, u32),
+    viewport_sent_at: Option<Instant>,
+    /// Doble y triple clic: el mismo `clickCount` al apretar y al soltar.
+    clicks: ClickCounter,
+    /// Botones apretados sobre la página (bits de [`MouseBtn::bit`]): mientras haya alguno, la página
+    /// sigue al ratón aunque salga del lienzo, y lo suelta donde se suelte.
+    buttons: u8,
+    /// Dónde quedó el ratón en la página, en píxeles CSS.
+    last_page_pos: (f32, f32),
+    /// Teclas apretadas en la página: se sueltan si el lienzo pierde el foco.
+    held: Vec<(egui::Key, KeyEvent)>,
+    had_focus: bool,
+    /// El diálogo de la página que se muestra y lo que se escribe en un `prompt()`.
+    dialog: Option<(JsDialog, String)>,
+    /// El último diálogo contestado: no vuelve a salir mientras la página termina de cerrarlo.
+    answered_dialog: Option<u64>,
+    /// Dónde se dibujó la página y su tamaño en píxeles CSS (para las demos).
+    last_page: Option<(Rect, Vec2)>,
+}
+
+impl BrowserSide {
+    /// Una sesión nueva empieza sin botones, teclas ni diálogos pendientes.
+    fn reset_input(&mut self) {
+        self.tex = None;
+        self.last_sent_viewport = (0, 0);
+        self.viewport_sent_at = None;
+        self.buttons = 0;
+        self.held.clear();
+        self.dialog = None;
+        self.answered_dialog = None;
+        self.last_page = None;
+    }
 }
 
 impl App {
@@ -112,9 +151,9 @@ impl App {
         {
             return;
         }
-        self.browser.tex = None;
-        self.browser.last_sent_viewport = (0, 0);
-        self.browser.session = Some(Session::spawn(Source::Attach(port), self.wake.clone()));
+        self.browser.reset_input();
+        let scale = self.ctx.pixels_per_point();
+        self.browser.session = Some(Session::spawn(Source::Attach(port), scale, self.wake.clone()));
     }
 
     pub(super) fn open_browser_url(&mut self, url: &str) {
@@ -136,9 +175,9 @@ impl App {
             sess.send(Cmd::Navigate(norm));
             return;
         }
-        self.browser.tex = None;
-        self.browser.last_sent_viewport = (0, 0);
-        self.browser.session = Some(Session::spawn(Source::Managed { initial_url: norm }, self.wake.clone()));
+        self.browser.reset_input();
+        let scale = self.ctx.pixels_per_point();
+        self.browser.session = Some(Session::spawn(Source::Managed { initial_url: norm }, scale, self.wake.clone()));
     }
 
     /// Vigila un panel recién abierto (p. ej. `playwright test --ui` o `show-report`) y, en cuanto
@@ -233,7 +272,10 @@ impl App {
 
     pub(super) fn browser_body(&mut self, ui: &mut egui::Ui, dock: Dock) {
         let Some(sess) = self.browser.session.as_ref() else { return };
-        let status = sess.shared.lock().ok().map(|s| s.status.clone()).unwrap_or_default();
+        let (status, page_dialog, copied) = match sess.shared.lock() {
+            Ok(mut s) => (s.status.clone(), s.dialog.clone(), s.copied.take()),
+            Err(_) => (browser::StatusSnap::default(), None, None),
+        };
         if let Ok(s) = sess.shared.lock()
             && let Some(f) = &s.frame
             && self.browser.tex.as_ref().is_none_or(|(seq, _)| *seq != f.seq)
@@ -248,6 +290,11 @@ impl App {
             };
             self.browser.tex = Some((f.seq, handle));
         }
+        // Lo copiado en la página (⌘C, Ctrl+C) va al portapapeles, salvo que parezca un secreto.
+        if let Some(text) = copied.filter(|t| !t.is_empty()) {
+            self.copy_guarded(text);
+        }
+        let new_dialog = self.sync_page_dialog(page_dialog);
 
         let url_id = Id::unique("browser-url-bar");
         let editing_url = ui.memory(|m| m.has_focus(url_id));
@@ -353,136 +400,36 @@ impl App {
 
         ui.separator();
 
-        // Lienzo interactivo de la página (se redimensiona exactamente al tamaño disponible del panel).
+        // Lienzo interactivo de la página: la página se ajusta al tamaño del panel.
         let avail = ui.available_rect_before_wrap();
         ui.painter().rect_filled(avail, 0.0, self.theme.bg);
-
-        if let Some(sess) = self.browser.session.as_ref() {
-            let target_vp = (avail.width().round().max(320.0) as u32, avail.height().round().max(240.0) as u32);
-            if target_vp.0.abs_diff(self.browser.last_sent_viewport.0) > 16
-                || target_vp.1.abs_diff(self.browser.last_sent_viewport.1) > 16
-            {
-                self.browser.last_sent_viewport = target_vp;
-                sess.send(Cmd::Viewport(target_vp.0, target_vp.1));
-            }
-        }
+        self.send_viewport(avail);
 
         let canvas_id = Id::unique(CANVAS_ID);
         let resp = ui.interact(avail, canvas_id, Sense::click_and_drag());
-        let has_canvas_focus = ui.memory(|m| m.has_focus(canvas_id));
+        let has_focus = ui.memory(|m| m.has_focus(canvas_id));
+        if has_focus {
+            // Como en el terminal: flechas, Tab y Esc son de la página; egui no mueve ni suelta el foco.
+            let filter = EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+            ui.memory_mut(|m| m.set_focus_lock_filter(canvas_id, filter));
+        }
+        if self.browser.had_focus && !has_focus {
+            self.release_held_keys();
+        }
+        self.browser.had_focus = has_focus;
+        let events = ui.input(|i| i.events.clone());
+        // Los atajos de nictalope siguen siendo de nictalope, salvo los que solo sirven en el
+        // terminal (`Action::terminal_only`); lo demás va a la página.
+        let key_ops = if has_focus && self.browser.dialog.is_none() {
+            browser::translate_keys(&events, IS_MAC, |k, m| self.match_action(k, m).is_some_and(|a| !a.terminal_only()))
+        } else {
+            Vec::new()
+        };
 
-        if let Some((_, tex_handle)) = &self.browser.tex {
-            let (css_w, css_h) = self
-                .browser
-                .session
-                .as_ref()
-                .and_then(|s| s.shared.lock().ok().and_then(|g| g.frame.as_ref().map(|f| (f.css_w, f.css_h))))
-                .unwrap_or((avail.width().max(320.0), avail.height().max(240.0)));
-            let tex_size = tex_handle.resolution_vec2();
-            let scale = (avail.width() / tex_size.x.max(1.0)).min(avail.height() / tex_size.y.max(1.0));
-            let draw_size = tex_size * scale;
-            let img_rect = Rect::from_center_size(avail.center(), draw_size);
-            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            ui.painter().image(tex_handle.id(), img_rect, uv, Color32::WHITE);
-            if has_canvas_focus {
-                ui.painter().rect_stroke(
-                    avail.shrink(1.0),
-                    0.0,
-                    Stroke::new(1.0, accent.gamma_multiply(0.55)),
-                    egui::StrokeKind::Inside,
-                );
-            }
-
-            if let Some(sess) = self.browser.session.as_ref() {
-                let to_cdp = |pos: egui::Pos2| -> (f32, f32) {
-                    let rx = ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0);
-                    let ry = ((pos.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.0, 1.0);
-                    (rx * css_w, ry * css_h)
-                };
-                let mods = ui.input(|i| cdp_modifiers(i.modifiers));
-                if resp.clicked() || resp.drag_started() {
-                    ui.memory_mut(|m| m.request_focus(canvas_id));
-                }
-                for ev in ui.input(|i| i.events.clone()) {
-                    match ev {
-                        egui::Event::PointerMoved(pos) if img_rect.contains(pos) => {
-                            let (x, y) = to_cdp(pos);
-                            let held = ui.input(|i| {
-                                if i.pointer.primary_down() {
-                                    MouseBtn::Left
-                                } else if i.pointer.secondary_down() {
-                                    MouseBtn::Right
-                                } else {
-                                    MouseBtn::None
-                                }
-                            });
-                            sess.send(Cmd::Mouse { kind: MouseKind::Moved, x, y, button: held, clicks: 0, modifiers: mods });
-                        }
-                        egui::Event::PointerButton { pos, button, pressed, .. } if img_rect.contains(pos) => {
-                            ui.memory_mut(|m| m.request_focus(canvas_id));
-                            let (x, y) = to_cdp(pos);
-                            let btn = match button {
-                                egui::PointerButton::Primary => MouseBtn::Left,
-                                egui::PointerButton::Middle => MouseBtn::Middle,
-                                egui::PointerButton::Secondary => MouseBtn::Right,
-                                _ => continue,
-                            };
-                            let clicks = if resp.double_clicked() { 2 } else { 1 };
-                            sess.send(Cmd::Mouse {
-                                kind: if pressed { MouseKind::Pressed } else { MouseKind::Released },
-                                x,
-                                y,
-                                button: btn,
-                                clicks,
-                                modifiers: mods,
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                if resp.hovered() {
-                    let scroll = ui.input(|i| i.smooth_scroll_delta);
-                    if scroll != Vec2::ZERO
-                        && let Some(pos) = ui.ctx().pointer_hover_pos()
-                    {
-                        let (x, y) = to_cdp(pos);
-                        sess.send(Cmd::Mouse {
-                            kind: MouseKind::Wheel { dx: -scroll.x, dy: -scroll.y },
-                            x,
-                            y,
-                            button: MouseBtn::None,
-                            clicks: 0,
-                            modifiers: mods,
-                        });
-                    }
-                }
-                if has_canvas_focus && !editing_url {
-                    for ev in ui.input(|i| i.events.clone()) {
-                        match ev {
-                            egui::Event::Text(txt) if !txt.is_empty() => {
-                                sess.send(Cmd::InsertText(txt));
-                            }
-                            egui::Event::Paste(txt) if !txt.is_empty() => {
-                                sess.send(Cmd::InsertText(txt));
-                            }
-                            egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                                if modifiers.mac_cmd || modifiers.ctrl {
-                                    continue;
-                                }
-                                if let Some((k, code, vk)) = egui_key_to_cdp(key) {
-                                    sess.send(Cmd::Key {
-                                        key: k.into(),
-                                        code: code.into(),
-                                        vk,
-                                        text: if key == Key::Enter { Some("\r".into()) } else { None },
-                                        modifiers: cdp_modifiers(modifiers),
-                                    });
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+        self.browser.last_page = self.draw_page(ui, avail, has_focus.then_some(accent));
+        if let Some((img_rect, css)) = self.browser.last_page {
+            if self.page_input(ui, &resp, img_rect, css, &events, key_ops) {
+                ui.memory_mut(|m| m.request_focus(canvas_id));
             }
         } else {
             let msg = if let Some(err) = &status.error {
@@ -498,6 +445,7 @@ impl App {
             };
             ui.painter().text(avail.center(), Align2::CENTER_CENTER, msg, FontId::proportional(ui_kit::TEXT_LEAD), muted);
         }
+        self.page_dialog(ui, avail, has_focus, new_dialog);
 
         if let Some(sess) = self.browser.session.as_ref() {
             if let Some(raw_url) = nav_to {
@@ -522,4 +470,305 @@ impl App {
             self.close_browser();
         }
     }
+
+    /// ¿El teclado es de la página? (el lienzo del visor tiene el foco).
+    pub(super) fn browser_canvas_focused(&self) -> bool {
+        self.browser.session.is_some() && self.ctx.memory(|m| m.has_focus(Id::unique(CANVAS_ID)))
+    }
+
+    /// Dónde cae en la ventana el punto (`x`, `y`) de la página, en píxeles CSS (para las demos).
+    pub(super) fn browser_page_pos(&self, x: f32, y: f32) -> Option<egui::Pos2> {
+        let (rect, css) = self.browser.last_page?;
+        Some(rect.min + egui::vec2(x / css.x.max(1.0) * rect.width(), y / css.y.max(1.0) * rect.height()))
+    }
+
+    /// Pide a la página el tamaño del panel. Mientras se arrastra el borde, como mucho cada
+    /// [`VIEWPORT_EVERY`]; el tamaño final siempre llega, para que el cuadro quede a escala 1.
+    fn send_viewport(&mut self, avail: Rect) {
+        let Some(sess) = self.browser.session.as_ref() else { return };
+        let target = (avail.width().round().max(1.0) as u32, avail.height().round().max(1.0) as u32);
+        if target == self.browser.last_sent_viewport {
+            return;
+        }
+        if self.browser.viewport_sent_at.is_none_or(|at| at.elapsed() >= VIEWPORT_EVERY) {
+            self.browser.last_sent_viewport = target;
+            self.browser.viewport_sent_at = Some(Instant::now());
+            sess.send(Cmd::Viewport(target.0, target.1));
+        } else {
+            self.ctx.request_repaint_after(VIEWPORT_EVERY);
+        }
+    }
+
+    /// Dibuja el último cuadro entero y centrado en `avail` (alineado al píxel, para que el texto se
+    /// vea nítido). Devuelve dónde quedó y el tamaño de la página en píxeles CSS.
+    fn draw_page(&self, ui: &egui::Ui, avail: Rect, focus_ring: Option<Color32>) -> Option<(Rect, Vec2)> {
+        let (_, tex) = self.browser.tex.as_ref()?;
+        let tex_size = tex.resolution_vec2();
+        let fit = (avail.width() / tex_size.x.max(1.0)).min(avail.height() / tex_size.y.max(1.0));
+        let draw = tex_size * fit;
+        let min = (avail.center() - draw / 2.0).round_to_pixels(ui.ctx().pixels_per_point());
+        let rect = Rect::from_min_size(min, draw);
+        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+        if let Some(c) = focus_ring {
+            ui.painter().rect_stroke(avail.shrink(1.0), 0.0, Stroke::new(1.0, c.gamma_multiply(0.55)), egui::StrokeKind::Inside);
+        }
+        let css = self
+            .browser
+            .session
+            .as_ref()
+            .and_then(|s| s.shared.lock().ok().and_then(|g| g.frame.as_ref().map(|f| egui::vec2(f.css_w, f.css_h))))
+            .unwrap_or(draw);
+        Some((rect, css))
+    }
+
+    /// Ratón y teclado del cuadro hacia la página. Devuelve si hay que darle el foco al lienzo.
+    fn page_input(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        img: Rect,
+        css: Vec2,
+        events: &[egui::Event],
+        key_ops: Vec<KeyOp>,
+    ) -> bool {
+        let BrowserSide { session, clicks, buttons, last_page_pos, held, dialog, .. } = &mut self.browser;
+        let Some(sess) = session.as_ref() else { return false };
+        let to_page = |pos: egui::Pos2| -> (f32, f32) {
+            let rx = ((pos.x - img.left()) / img.width().max(1.0)).clamp(0.0, 1.0);
+            let ry = ((pos.y - img.top()) / img.height().max(1.0)).clamp(0.0, 1.0);
+            (rx * css.x, ry * css.y)
+        };
+        // Con un diálogo abierto la página está detenida: no recibe nada hasta que se conteste.
+        let blocked = dialog.is_some();
+        let over = |pos: egui::Pos2| !blocked && img.contains(pos) && resp.contains_pointer();
+        let now = Instant::now();
+        let mut focus = false;
+        for ev in events {
+            match ev {
+                // Mientras haya un botón apretado, el ratón sigue siendo de la página aunque salga del lienzo.
+                egui::Event::PointerMoved(pos) if *buttons != 0 || over(*pos) => {
+                    let (x, y) = to_page(*pos);
+                    *last_page_pos = (x, y);
+                    let modifiers = ui.input(|i| cdp_modifiers(i.modifiers));
+                    let button = held_button(*buttons);
+                    sess.send(Cmd::Mouse { kind: MouseKind::Moved, x, y, button, buttons: *buttons, clicks: 0, modifiers });
+                }
+                egui::Event::PointerButton { pos, button, pressed, modifiers } => {
+                    let Some(btn) = mouse_btn(*button) else { continue };
+                    let (x, y) = to_page(*pos);
+                    let modifiers = cdp_modifiers(*modifiers);
+                    if *pressed && over(*pos) {
+                        focus = true;
+                        let count = clicks.press(now, *pos, btn);
+                        *buttons |= btn.bit();
+                        *last_page_pos = (x, y);
+                        sess.send(Cmd::Mouse {
+                            kind: MouseKind::Pressed,
+                            x,
+                            y,
+                            button: btn,
+                            buttons: *buttons,
+                            clicks: count,
+                            modifiers,
+                        });
+                    } else if !*pressed && *buttons & btn.bit() != 0 {
+                        *buttons &= !btn.bit();
+                        *last_page_pos = (x, y);
+                        let count = clicks.count();
+                        sess.send(Cmd::Mouse {
+                            kind: MouseKind::Released,
+                            x,
+                            y,
+                            button: btn,
+                            buttons: *buttons,
+                            clicks: count,
+                            modifiers,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Soltó el botón fuera de la ventana y egui no lo vio: la página también lo suelta.
+        if *buttons != 0 && !ui.input(|i| i.pointer.any_down()) {
+            let (x, y) = *last_page_pos;
+            for btn in [MouseBtn::Left, MouseBtn::Right, MouseBtn::Middle] {
+                if *buttons & btn.bit() != 0 {
+                    *buttons &= !btn.bit();
+                    let count = clicks.count();
+                    sess.send(Cmd::Mouse {
+                        kind: MouseKind::Released,
+                        x,
+                        y,
+                        button: btn,
+                        buttons: *buttons,
+                        clicks: count,
+                        modifiers: 0,
+                    });
+                }
+            }
+        }
+        if !blocked && resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta);
+            if scroll != Vec2::ZERO
+                && let Some(pos) = ui.ctx().pointer_hover_pos()
+                && img.contains(pos)
+            {
+                let (x, y) = to_page(pos);
+                let modifiers = ui.input(|i| cdp_modifiers(i.modifiers));
+                let kind = MouseKind::Wheel { dx: -scroll.x, dy: -scroll.y };
+                sess.send(Cmd::Mouse { kind, x, y, button: MouseBtn::None, buttons: *buttons, clicks: 0, modifiers });
+            }
+        }
+        for op in key_ops {
+            match op {
+                KeyOp::Down(key, ev) => {
+                    if !held.iter().any(|(k, _)| *k == key) {
+                        held.push((key, ev.clone()));
+                    }
+                    sess.send(Cmd::Key { down: true, ev });
+                }
+                // Solo se suelta lo que la página vio apretar (no un atajo de nictalope), y con el
+                // mismo nombre: la «ñ» se suelta como «ñ», no como la tecla de EE. UU. que ocupa.
+                KeyOp::Up(key, mut ev) => {
+                    let Some(i) = held.iter().position(|(k, _)| *k == key) else { continue };
+                    let (_, down) = held.remove(i);
+                    (ev.key, ev.code, ev.vk) = (down.key, down.code, down.vk);
+                    sess.send(Cmd::Key { down: false, ev });
+                }
+                KeyOp::Text(text) => sess.send(Cmd::InsertText(text)),
+                KeyOp::CopySelection => sess.send(Cmd::CopySelection),
+            }
+        }
+        focus
+    }
+
+    /// Suelta en la página las teclas que quedaron apretadas (el lienzo perdió el foco).
+    fn release_held_keys(&mut self) {
+        let held = std::mem::take(&mut self.browser.held);
+        let Some(sess) = self.browser.session.as_ref() else { return };
+        for (_, mut ev) in held {
+            ev.text = None;
+            ev.commands.clear();
+            ev.repeat = false;
+            sess.send(Cmd::Key { down: false, ev });
+        }
+    }
+
+    /// Sigue el diálogo que tiene abierto la página. Devuelve si es uno nuevo.
+    fn sync_page_dialog(&mut self, page: Option<JsDialog>) -> bool {
+        let b = &mut self.browser;
+        match page {
+            None => {
+                b.dialog = None;
+                b.answered_dialog = None;
+                false
+            }
+            // Ya contestado: la página lo está cerrando.
+            Some(d) if b.answered_dialog == Some(d.seq) => {
+                b.dialog = None;
+                false
+            }
+            Some(d) if b.dialog.as_ref().is_some_and(|(cur, _)| cur.seq == d.seq) => false,
+            Some(d) => {
+                let input = d.default_prompt.clone();
+                b.dialog = Some((d, input));
+                true
+            }
+        }
+    }
+
+    /// El `alert`, `confirm`, `prompt` o `beforeunload` de la página, encima del lienzo: la página
+    /// queda detenida hasta que se conteste. Con el lienzo enfocado, Enter acepta y Esc cancela.
+    fn page_dialog(&mut self, ui: &egui::Ui, avail: Rect, canvas_focused: bool, new_dialog: bool) {
+        let kit = self.kit();
+        let Some((d, input)) = self.browser.dialog.as_mut() else { return };
+        ui.painter().rect_filled(avail, 0.0, Color32::from_black_alpha(96));
+        let is_prompt = d.kind == "prompt";
+        let asks = d.kind != "alert";
+        let title = match d.kind.as_str() {
+            "confirm" | "beforeunload" => t("browser.dialog_confirm"),
+            "prompt" => t("browser.dialog_prompt"),
+            _ => t("browser.dialog_alert"),
+        };
+        // Chrome ya no muestra el texto de `beforeunload`: va el aviso de siempre.
+        let message = if d.kind == "beforeunload" { t("browser.dialog_leave").to_string() } else { d.message.clone() };
+        let width = (avail.width() - 32.0).clamp(160.0, 380.0);
+        let input_id = Id::unique(DIALOG_INPUT_ID);
+        let mut answer: Option<bool> = None;
+        egui::Area::new(Id::unique("browser-js-dialog"))
+            .order(egui::Order::Middle)
+            .pivot(Align2::CENTER_CENTER)
+            .fixed_pos(avail.center())
+            .constrain_to(avail)
+            .show(ui.ctx(), |ui| {
+                kit.modal_frame(false).show(ui, |ui| {
+                    ui.set_width(width);
+                    let name = title.to_string();
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                        n.set_role(Role::Dialog);
+                        n.set_label(name);
+                    });
+                    ui.label(kit.heading(title));
+                    if !message.is_empty() {
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical().max_height((avail.height() * 0.5).max(60.0)).show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&message).size(ui_kit::TEXT_BODY)).wrap().selectable(true));
+                        });
+                    }
+                    if is_prompt {
+                        ui.add_space(6.0);
+                        let r = ui.add(egui::TextEdit::singleline(input).id(input_id).desired_width(f32::INFINITY));
+                        if new_dialog {
+                            r.request_focus();
+                        }
+                        if r.lost_focus() {
+                            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                                answer = Some(true);
+                            } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                answer = Some(false);
+                            }
+                        }
+                    }
+                    ui.add_space(10.0);
+                    if asks {
+                        if let Some(a) = kit.modal_actions(ui, t("browser.dialog_ok"), false) {
+                            answer = Some(a);
+                        }
+                    } else if ui.add(kit.button(t("browser.dialog_ok"))).clicked() {
+                        answer = Some(true);
+                    }
+                });
+            });
+        if canvas_focused && !is_prompt {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                answer = Some(true);
+            } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                answer = Some(!asks);
+            }
+        }
+        let Some(accept) = answer else { return };
+        let Some((d, input)) = self.browser.dialog.take() else { return };
+        self.browser.answered_dialog = Some(d.seq);
+        let prompt = (accept && d.kind == "prompt").then_some(input);
+        if let Some(sess) = self.browser.session.as_ref() {
+            sess.send(Cmd::Dialog { accept, prompt });
+        }
+        ui.memory_mut(|m| m.request_focus(Id::unique(CANVAS_ID)));
+    }
+}
+
+fn mouse_btn(b: egui::PointerButton) -> Option<MouseBtn> {
+    match b {
+        egui::PointerButton::Primary => Some(MouseBtn::Left),
+        egui::PointerButton::Middle => Some(MouseBtn::Middle),
+        egui::PointerButton::Secondary => Some(MouseBtn::Right),
+        _ => None,
+    }
+}
+
+/// El botón que se informa al mover con botones apretados.
+fn held_button(buttons: u8) -> MouseBtn {
+    [MouseBtn::Left, MouseBtn::Right, MouseBtn::Middle].into_iter().find(|b| buttons & b.bit() != 0).unwrap_or(MouseBtn::None)
 }
