@@ -199,6 +199,9 @@ impl Default for ClaudeIntegration {
 pub struct PushConfig {
     pub enabled: bool,
     pub url: String,
+    /// Tapping the notice opens the remote page (`[remote]`): the link sends its LAN or Tailscale
+    /// address and port (never the token) to the push service. Off by default.
+    pub click: bool,
 }
 
 /// [cauce](https://github.com/ingeniomaps/cauce): planificación verificable para agentes.
@@ -845,6 +848,7 @@ opencode = true
 [integrations.push]
 enabled = false
 url = ""                        # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
+click = false                   # true = tocar el aviso abre el remoto; manda su IP:puerto (sin el token) al servicio
 
 # Panel de métricas (⌘⇧U): lee los transcripts de Claude Code de ~/.claude y de la carpeta de cada perfil.
 # [metrics]
@@ -1283,6 +1287,10 @@ mod tests {
         assert!(!d.integrations.cauce.enabled);
         assert_eq!(cfg.system_metrics.enabled, d.system_metrics.enabled);
         assert_eq!(cfg.system_metrics.width, d.system_metrics.width);
+        assert_eq!(cfg.integrations.push.click, d.integrations.push.click);
+        assert!(!d.integrations.push.click);
+        let click: super::Config = toml::from_str("[integrations.push]\nenabled = true\nclick = true\n").unwrap();
+        assert!(click.integrations.push.click && click.integrations.push.url.is_empty());
         assert_eq!(cfg.remote.enabled, d.remote.enabled);
         assert!(!d.remote.enabled);
         assert_eq!(cfg.remote.bind, d.remote.bind);

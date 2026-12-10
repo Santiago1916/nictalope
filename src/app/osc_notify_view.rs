@@ -34,7 +34,7 @@ impl App {
             if window_focused {
                 self.toast_kind(Notice::Info, line);
             } else if self.cfg.integrations.push.enabled {
-                platform::push(&self.cfg.integrations.push.url, &title, &n.body);
+                self.phone_push(&title, &n.body);
             }
         }
     }

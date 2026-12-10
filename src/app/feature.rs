@@ -95,6 +95,8 @@ pub(super) struct Services<'a> {
     pub(super) lang: Lang,
     /// Permission requests waiting for an answer, oldest first.
     pub(super) approvals: &'a [Approval],
+    /// The tasks (worktrees with their agent).
+    pub(super) tasks: &'a tasks_view::Tasks,
     toast: &'a mut Option<(String, Instant, Option<crate::notice::Kind>)>,
     requests: &'a mut Vec<Request>,
 }
@@ -136,6 +138,8 @@ pub(super) enum Request {
     ReloadReview(PaneId),
     /// Send a prompt to the agent in a pane through the secrets guard (pasted, then Enter).
     SendPrompt { pane: PaneId, text: String },
+    /// Make a task in the repo of `pane` (from the phone), with `prompt` as its first message.
+    NewTask { pane: PaneId, title: String, prompt: String },
 }
 
 impl Services<'_> {
@@ -226,8 +230,23 @@ impl App {
     pub(super) fn with_features<R>(&mut self, f: impl FnOnce(&mut Features, &mut Services) -> R) -> R {
         let mut requests = Vec::new();
         let out = {
-            let App { cfg, wake, ui, theme, tabs, active, panes, procs, git, approvals, lang_override, toast, features, .. } =
-                self;
+            let App {
+                cfg,
+                wake,
+                ui,
+                theme,
+                tabs,
+                active,
+                panes,
+                procs,
+                git,
+                approvals,
+                lang_override,
+                toast,
+                features,
+                tasks,
+                ..
+            } = self;
             let focused = tabs.get(*active).map(|t| t.focused);
             let lang = i18n::resolve(lang_override.as_deref().unwrap_or(&cfg.ui.language));
             let mut cx = Services {
@@ -239,6 +258,7 @@ impl App {
                 focused,
                 lang,
                 approvals,
+                tasks,
                 toast,
                 requests: &mut requests,
             };
@@ -284,6 +304,7 @@ impl App {
                 Request::SweepAttempts(repo) => self.ask_sweep(Some(&repo)),
                 Request::RefreshGit => self.git.kick(),
                 Request::SendPrompt { pane, text } => self.send_prompt_guarded(pane, &text),
+                Request::NewTask { pane, title, prompt } => self.remote_new_task(pane, title, prompt),
                 Request::ReloadReview(pane) => {
                     if let Some(r) = self.review.as_mut().filter(|r| r.pane == pane) {
                         match r.reload() {

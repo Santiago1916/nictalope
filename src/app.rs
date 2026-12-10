@@ -1364,6 +1364,7 @@ impl App {
         let focused = self.focused_id();
         let mut any_working = false;
         let mut status_changed = false;
+        let mut pushes = Vec::new();
         for (id, p) in self.panes.iter_mut() {
             let agent = self.procs.get(id).and_then(|x| x.agent);
             // Con hooks, el estado es el que avisa el agente; si no, se deduce de la salida reciente.
@@ -1386,11 +1387,14 @@ impl App {
                 notify_done(*id, agent.unwrap_or("agente"), &p.title);
                 if self.cfg.integrations.push.enabled {
                     let msg = tf("notify.done", &[("agent", agent.unwrap_or("agente"))]);
-                    platform::push(&self.cfg.integrations.push.url, "nictalope", &format!("{msg} · {}", clean_title(&p.title)));
+                    pushes.push(format!("{msg} · {}", clean_title(&p.title)));
                 }
             }
             any_working |= p.status == Status::Working;
             status_changed |= prev != p.status;
+        }
+        for msg in pushes {
+            self.phone_push("nictalope", &msg);
         }
         if status_changed {
             self.sidebar_dirty();

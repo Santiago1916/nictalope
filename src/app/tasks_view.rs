@@ -648,12 +648,12 @@ impl App {
                 serde_json::json!({"pending": "nictalope le pidió confirmación a la persona: mira `nictalope task list` en un rato"}),
             );
         }
-        let (task, pane) = self.make_api_task(caller, req)?;
+        let (task, pane) = self.make_api_task(caller, req, true)?;
         Ok(serde_json::json!({"id": task.id, "pane": pane, "branch": task.branch, "path": task.path}))
     }
 
     /// Makes the task now (git runs here: one `worktree add`), opens its pane as the caller's.
-    fn make_api_task(&mut self, caller: PaneId, req: ApiTask) -> Result<(Task, Option<PaneId>), String> {
+    fn make_api_task(&mut self, caller: PaneId, req: ApiTask, link: bool) -> Result<(Task, Option<PaneId>), String> {
         let cwd = self.procs.get(&caller).and_then(|p| p.cwd.clone());
         let p = prep(cwd, &self.cfg).map_err(|k| t(k).to_string())?;
         let cfg = self.cfg.tasks.clone();
@@ -692,7 +692,7 @@ impl App {
             self.focus_pane(f);
         }
         if let Some(pane) = pane {
-            if let Some(pp) = self.panes.get_mut(&pane) {
+            if link && let Some(pp) = self.panes.get_mut(&pane) {
                 pp.opened_by = Some(caller);
             }
             if let Some(text) = req.prompt.filter(|t| !t.trim().is_empty()) {
@@ -702,6 +702,18 @@ impl App {
             }
         }
         Ok((task, pane))
+    }
+
+    /// A task made from the phone, in the repo of `pane` (the person is the one asking: no confirmation).
+    pub(super) fn remote_new_task(&mut self, pane: PaneId, title: String, prompt: String) {
+        if !self.cfg.tasks.enabled || !self.panes.contains_key(&pane) {
+            return;
+        }
+        let req = ApiTask { title, base: None, agent: None, prompt: Some(prompt).filter(|p| !p.trim().is_empty()) };
+        match self.make_api_task(pane, req, false) {
+            Ok((task, _)) => self.toast(tf("tasks.created", &[("branch", &task.branch)])),
+            Err(e) => self.toast(tf("tasks.error", &[("e", &e)])),
+        }
     }
 
     /// `nictalope task list`: the tasks of the caller's repo (or all), with how they go.
@@ -789,7 +801,7 @@ impl App {
             self.tasks.trusted.insert(caller);
         }
         if yes {
-            match self.make_api_task(caller, req) {
+            match self.make_api_task(caller, req, true) {
                 Ok((task, _)) => self.toast(tf("tasks.created", &[("branch", &task.branch)])),
                 Err(e) => self.toast(tf("tasks.error", &[("e", &e)])),
             }
@@ -1089,6 +1101,41 @@ impl App {
 }
 
 type TaskId = u64;
+
+impl Tasks {
+    pub(super) fn get(&self, id: u64) -> Option<&Task> {
+        self.list.iter().find(|t| t.id == id)
+    }
+
+    /// The tasks for the phone: title, branch, the agent's status, the diff size and the merged PR.
+    pub(super) fn remote_json(&self, panes: &super::feature::Panes) -> Vec<serde_json::Value> {
+        self.list
+            .iter()
+            .map(|t| {
+                let opened = self.panes.iter().find(|(p, id)| **id == t.id && panes.get(**p).is_some()).map(|(p, _)| *p);
+                let pane = opened.or_else(|| {
+                    panes
+                        .ordered()
+                        .into_iter()
+                        .find(|id| panes.proc(*id).and_then(|p| p.cwd.as_deref()).is_some_and(|c| c.starts_with(&t.path)))
+                });
+                let status = pane.and_then(|p| panes.get(p)).map(|p| match p.status {
+                    Status::Idle => "idle",
+                    Status::Working => "working",
+                    Status::Done => "done",
+                    Status::Waiting => "waiting",
+                });
+                let s = self.summaries.get(&t.id).copied().unwrap_or_default();
+                serde_json::json!({
+                    "id": t.id, "title": t.title, "branch": t.branch, "agent": t.agent, "pane": pane, "status": status,
+                    "files": s.files, "added": s.added, "removed": s.removed,
+                    "merged": t.merged.as_ref().map(|m| m.number),
+                    "repo": t.repo.file_name().map(|n| n.to_string_lossy().into_owned()),
+                })
+            })
+            .collect()
+    }
+}
 
 fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)

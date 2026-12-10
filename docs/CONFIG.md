@@ -62,6 +62,17 @@ watch_merged = true             # preguntarle a GitHub (`gh pr view`) si el PR d
 
 Las tareas se guardan en `tasks.json` (carpeta de datos, permisos `0600`). Un panel que trabaja dentro de la carpeta de una tarea es su panel, así que al restaurar la sesión vuelve a quedar enlazado. `copy` solo acepta rutas relativas dentro del repo y nunca pisa un archivo que ya esté en el worktree. Para los issues y el PR fusionado se usa `gh` con la cuenta del perfil de la carpeta de la tarea; sin `gh`, las tareas se crean desde un nombre y se archivan a mano.
 
+## Avisos al celular
+
+```toml
+[integrations.push]
+enabled = false
+url = ""            # p. ej. "https://ntfy.sh/mi-tema-secreto-123"
+click = false       # true = tocar el aviso abre el remoto ([remote])
+```
+
+Con `click = true` y el remoto encendido por LAN o Tailscale, el aviso lleva un enlace a su página: eso le manda al servicio de avisos la IP y el puerto del remoto (nunca el token). Por eso viene apagado.
+
 ## MCP compartido y bóveda de secretos
 
 Declara tus servidores MCP una vez en `~/.config/nictalope/mcp.toml` (`%APPDATA%\nictalope\mcp.toml` en Windows):

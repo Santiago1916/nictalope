@@ -267,6 +267,44 @@ fn parse_merged(json: &str) -> Option<Merged> {
         .then(|| Merged { number: v["number"].as_u64().unwrap_or(0), url: v["url"].as_str().unwrap_or("").to_string() })
 }
 
+/// Most of a diff the phone gets (a regenerated lockfile would not fit a screen anyway).
+const PHONE_DIFF_MAX: usize = 200 * 1024;
+
+/// The task's diff for the phone: recent commits, the diff against where it branched off (committed
+/// and not), and the new files; secrets masked when `mask`.
+pub fn phone_diff(t: &Task, mask: bool) -> serde_json::Value {
+    let clean = |s: String| if mask { crate::secrets_guard::redact(&s) } else { s };
+    if !t.path.is_dir() {
+        return serde_json::json!({"type": "task_diff", "task": t.id, "error": "la carpeta de la tarea ya no está"});
+    }
+    let base = review::git(&t.path, &["merge-base", &t.base, "HEAD"]).ok().map(|s| s.trim().to_string());
+    let base = base.filter(|s| !s.is_empty()).unwrap_or_else(|| "HEAD".into());
+    let commits: Vec<String> = review::git(&t.path, &["log", "--oneline", "-n", "20", &format!("{base}..HEAD")])
+        .unwrap_or_default()
+        .lines()
+        .map(|l| clean(l.to_string()))
+        .collect();
+    let mut diff = review::git(&t.path, &["diff", "--no-color", &base]).unwrap_or_default();
+    let truncated = diff.len() > PHONE_DIFF_MAX;
+    if truncated {
+        let mut cut = PHONE_DIFF_MAX;
+        while !diff.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        diff.truncate(cut);
+    }
+    let new: Vec<String> = review::git(&t.path, &["ls-files", "--others", "--exclude-standard"])
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    serde_json::json!({
+        "type": "task_diff", "task": t.id, "title": t.title, "branch": t.branch,
+        "commits": commits, "diff": clean(diff), "truncated": truncated, "untracked": new,
+    })
+}
+
 /// The task's diff against where it branched off: files, lines added and removed (committed and not).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Summary {

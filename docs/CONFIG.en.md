@@ -62,6 +62,17 @@ watch_merged = true             # ask GitHub (`gh pr view`) whether each task's 
 
 Tasks are saved in `tasks.json` (data folder, `0600`). A pane working inside a task's folder is that task's pane, so a restored session links it again. `copy` only takes relative paths inside the repo and never overwrites a file already in the worktree. Issues and the merged-PR check use `gh` with the account of the task folder's profile; without `gh`, tasks are made from a name and archived by hand.
 
+## Phone notices
+
+```toml
+[integrations.push]
+enabled = false
+url = ""            # e.g. "https://ntfy.sh/my-secret-topic-123"
+click = false       # true = tapping the notice opens the remote ([remote])
+```
+
+With `click = true` and the remote running over LAN or Tailscale, the notice carries a link to its page: that sends the remote's IP and port (never the token) to the push service. That is why it is off by default.
+
 ## Shared MCP and keychain secrets
 
 Declare your MCP servers once in `~/.config/nictalope/mcp.toml` (`%APPDATA%\nictalope\mcp.toml` on Windows):
