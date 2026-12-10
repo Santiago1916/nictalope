@@ -69,8 +69,9 @@ impl App {
             return;
         }
         let name = self.display_name(r.pane);
-        let (mut send, mut copy, mut reload, mut ship) = (false, false, false, false);
+        let (mut send, mut copy, mut reload, mut ship, mut from_pr) = (false, false, false, false, false);
         let can_ship = self.cfg.review.ship;
+        let has_pr = self.git_of(r.pane).is_some_and(|g| g.pr.is_some());
         let mut open_line: Option<(String, Option<u32>)> = None;
         // Línea que se le pone a Claude como @archivo#L (si está conectado a nictalope).
         let mut mention: Option<(String, Option<u32>)> = None;
@@ -93,6 +94,9 @@ impl App {
             |ui| {
                 if can_ship && ui.add(kit.button(t("ship.open"))).on_hover_text(t("ship.open_hint")).clicked() {
                     ship = true;
+                }
+                if has_pr && ui.add(kit.button(t("prfb.open"))).on_hover_text(t("prfb.open_hint")).clicked() {
+                    from_pr = true;
                 }
                 if kit.icon_button(ui, "↻", t("review.reload")).clicked() {
                     reload = true;
@@ -299,6 +303,7 @@ impl App {
             close = true;
         }
         let ship_pane = ship.then_some(r.pane);
+        let pr_pane = from_pr.then_some(r.pane);
         if close {
             // Los comentarios sin mandar se conservan si se vuelve a abrir el mismo panel.
             let pane = r.pane;
@@ -311,6 +316,9 @@ impl App {
         }
         if let Some(id) = ship_pane {
             self.open_ship(id);
+        }
+        if let Some(id) = pr_pane {
+            self.open_pr_feedback(id);
         }
     }
 

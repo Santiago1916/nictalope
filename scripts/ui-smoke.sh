@@ -84,6 +84,7 @@ SCENARIOS=(
     "intentos-viejos|Limpiar intentos viejos: la confirmación con un worktree y una rama sueltos|NICTALOPE_DEMO_ATTEMPTS=sweep:0;NICTALOPE_DEMO_ATTEMPTS_MS=3000"
     "revision|Revisión del diff con un comentario|NICTALOPE_DEMO_ACTION=review:src/carrito.rs:3:¿Y si la lista viene vacía?;NICTALOPE_DEMO_ACTION_MS=3500"
     "commit|Revisión con el cuadro de commit, push y PR|NICTALOPE_DEMO_ACTION=ship;NICTALOPE_DEMO_ACTION_MS=3500"
+    "del-pr|Del PR al agente: hilos, comentarios y un check en rojo (de ejemplo)|NICTALOPE_DEMO_ACTION=prfb;NICTALOPE_DEMO_ACTION_MS=3000"
     "tarea-nueva|El cuadro «Nueva tarea»|NICTALOPE_DEMO_ACTION=task;NICTALOPE_DEMO_ACTION_MS=3000"
     "tareas|Una tarea real en el sidebar con su tarjeta|NICTALOPE_DEMO_ACTION=task:Arreglar el carrito vacío;NICTALOPE_DEMO_ACTION_MS=2500"
     "split|Vista dividida con dos paneles|NICTALOPE_DEMO_ARRANGE=1;NICTALOPE_DEMO_SECOND=echo panel derecho"

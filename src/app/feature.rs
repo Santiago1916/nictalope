@@ -54,12 +54,22 @@ pub(super) struct Features {
     pub(super) voice: voice_view::Voice,
     /// Commit, push and PR from the review.
     pub(super) ship: ship_view::Ship,
+    /// The PR's threads, comments and failing checks, to send to the agent.
+    pub(super) prfb: pr_feedback_view::PrFeedback,
 }
 
 impl Features {
     /// In tick and overlay order.
-    fn all(&mut self) -> [&mut dyn Feature; 6] {
-        [&mut self.sysmetrics, &mut self.close, &mut self.notes, &mut self.remote, &mut self.voice, &mut self.ship]
+    fn all(&mut self) -> [&mut dyn Feature; 7] {
+        [
+            &mut self.sysmetrics,
+            &mut self.close,
+            &mut self.notes,
+            &mut self.remote,
+            &mut self.voice,
+            &mut self.ship,
+            &mut self.prfb,
+        ]
     }
 
     fn tick(&mut self, cx: &mut Services) {
@@ -124,6 +134,8 @@ pub(super) enum Request {
     RefreshGit,
     /// Read the review's diff again if it is open on this pane.
     ReloadReview(PaneId),
+    /// Send a prompt to the agent in a pane through the secrets guard (pasted, then Enter).
+    SendPrompt { pane: PaneId, text: String },
 }
 
 impl Services<'_> {
@@ -271,6 +283,7 @@ impl App {
                 }
                 Request::SweepAttempts(repo) => self.ask_sweep(Some(&repo)),
                 Request::RefreshGit => self.git.kick(),
+                Request::SendPrompt { pane, text } => self.send_prompt_guarded(pane, &text),
                 Request::ReloadReview(pane) => {
                     if let Some(r) = self.review.as_mut().filter(|r| r.pane == pane) {
                         match r.reload() {

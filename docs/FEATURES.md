@@ -101,6 +101,7 @@ Reconoce en local keys de GitHub, OpenAI, Anthropic, AWS, Slack, Google y Stripe
 - **Clic en una línea** la comenta (los borradores se conservan por panel); **doble clic** la abre en tu editor.
 - **Enviar al agente** manda todos los comentarios en un solo prompt con `archivo:línea` y el fragmento de código.
 - **Commit…** (o ⌘P › *Commit, push y PR…*) elige los archivos, pide el mensaje y hace commit, push y el PR (`gh pr create`, con la plantilla del repo y opción de borrador), con los comandos exactos a la vista antes de correrlos. Si estás en la rama principal, propone una rama nueva sacada del mensaje (`feat(x): algo` → `feat/algo`). Corre con la identidad de git y la cuenta de `gh` del perfil del panel; si un comando falla, muestra cuál y lo que dijo, y lo anterior queda hecho. `[review] ship = false` lo apaga y `pr_draft = true` abre los PR en borrador.
+- **Del PR…** (en la revisión o en la tarjeta de la tarea, con un PR abierto; también ⌘P) junta lo que dice el PR: los hilos de revisión sin resolver con su `archivo:línea`, los comentarios y los checks en rojo con las últimas 80 líneas de su log (`gh run view --log-failed`). Marcas lo que quieres y va al agente en un solo prompt, con los secretos tapados.
 
 ![Revisión de cambios con comentarios por línea](img/review.webp)
 

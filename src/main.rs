@@ -54,6 +54,7 @@ mod pet;
 mod platform;
 mod plugin_files;
 mod plugins;
+mod pr_feedback;
 mod profiles;
 mod project;
 mod quick;

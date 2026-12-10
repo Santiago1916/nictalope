@@ -1139,6 +1139,7 @@ stt_cmd = ""                    # comando propio de voz a texto (imprime la tran
 # share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
 # metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
 # ship = ""                      # sin atajo de fábrica: commit, push y PR (también «Commit…» en la revisión)
+# pr_feedback = ""               # sin atajo de fábrica: comentarios del PR y checks en rojo al agente
 # new_task = "cmd+alt+n"         # fuera de macOS, "cmd+alt+a" (Ctrl+Shift+Alt+A): nueva tarea desde un nombre o un issue
 # attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno

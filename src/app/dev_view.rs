@@ -171,6 +171,12 @@ impl App {
                 // "task": the "New task" dialog; "task:Title": a real task in the focused pane's repo
                 // (worktree and branch), with its sidebar card.
                 Some("task") => self.open_new_task(),
+                // "prfb": "From the PR" with a sample PR (no network).
+                Some("prfb") => {
+                    if let Some(id) = self.focused_id() {
+                        self.features.prfb.demo(id);
+                    }
+                }
                 Some(a) if a.starts_with("task:") => self.demo_task(&a["task:".len()..]),
                 // "ship": the review of the focused pane with its commit dialog open.
                 Some("ship") => {
