@@ -107,7 +107,7 @@ Los tres corren en CI y deben pasar. En cada PR corren en Linux, con el formato,
 - **Pruebas con la app real** (variables de entorno):
   - `NICTALOPE_SCREENSHOT=/tmp/x.bmp` guarda una captura BMP de 32 bits de la ventana y la cierra; `NICTALOPE_SHOT_DELAY_MS` dice cuándo.
   - `NICTALOPE_LAUNCH="claude --model haiku"` y `NICTALOPE_CWD=~/proyecto` abren la primera pestaña con un comando y en esa carpeta.
-  - `NICTALOPE_TYPE='texto\n'` (con `NICTALOPE_TYPE_DELAY_MS`) teclea en el panel, y `NICTALOPE_DEMO_INPUT='cmd+p'` (con `NICTALOPE_DEMO_INPUT_MS`) simula atajos o clics en la interfaz.
+  - `NICTALOPE_TYPE='texto\n'` (con `NICTALOPE_TYPE_DELAY_MS`) teclea en el panel, y `NICTALOPE_DEMO_INPUT='cmd+p'` (con `NICTALOPE_DEMO_INPUT_MS`) simula atajos o clics en la interfaz; `NICTALOPE_DEMO_INPUT2` (con `NICTALOPE_DEMO_INPUT2_MS`) es una segunda tanda, para abrir un menú y después pasar sobre una entrada.
   - `NICTALOPE_DEMO_ARRANGE=1` (con `NICTALOPE_DEMO_SECOND`) arma una vista dividida de ejemplo, y `NICTALOPE_WELCOME=1` fuerza la bienvenida.
   - `NICTALOPE_CONFIG` y `NICTALOPE_DATA_DIR` aíslan la configuración y el estado.
   - `NICTALOPE_FRAME_LOG=1` imprime en stderr los cuadros por segundo que dibuja la app (`frame-log frames/s=N`), para medir repintados.

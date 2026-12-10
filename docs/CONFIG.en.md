@@ -33,10 +33,13 @@ name = "Work"
 color = "#7aa2d9"
 claude_config_dir = "~/.claude-work"   # run /login inside Claude the first time
 github_user = "your-work-user"
+codex_home = "~/.codex-work"             # optional: another Codex account (CODEX_HOME)
 paths = ["~/Documents/Working"]
 ```
 
 “New session” asks which profile to launch with, and folders matching `paths` pick theirs automatically—isolating `CLAUDE_CONFIG_DIR`, the `gh` token, and git identity per pane without touching your global system account.
+
+Each profile remembers the last 5-hour and 7-day quota its panes reported (`profile_quotas.json` in the data folder), and "New session" shows it next to its name, in orange from 80 %. Right-click a card › **Open with another profile** opens the same folder and agent with another account, as a new session: the conversation does not move, since its transcript lives with the account.
 
 ## Commit, push and PR from the review
 

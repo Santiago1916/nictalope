@@ -10,12 +10,22 @@ impl App {
             return;
         }
         let Some(started) = self.dev.started else { return };
-        let ms = std::env::var("NICTALOPE_DEMO_INPUT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(4000);
-        if self.dev.injected || started.elapsed() < Duration::from_millis(ms) {
+        let ms = |var: &str, default: u64| std::env::var(var).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+        // A second batch (`NICTALOPE_DEMO_INPUT2` at `NICTALOPE_DEMO_INPUT2_MS`) for what needs two
+        // frames apart, like opening a menu and then hovering one of its entries.
+        let spec = if !self.dev.injected && started.elapsed() >= Duration::from_millis(ms("NICTALOPE_DEMO_INPUT_MS", 4000)) {
+            self.dev.injected = true;
+            std::env::var("NICTALOPE_DEMO_INPUT")
+        } else if self.dev.injected
+            && !self.dev.injected2
+            && started.elapsed() >= Duration::from_millis(ms("NICTALOPE_DEMO_INPUT2_MS", 5000))
+        {
+            self.dev.injected2 = true;
+            std::env::var("NICTALOPE_DEMO_INPUT2")
+        } else {
             return;
-        }
-        self.dev.injected = true;
-        let Ok(spec) = std::env::var("NICTALOPE_DEMO_INPUT") else { return };
+        };
+        let Ok(spec) = spec else { return };
         let inner = self.last_area.shrink(self.cfg.window.padding);
         let mut events = Vec::new();
         for item in spec.split(',') {

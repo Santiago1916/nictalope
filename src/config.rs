@@ -94,6 +94,8 @@ pub struct Profile {
     pub github_user: Option<String>,
     pub git_name: Option<String>,
     pub git_email: Option<String>,
+    /// Carpeta de Codex de esta cuenta (`CODEX_HOME`); cada carpeta es un login distinto.
+    pub codex_home: Option<String>,
     /// Carpetas donde este perfil se elige solo.
     pub paths: Vec<String>,
     /// Variables de entorno extra.

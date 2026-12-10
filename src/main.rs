@@ -56,6 +56,7 @@ mod platform;
 mod plugin_files;
 mod plugins;
 mod pr_feedback;
+mod profile_quota;
 mod profiles;
 mod project;
 mod quick;

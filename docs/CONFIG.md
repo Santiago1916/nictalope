@@ -33,10 +33,13 @@ name = "Trabajo"
 color = "#7aa2d9"
 claude_config_dir = "~/.claude-trabajo"   # la primera vez, /login dentro de Claude
 github_user = "tu-usuario-trabajo"
+codex_home = "~/.codex-trabajo"           # opcional: otra cuenta de Codex (CODEX_HOME)
 paths = ["~/Documents/Working"]
 ```
 
 «Nueva sesión» pregunta con qué perfil abrir y las carpetas de `paths` lo eligen solas, aislando `CLAUDE_CONFIG_DIR`, el token de `gh` y la identidad de git por panel sin tocar la cuenta global del sistema.
+
+Cada perfil recuerda la última cuota de 5 h y 7 días que vio en sus paneles (`profile_quotas.json` en la carpeta de datos), y «Nueva sesión» la muestra junto a su nombre, en naranja desde el 80 %. Clic derecho en una tarjeta › **Abrir con otro perfil** abre la misma carpeta y el mismo agente con otra cuenta, en una sesión nueva: la conversación no se pasa, porque su transcript vive con la cuenta.
 
 ## Commit, push y PR desde la revisión
 

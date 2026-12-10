@@ -46,6 +46,9 @@ pub fn env(p: &Profile) -> HashMap<String, String> {
     if let Some(dir) = claude_dir(Some(p)) {
         env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
     }
+    if let Some(dir) = &p.codex_home {
+        env.insert("CODEX_HOME".into(), expand(dir).to_string_lossy().into_owned());
+    }
     if let Some(user) = &p.github_user {
         // El token sale del llavero de `gh` y solo vive en el entorno de este panel.
         if let Some(token) = gh_token(user) {

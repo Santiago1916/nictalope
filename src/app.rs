@@ -67,6 +67,7 @@ mod plugins_view;
 mod pr_feedback_view;
 mod project_view;
 mod quick_view;
+mod quota_view;
 mod reader_view;
 mod remote_view;
 mod review_view;
@@ -213,6 +214,8 @@ pub struct App {
     attempts: attempts_view::Attempts,
     /// Tareas: un worktree con su agente, de un nombre o un issue, archivadas al fusionarse.
     tasks: tasks_view::Tasks,
+    /// La última cuota conocida de cada perfil de cuenta.
+    quota: quota_view::QuotaSide,
     /// Comentarios sin mandar de la última revisión cerrada (vuelven si se reabre el mismo panel).
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
@@ -381,6 +384,8 @@ struct DevHooks {
     palette: bool,
     action: bool,
     injected: bool,
+    /// The second batch (`NICTALOPE_DEMO_INPUT2`) went in.
+    injected2: bool,
     review_sent: bool,
     shot: Option<PathBuf>,
     /// The frame the capture came due on: it is taken two frames later (see `dev_hooks`).
@@ -460,6 +465,7 @@ impl App {
             term_search: Search::default(),
             attempts: Default::default(),
             tasks: Default::default(),
+            quota: Default::default(),
             review: None,
             orch: Default::default(),
             review_kept: None,
@@ -1878,6 +1884,7 @@ impl eframe::App for App {
         self.ide_tick(focused_now);
         self.tick_attempts();
         self.tick_tasks();
+        self.tick_quotas();
         self.update_status(focused_now);
         self.shell_marks_tick(focused_now);
         self.stuck_tick(focused_now);
