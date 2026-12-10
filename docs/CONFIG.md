@@ -65,6 +65,32 @@ watch_merged = true             # preguntarle a GitHub (`gh pr view`) si el PR d
 
 Las tareas se guardan en `tasks.json` (carpeta de datos, permisos `0600`). Un panel que trabaja dentro de la carpeta de una tarea es su panel, así que al restaurar la sesión vuelve a quedar enlazado. `copy` solo acepta rutas relativas dentro del repo y nunca pisa un archivo que ya esté en el worktree. Para los issues y el PR fusionado se usa `gh` con la cuenta del perfil de la carpeta de la tarea; sin `gh`, las tareas se crean desde un nombre y se archivan a mano.
 
+## Disparadores
+
+Trabajo que llega solo y queda como **propuesta** en el sidebar («Llegó trabajo»): con «Crear tarea…» se abre «Nueva tarea» ya rellena y la confirmas tú. Nunca arranca un agente por su cuenta.
+
+```toml
+[triggers]
+enabled = false
+poll_mins = 10                  # cada cuánto se miran los issues
+ci_failed = true                # proponer mandarle al agente los checks en rojo del PR de su tarea
+webhook_port = 0                # 0 = sin webhook; si no, POST http://127.0.0.1:<puerto>/task
+webhook_token = "secret:webhook-nictalope"   # Authorization: Bearer <token>, 16 caracteres o más
+
+[[triggers.issues]]
+repo = "~/src/tienda"
+label = "agente"
+```
+
+- **Issues:** cada `poll_mins`, `gh issue list --label` en cada repo de `[[triggers.issues]]` (con la cuenta del perfil de esa carpeta). La primera vuelta solo anota los que ya están: se proponen los que lleguen después.
+- **CI en rojo:** si el PR de una tarea se pone en rojo, la propuesta abre «Del PR…» para mandarle los checks a su agente.
+- **Webhook local:** escucha solo en `127.0.0.1`. Un `POST /task` con `{"title": "…", "body": "…", "repo": "tienda"}` y el token propone una tarea (`body` va como primer prompt; `repo` es el nombre o la ruta de un repo vigilado o con tareas). Para Slack o Sentry, un reenvío que corra en tu máquina. Cuerpo de 64 KiB como mucho y 20 propuestas esperando a la vez.
+
+```sh
+curl -X POST http://127.0.0.1:7690/task -H "Authorization: Bearer $TOKEN" \
+  -d '{"title":"Sentry: TypeError en checkout","body":"at checkout.js:42","repo":"tienda"}'
+```
+
 ## Avisos al celular
 
 ```toml

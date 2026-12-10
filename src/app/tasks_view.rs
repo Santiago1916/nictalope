@@ -118,10 +118,19 @@ pub(super) struct Tasks {
     announced: HashSet<u64>,
     /// The pane each task opened.
     panes: HashMap<PaneId, u64>,
+    /// What the next "New task" dialog opens with.
+    prefill: Option<Prefill>,
     /// Tasks agents asked for (`nictalope task new`), waiting for the person: (caller, request).
     asks: Vec<(PaneId, ApiTask)>,
     /// Panes the person let make tasks without asking again.
     trusted: HashSet<PaneId>,
+}
+
+/// The fields a "New task" dialog opens with: title, first prompt and issue (number, title, URL).
+pub(super) struct Prefill {
+    pub(super) title: String,
+    pub(super) prompt: String,
+    pub(super) issue: Option<(u64, String, String)>,
 }
 
 /// A task an agent asked for through the API.
@@ -136,10 +145,16 @@ pub(crate) struct ApiTask {
 impl App {
     /// "New task": reads the focused pane's repo off the UI thread, then opens the dialog.
     pub(super) fn open_new_task(&mut self) {
+        let cwd = self.focused_cwd();
+        self.open_new_task_with(cwd, None);
+    }
+
+    /// "New task" in the repo of `cwd`, with the fields already filled (a trigger's proposal).
+    pub(super) fn open_new_task_with(&mut self, cwd: Option<PathBuf>, prefill: Option<Prefill>) {
         if !self.cfg.tasks.enabled || self.tasks.dialog.is_some() {
             return;
         }
-        let cwd = self.focused_cwd();
+        self.tasks.prefill = prefill;
         let cfg = self.cfg.clone();
         self.tasks.jobs.push(Job::spawn("nictalope-tasks", &self.ctx, move || Done::Prep(prep(cwd, &cfg))));
     }
@@ -202,6 +217,14 @@ impl App {
                     focus: true,
                     creating: false,
                 });
+                if let (Some(f), Some(d)) = (self.tasks.prefill.take(), self.tasks.dialog.as_mut()) {
+                    d.title = f.title;
+                    d.prompt = f.prompt;
+                    if let Some(issue) = f.issue {
+                        d.from_issue = true;
+                        d.issue = Some(issue);
+                    }
+                }
             }
             Done::Issues(r) => {
                 if let Some(d) = self.tasks.dialog.as_mut() {
@@ -704,6 +727,11 @@ impl App {
         Ok((task, pane))
     }
 
+    /// (id, pane, title, repo) of every task.
+    pub(super) fn tasks_snapshot(&self) -> Vec<(u64, Option<PaneId>, String, PathBuf)> {
+        self.tasks.list.iter().map(|t| (t.id, self.task_pane(t), t.title.clone(), t.repo.clone())).collect()
+    }
+
     /// A task made from the phone, in the repo of `pane` (the person is the one asking: no confirmation).
     pub(super) fn remote_new_task(&mut self, pane: PaneId, title: String, prompt: String) {
         if !self.cfg.tasks.enabled || !self.panes.contains_key(&pane) {
@@ -910,6 +938,16 @@ impl App {
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !d.title.trim().is_empty() {
                     create = true;
                 }
+                ui.add_space(ui_kit::SPACE_S);
+                ui.label(RichText::new(t("tasks.first_prompt")).size(ui_kit::TEXT_SMALL).color(muted));
+                egui::ScrollArea::vertical().id_salt("tasks-prompt-name").max_height(120.0).show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut d.prompt)
+                            .hint_text(t("tasks.first_prompt_hint"))
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
             }
             ui.add_space(ui_kit::SPACE_M);
             egui::Grid::new("tasks-grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {

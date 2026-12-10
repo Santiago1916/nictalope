@@ -86,6 +86,7 @@ pub(crate) mod tasks_view;
 mod term_input;
 mod terminals_view;
 mod translucency_view;
+mod triggers_view;
 mod ui_kit_view;
 mod unattended_view;
 mod vault_view;
@@ -216,6 +217,8 @@ pub struct App {
     tasks: tasks_view::Tasks,
     /// La última cuota conocida de cada perfil de cuenta.
     quota: quota_view::QuotaSide,
+    /// Disparadores: issues etiquetados, webhook local y CI en rojo, como propuestas.
+    triggers: triggers_view::TriggersSide,
     /// Comentarios sin mandar de la última revisión cerrada (vuelven si se reabre el mismo panel).
     review_kept: Option<(PaneId, Vec<crate::review::Comment>)>,
     /// Compositor de prompts abierto, borradores por panel e historial de lo enviado.
@@ -466,6 +469,7 @@ impl App {
             attempts: Default::default(),
             tasks: Default::default(),
             quota: Default::default(),
+            triggers: Default::default(),
             review: None,
             orch: Default::default(),
             review_kept: None,
@@ -1885,6 +1889,7 @@ impl eframe::App for App {
         self.tick_attempts();
         self.tick_tasks();
         self.tick_quotas();
+        self.tick_triggers();
         self.update_status(focused_now);
         self.shell_marks_tick(focused_now);
         self.stuck_tick(focused_now);

@@ -64,6 +64,8 @@ pub struct Config {
     pub review: crate::ship::ReviewConfig,
     /// Tareas: un worktree con su rama y su agente (`[tasks]`). Ver tasks.rs.
     pub tasks: crate::tasks::TasksConfig,
+    /// Disparadores (`[triggers]`): issues etiquetados, webhook local y CI en rojo. Ver triggers.rs.
+    pub triggers: crate::triggers::TriggersConfig,
     /// Imágenes en la terminal (protocolo gráfico de kitty y sixel). Ver graphics.rs.
     pub images: crate::graphics::ImagesConfig,
     /// Daemon dueño de los PTY: los procesos sobreviven al cierre de la ventana. Ver daemon.rs.
@@ -433,6 +435,7 @@ impl Default for Config {
             verify: crate::verify::VerifyConfig::default(),
             review: crate::ship::ReviewConfig::default(),
             tasks: crate::tasks::TasksConfig::default(),
+            triggers: crate::triggers::TriggersConfig::default(),
             images: crate::graphics::ImagesConfig::default(),
             daemon: crate::daemon::DaemonConfig::default(),
             browser: crate::browser::BrowserConfig::default(),
@@ -1061,6 +1064,19 @@ agent = "claude"                # el agente con que nace cada tarea (si está in
 copy = [".env", ".env.local"]   # archivos ignorados que se copian del repo al worktree nuevo
 watch_merged = true             # preguntarle a GitHub (`gh pr view`) si el PR de cada tarea se fusionó
 
+# Disparadores: trabajo que llega solo y queda como propuesta en el sidebar (nunca arranca un agente
+# por su cuenta). Issues con una etiqueta (con `gh`), el CI en rojo del PR de una tarea, y un webhook
+# local en 127.0.0.1 para reenviar avisos de Slack, Sentry o lo que quieras.
+[triggers]
+enabled = false
+poll_mins = 10                  # cada cuánto se miran los issues
+ci_failed = true                # proponer mandarle al agente los checks en rojo del PR de su tarea
+webhook_port = 0                # 0 = sin webhook; si no, POST http://127.0.0.1:<puerto>/task
+webhook_token = ""              # Authorization: Bearer <token> (16+ caracteres; mejor secret:nombre)
+# [[triggers.issues]]
+# repo = "~/src/tienda"
+# label = "agente"
+
 # Visor integrado por CDP (⌘⇧I): cuando un agente usa Playwright MCP en modo headless, muestra la
 # página en un panel dividido sin abrir ventanas externas; también sirve para localhost, test --ui y show-report.
 [browser]
@@ -1275,6 +1291,7 @@ mod tests {
         assert_eq!(cfg.verify, d.verify);
         assert_eq!(cfg.review, d.review);
         assert_eq!(cfg.tasks, d.tasks);
+        assert_eq!(cfg.triggers, d.triggers);
         assert_eq!(cfg.checkpoints, d.checkpoints);
         assert_eq!(cfg.images.enabled, d.images.enabled);
         assert_eq!(cfg.images.max_mib, d.images.max_mib);

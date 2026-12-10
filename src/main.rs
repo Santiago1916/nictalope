@@ -82,6 +82,7 @@ mod tasks;
 mod themes;
 mod tips;
 mod translucency;
+mod triggers;
 mod ui_kit;
 mod underline;
 mod updates;

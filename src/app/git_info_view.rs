@@ -93,6 +93,11 @@ impl App {
         (!g.is_empty()).then_some(g)
     }
 
+    /// What the watcher has for a pane, not filtered by `[sidebar.git]` (for logic, not display).
+    pub(super) fn git_raw(&self, id: PaneId) -> Option<Arc<PaneGit>> {
+        self.git.watcher.as_ref()?.get(id)
+    }
+
     /// Dibuja la línea de chips al pie de la tarjeta (`y` relativo a la tarjeta). Los clics de PR
     /// abren el navegador; un puerto CDP (o `⌥ + clic` sobre cualquier `:PUERTO`) se abre en el visor
     /// dividido de nictalope.

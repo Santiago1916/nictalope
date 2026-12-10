@@ -65,6 +65,27 @@ watch_merged = true             # ask GitHub (`gh pr view`) whether each task's 
 
 Tasks are saved in `tasks.json` (data folder, `0600`). A pane working inside a task's folder is that task's pane, so a restored session links it again. `copy` only takes relative paths inside the repo and never overwrites a file already in the worktree. Issues and the merged-PR check use `gh` with the account of the task folder's profile; without `gh`, tasks are made from a name and archived by hand.
 
+## Triggers
+
+Work that arrives on its own becomes a **proposal** in the sidebar ("Work arrived"): "Create task…" opens "New task" already filled in, and you confirm it. It never starts an agent by itself.
+
+```toml
+[triggers]
+enabled = false
+poll_mins = 10                  # how often issues are checked
+ci_failed = true                # propose sending a task's red PR checks to its agent
+webhook_port = 0                # 0 = no webhook; otherwise POST http://127.0.0.1:<port>/task
+webhook_token = "secret:nictalope-webhook"   # Authorization: Bearer <token>, 16+ characters
+
+[[triggers.issues]]
+repo = "~/src/shop"
+label = "agent"
+```
+
+- **Issues:** every `poll_mins`, `gh issue list --label` in each `[[triggers.issues]]` repo (with that folder's profile account). The first round only records what is there: what arrives later is proposed.
+- **Red CI:** when a task's PR goes red, the proposal opens "From the PR…" to send the checks to its agent.
+- **Local webhook:** listens on `127.0.0.1` only. A `POST /task` with `{"title": "…", "body": "…", "repo": "shop"}` and the token proposes a task (`body` is the first prompt; `repo` is the name or path of a watched repo or one with tasks). For Slack or Sentry, a forwarder running on your machine. Bodies up to 64 KiB and 20 pending proposals at once.
+
 ## Phone notices
 
 ```toml

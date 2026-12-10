@@ -94,6 +94,7 @@ impl App {
         self.background_section(ui);
         self.layout_card(ui);
         self.attempts_card(ui);
+        self.triggers_card(ui);
         self.tasks_card(ui);
         self.picked_bar(ui);
 
