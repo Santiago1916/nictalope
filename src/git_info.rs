@@ -479,6 +479,8 @@ struct Inbox {
     metrics: Option<Arc<Mutex<metrics::Shared>>>,
     /// Cambió la lista: refrescar ya, sin esperar el intervalo.
     kick: bool,
+    /// Drop the cached PRs on the next scan (a PR was just opened or pushed to).
+    forget_prs: bool,
 }
 
 /// Caché de una rama sin PR abierto.
@@ -494,7 +496,42 @@ struct PrCache {
     wanted: Vec<(PrKey, PathBuf)>,
     /// La que se está consultando ahora (para no pedirla dos veces).
     busy: Option<PrKey>,
+    /// Ask `gh pr list` again instead of reusing the last answer (a PR was just opened).
+    drop_lists: bool,
     ttl: Duration,
+    /// Goes up on every [`PrCache::forget`]: an answer to a query started before it is stale.
+    generation: u64,
+}
+
+impl PrCache {
+    /// Drops every known PR (one was just opened or pushed to).
+    fn forget(&mut self) {
+        self.known.clear();
+        self.drop_lists = true;
+        self.generation += 1;
+    }
+
+    /// Takes the next branch to query, with the generation it starts in.
+    fn start(&mut self) -> Option<(PrKey, PathBuf, u64)> {
+        let job = (!self.wanted.is_empty()).then(|| self.wanted.remove(0));
+        self.busy = job.as_ref().map(|(k, _)| k.clone());
+        job.map(|(k, dir)| (k, dir, self.generation))
+    }
+
+    /// Stores the answer for `key`. One from before a [`forget`](Self::forget) is dropped and the
+    /// branch queued again (the scan skipped it while busy). `true` if what is shown changed.
+    fn finish(&mut self, key: PrKey, dir: PathBuf, generation: u64, pr: Option<Pr>) -> bool {
+        self.busy = None;
+        if generation != self.generation {
+            if !self.wanted.iter().any(|(k, _)| *k == key) {
+                self.wanted.insert(0, (key, dir));
+            }
+            return false;
+        }
+        let changed = self.known.get(&key).is_none_or(|(_, old)| *old != pr);
+        self.known.insert(key, (Instant::now(), pr));
+        changed
+    }
 }
 
 /// What the scan thread publishes per pane. Entries are shared (`Arc`) and only replaced when
@@ -554,6 +591,14 @@ impl Watcher {
         i.metrics = metrics;
     }
 
+    /// Scan now and ask `gh` again for every branch (their PR may have just been opened).
+    pub fn kick(&self) {
+        if let Ok(mut i) = self.inbox.lock() {
+            i.kick = true;
+            i.forget_prs = true;
+        }
+    }
+
     pub fn get(&self, pane: PaneId) -> Option<Arc<PaneGit>> {
         self.out.lock().ok()?.get(&pane).cloned()
     }
@@ -581,6 +626,11 @@ fn scan_loop(inbox: Arc<Mutex<Inbox>>, out: Published, stop: Arc<AtomicBool>, pr
         let (reqs, cfg, prices, shared) = match inbox.lock() {
             Ok(mut i) => {
                 i.kick = false;
+                if std::mem::take(&mut i.forget_prs)
+                    && let Ok(mut c) = prs.lock()
+                {
+                    c.forget();
+                }
                 (i.reqs.clone(), i.cfg.clone(), i.prices.clone(), i.metrics.clone())
             }
             Err(_) => return,
@@ -688,11 +738,12 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, wake: Waker) {
     let mut lists: HashMap<PathBuf, (Instant, Option<Vec<Pr>>)> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         let job = prs.lock().ok().and_then(|mut c| {
-            let job = (!c.wanted.is_empty()).then(|| c.wanted.remove(0));
-            c.busy = job.as_ref().map(|(k, _)| k.clone());
-            job
+            if std::mem::take(&mut c.drop_lists) {
+                lists.clear();
+            }
+            c.start()
         });
-        let Some((key, dir)) = job else {
+        let Some((key, dir, generation)) = job else {
             if lists.len() > 128 {
                 lists.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(1800));
             }
@@ -726,13 +777,10 @@ fn pr_loop(stop: Arc<AtomicBool>, prs: Arc<Mutex<PrCache>>, wake: Waker) {
             }
             pr
         });
-        if let Ok(mut c) = prs.lock() {
-            let changed = c.known.get(&key).is_none_or(|(_, old)| *old != pr);
-            c.known.insert(key, (Instant::now(), pr));
-            c.busy = None;
-            if changed {
-                wake();
-            }
+        if let Ok(mut c) = prs.lock()
+            && c.finish(key, dir, generation, pr)
+        {
+            wake();
         }
     }
 }
@@ -764,6 +812,24 @@ mod tests {
         assert_eq!(pr("OPEN", "").unwrap().checks, Checks::None);
         assert!(pr("MERGED", ok).is_none() && pr("CLOSED", ok).is_none());
         assert!(parse_pr("no es json").is_none());
+    }
+
+    #[test]
+    fn a_pr_answer_from_before_a_forget_is_requeued_not_stored() {
+        let mut c = PrCache::default();
+        let key: PrKey = (PathBuf::from("/r"), "feat/x".into());
+        c.wanted.push((key.clone(), PathBuf::from("/r/wt")));
+        let (k, dir, generation) = c.start().unwrap();
+        assert_eq!(c.busy.as_ref(), Some(&key));
+        // The PR is opened while `gh pr list` runs: the answer in flight says "no PR".
+        c.forget();
+        assert!(!c.finish(k, dir, generation, None));
+        assert!(c.known.is_empty() && c.busy.is_none());
+        assert_eq!(c.wanted, vec![(key.clone(), PathBuf::from("/r/wt"))]);
+        // The query asked again stores its answer.
+        let (k, dir, generation) = c.start().unwrap();
+        assert!(c.finish(k, dir, generation, Some(fake_pr(&["feat/x"]))));
+        assert!(c.known.get(&key).is_some_and(|(_, pr)| pr.is_some()));
     }
 
     #[test]

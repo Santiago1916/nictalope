@@ -38,6 +38,16 @@ paths = ["~/Documents/Working"]
 
 «Nueva sesión» pregunta con qué perfil abrir y las carpetas de `paths` lo eligen solas, aislando `CLAUDE_CONFIG_DIR`, el token de `gh` y la identidad de git por panel sin tocar la cuenta global del sistema.
 
+## Commit, push y PR desde la revisión
+
+```toml
+[review]
+ship = true         # botón «Commit…» en la revisión (⌘⇧R) y ⌘P › «Commit, push y PR…»
+pr_draft = false    # los PR nuevos nacen en borrador
+```
+
+Los comandos (`git add`, `git commit -- <archivos>`, `git push` y `gh pr create`) se muestran antes de correr y usan la identidad de git y el token de `gh` del perfil del panel. El commit lleva solo los archivos marcados; lo que ya tuvieras en el *stage* de otros archivos queda como estaba. Sin `gh` no aparece la opción del PR, y sin remoto solo se hace commit.
+
 ## MCP compartido y bóveda de secretos
 
 Declara tus servidores MCP una vez en `~/.config/nictalope/mcp.toml` (`%APPDATA%\nictalope\mcp.toml` en Windows):

@@ -60,6 +60,8 @@ pub struct Config {
     pub budget: crate::budget::BudgetConfig,
     /// Verificar al terminar el turno (`[verify] enabled`): el comando lo declara cada repo. Ver verify.rs.
     pub verify: crate::verify::VerifyConfig,
+    /// Commit, push y PR desde la revisión (`[review]`). Ver ship.rs.
+    pub review: crate::ship::ReviewConfig,
     /// Imágenes en la terminal (protocolo gráfico de kitty y sixel). Ver graphics.rs.
     pub images: crate::graphics::ImagesConfig,
     /// Daemon dueño de los PTY: los procesos sobreviven al cierre de la ventana. Ver daemon.rs.
@@ -422,6 +424,7 @@ impl Default for Config {
             notify: crate::osc_notify::NotifyConfig::default(),
             budget: crate::budget::BudgetConfig::default(),
             verify: crate::verify::VerifyConfig::default(),
+            review: crate::ship::ReviewConfig::default(),
             images: crate::graphics::ImagesConfig::default(),
             daemon: crate::daemon::DaemonConfig::default(),
             browser: crate::browser::BrowserConfig::default(),
@@ -1026,6 +1029,13 @@ timeout_secs = 180              # corta un oneshot que tarde más que esto
 [verify]
 enabled = true
 
+# Revisión (⌘⇧R): el botón «Commit…» elige archivos, escribe el mensaje y hace commit, push y el PR
+# (`gh pr create`, con la plantilla del repo), mostrando antes los comandos exactos. Corre con la
+# identidad de git y la cuenta de `gh` del perfil del panel. Sin `gh` no aparece la opción del PR.
+[review]
+ship = true
+pr_draft = false                # los PR nuevos nacen en borrador
+
 # Visor integrado por CDP (⌘⇧I): cuando un agente usa Playwright MCP en modo headless, muestra la
 # página en un panel dividido sin abrir ventanas externas; también sirve para localhost, test --ui y show-report.
 [browser]
@@ -1111,6 +1121,7 @@ stt_cmd = ""                    # comando propio de voz a texto (imprime la tran
 # copy_last_output = "cmd+shift+g"   # copiar la salida del último comando
 # share = ""                     # tarjeta PNG para compartir la sesión del agente (sin atajo por defecto)
 # metrics = "cmd+shift+u"        # uso y costo de Claude Code (tokens por día, proyecto, modelo...)
+# ship = ""                      # sin atajo de fábrica: commit, push y PR (también «Commit…» en la revisión)
 # attempts = "cmd+shift+n"       # el mismo prompt a 2-4 agentes, cada uno en su worktree, y comparar
 # compare_attempts = "cmd+alt+c" # sin atajo de fábrica: comparar los intentos y quedarte con uno
 # sweep_attempts = ""            # sin atajo de fábrica: quitar intentos viejos (con los comandos a la vista)
@@ -1235,6 +1246,7 @@ mod tests {
         assert_eq!(cfg.notify, d.notify);
         assert_eq!(cfg.budget, d.budget);
         assert_eq!(cfg.verify, d.verify);
+        assert_eq!(cfg.review, d.review);
         assert_eq!(cfg.checkpoints, d.checkpoints);
         assert_eq!(cfg.images.enabled, d.images.enabled);
         assert_eq!(cfg.images.max_mib, d.images.max_mib);

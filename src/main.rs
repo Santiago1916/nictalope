@@ -69,6 +69,7 @@ mod settings;
 mod share;
 mod shell_integration;
 mod shell_marks;
+mod ship;
 mod sidebar_rail;
 mod sixel;
 mod state;

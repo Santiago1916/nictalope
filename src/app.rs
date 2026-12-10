@@ -74,6 +74,7 @@ mod settings_plugins;
 mod settings_view;
 mod share_view;
 mod shell_marks_view;
+mod ship_view;
 mod sidebar_context_view;
 mod sidebar_rail_view;
 mod sidebar_view;
@@ -1491,6 +1492,11 @@ impl App {
             Action::Checkpoints => {
                 if let Some(id) = self.focused_id() {
                     self.open_checkpoints(id);
+                }
+            }
+            Action::Ship => {
+                if let Some(id) = self.review.as_ref().map(|r| r.pane).or_else(|| self.focused_id()) {
+                    self.open_ship(id);
                 }
             }
             Action::Review => {

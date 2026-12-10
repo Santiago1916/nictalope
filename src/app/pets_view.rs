@@ -532,6 +532,7 @@ impl App {
             TipAction::Search => self.run_action(Action::Search),
             TipAction::QuickSelect => self.run_action(Action::QuickSelect),
             TipAction::Review => self.run_action(Action::Review),
+            TipAction::Ship => self.run_action(Action::Ship),
             TipAction::Compose => self.run_action(Action::Compose),
             TipAction::Reader => self.run_action(Action::Reader),
             TipAction::Settings => self.run_action(Action::Settings),

@@ -52,12 +52,14 @@ pub(super) struct Features {
     pub(super) remote: remote_view::Remote,
     /// Voice mode: dictation and reading replies and permission requests aloud.
     pub(super) voice: voice_view::Voice,
+    /// Commit, push and PR from the review.
+    pub(super) ship: ship_view::Ship,
 }
 
 impl Features {
     /// In tick and overlay order.
-    fn all(&mut self) -> [&mut dyn Feature; 5] {
-        [&mut self.sysmetrics, &mut self.close, &mut self.notes, &mut self.remote, &mut self.voice]
+    fn all(&mut self) -> [&mut dyn Feature; 6] {
+        [&mut self.sysmetrics, &mut self.close, &mut self.notes, &mut self.remote, &mut self.voice, &mut self.ship]
     }
 
     fn tick(&mut self, cx: &mut Services) {
@@ -118,6 +120,10 @@ pub(super) enum Request {
     NewTab { cwd: Option<PathBuf>, command: Option<String> },
     /// Offer to remove the old attempt worktrees of the repo at that path (with a confirmation).
     SweepAttempts(PathBuf),
+    /// Look at the branches and PRs again now (after a commit, push or new PR).
+    RefreshGit,
+    /// Read the review's diff again if it is open on this pane.
+    ReloadReview(PaneId),
 }
 
 impl Services<'_> {
@@ -264,6 +270,16 @@ impl App {
                     self.new_tab_in(cwd, command.as_deref(), None);
                 }
                 Request::SweepAttempts(repo) => self.ask_sweep(Some(&repo)),
+                Request::RefreshGit => self.git.kick(),
+                Request::ReloadReview(pane) => {
+                    if let Some(r) = self.review.as_mut().filter(|r| r.pane == pane) {
+                        match r.reload() {
+                            Ok(()) if r.files.is_empty() => self.review = None,
+                            Ok(()) => {}
+                            Err(e) => self.toast(tf("review.error", &[("e", &e)])),
+                        }
+                    }
+                }
             }
         }
         out
