@@ -228,6 +228,8 @@ impl<'a> Panes<'a> {
 impl App {
     /// Runs `f` with the features and the services they may use, then carries out their requests.
     pub(super) fn with_features<R>(&mut self, f: impl FnOnce(&mut Features, &mut Services) -> R) -> R {
+        // The phone's state lists the tasks: load them first if nothing else did yet.
+        self.ensure_tasks_loaded();
         let mut requests = Vec::new();
         let out = {
             let App {

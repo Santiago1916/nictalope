@@ -16,6 +16,11 @@ const MERGED_EVERY: Duration = Duration::from_secs(120);
 const READY_WAIT: Duration = Duration::from_secs(4);
 /// With hooks, the wait after its `SessionStart`.
 const AFTER_START: Duration = Duration::from_millis(1500);
+/// After this long the first prompt goes anyway (to the agent's queue if no agent runs there).
+const FIRST_DEADLINE: Duration = Duration::from_secs(30);
+/// `worktree remove` tries while the closed panes' processes leave the folder.
+const ARCHIVE_TRIES: u32 = 5;
+const ARCHIVE_PAUSE: Duration = Duration::from_millis(400);
 /// Agents offered (if installed), in this order.
 const AGENTS: &[&str] = crate::sessions::LAUNCHABLE;
 
@@ -51,9 +56,56 @@ struct NewDialog {
     error: Option<String>,
     focus: bool,
     creating: bool,
+    /// Which dialog this is: results of jobs started by an earlier one are ignored.
+    generation: u64,
+    /// Slug, path and commands for what the fields say, recomputed only when they change (finding a
+    /// free slug runs git).
+    preview: Option<(PreviewKey, Preview)>,
+}
+
+/// The fields the preview depends on (the branch only once typed: otherwise it is derived).
+#[derive(Clone, PartialEq, Eq)]
+struct PreviewKey {
+    title: String,
+    issue: Option<u64>,
+    branch: Option<String>,
+    base: String,
+}
+
+struct Preview {
+    path: PathBuf,
+    cmds: Vec<String>,
 }
 
 impl NewDialog {
+    /// Recomputes the preview (and the derived branch) when the fields changed.
+    fn refresh_preview(&mut self, cfg: &tasks::TasksConfig) {
+        let key = PreviewKey {
+            title: self.issue.as_ref().map(|i| i.1.clone()).unwrap_or_else(|| self.title.clone()),
+            issue: self.issue.as_ref().map(|i| i.0),
+            branch: self.branch_typed.then(|| self.branch.clone()),
+            base: self.base.clone(),
+        };
+        if self.preview.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let slug = self.slug(cfg);
+        if !self.branch_typed {
+            self.branch = tasks::branch_for(&cfg.branch_prefix, &slug, key.issue);
+        }
+        let path = tasks::tasks_dir(&self.repo, &cfg.dir).join(&slug);
+        let mut cmds: Vec<String> =
+            tasks::create_plan(&self.repo, &path, self.branch.trim(), self.base.trim()).iter().map(GitCmd::display).collect();
+        for (from, to) in tasks::copies(&self.repo, &path, &cfg.copy) {
+            cmds.push(format!(
+                "cp {} {}",
+                crate::mcp::shell_quote(&from.to_string_lossy()),
+                crate::mcp::shell_quote(&to.to_string_lossy())
+            ));
+        }
+        self.preview = Some((key, Preview { path, cmds }));
+    }
+
     fn slug(&self, cfg: &tasks::TasksConfig) -> String {
         let title = self.issue.as_ref().map(|i| i.1.as_str()).unwrap_or(&self.title);
         let base = tasks::slug(title);
@@ -76,7 +128,8 @@ impl NewDialog {
 /// The archive confirmation.
 struct Archive {
     id: u64,
-    dirty: bool,
+    /// Read once off the UI thread when it opened.
+    prep: tasks::ArchivePrep,
     force: bool,
     delete_branch: bool,
     error: Option<String>,
@@ -90,14 +143,32 @@ struct FirstPrompt {
     hooks: bool,
 }
 
+/// Results of the jobs. `Issues`, `Issue` and `Created` carry the generation of the dialog that
+/// started them; `Created` also carries its first prompt, so it can't go to another task.
 enum Done {
     Prep(Result<Prep, &'static str>),
-    Issues(Result<Vec<IssueRow>, String>),
-    Issue(Result<(u64, String, String, String), String>),
-    Created(Result<(Task, Vec<String>), String>),
+    Issues(u64, Result<Vec<IssueRow>, String>),
+    Issue(u64, Result<(u64, String, String, String), String>),
+    Created(Box<Created>),
     Status(Vec<(u64, Option<Summary>, Option<Merged>)>),
-    Dirty(u64, bool),
+    ArchivePrep(u64, tasks::ArchivePrep),
     Archived(u64, Result<(), String>),
+}
+
+/// A finished create job: the task and the files copied, with the first prompt to send.
+struct Created {
+    generation: u64,
+    result: Result<(Task, Vec<String>), String>,
+    prompt: Option<String>,
+}
+
+/// What a job was for, so a lost one (its thread died) resets the right state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Other,
+    Poll,
+    Create(u64),
+    Archive(u64),
 }
 
 #[derive(Default)]
@@ -105,8 +176,13 @@ pub(super) struct Tasks {
     list: Vec<Task>,
     loaded: bool,
     saved: Vec<Task>,
+    /// `tasks.json` was there but unreadable: it is set aside before the first save.
+    broken_store: bool,
+    next_id: tasks::IdCounter,
     dialog: Option<NewDialog>,
-    jobs: Vec<Job<Done>>,
+    /// The generation of the last dialog opened.
+    dialog_generation: u64,
+    jobs: Vec<(Kind, Job<Done>)>,
     summaries: HashMap<u64, Summary>,
     last_summary: Option<Instant>,
     last_merged: Option<Instant>,
@@ -114,8 +190,6 @@ pub(super) struct Tasks {
     first: Vec<FirstPrompt>,
     archive: Option<Archive>,
     busy: HashSet<u64>,
-    /// Merged tasks already announced (one toast each).
-    announced: HashSet<u64>,
     /// The pane each task opened.
     panes: HashMap<PaneId, u64>,
     /// What the next "New task" dialog opens with.
@@ -156,32 +230,68 @@ impl App {
         }
         self.tasks.prefill = prefill;
         let cfg = self.cfg.clone();
-        self.tasks.jobs.push(Job::spawn("nictalope-tasks", &self.ctx, move || Done::Prep(prep(cwd, &cfg))));
+        self.tasks.spawn(&self.ctx, Kind::Other, "nictalope-tasks", move || Done::Prep(prep(cwd, &cfg)));
+    }
+
+    /// Loads `tasks.json` the first time anything needs the tasks.
+    pub(super) fn ensure_tasks_loaded(&mut self) {
+        self.tasks.ensure_loaded();
     }
 
     /// Every frame: finished jobs, the first prompts, the status poll and saving.
     pub(super) fn tick_tasks(&mut self) {
-        if !std::mem::replace(&mut self.tasks.loaded, true) {
-            self.tasks.list = tasks::load_from(&tasks::store_path());
-            self.tasks.saved = self.tasks.list.clone();
-        }
-        let mut done = Vec::new();
-        self.tasks.jobs.retain(|j| match j.poll() {
+        self.ensure_tasks_loaded();
+        let (mut done, mut lost) = (Vec::new(), Vec::new());
+        self.tasks.jobs.retain(|(kind, j)| match j.poll() {
             job::Poll::Running => true,
             job::Poll::Done(d) => {
                 done.push(d);
                 false
             }
-            job::Poll::Lost => false,
+            job::Poll::Lost => {
+                lost.push(*kind);
+                false
+            }
         });
         for d in done {
             self.task_done(d);
         }
+        for kind in lost {
+            self.task_lost(kind);
+        }
         self.tick_first_prompts();
         self.poll_tasks();
         if self.tasks.list != self.tasks.saved {
-            tasks::save_to(&tasks::store_path(), &self.tasks.list);
+            let path = tasks::store_path();
+            let aside =
+                !std::mem::take(&mut self.tasks.broken_store) || tasks::set_aside(&path, unix_now()).is_some() || !path.exists();
+            if aside {
+                tasks::save_to(&path, &self.tasks.list);
+            } else {
+                // Couldn't move the unreadable file away: better unsaved than overwriting it.
+                eprintln!("tasks: {} is unreadable and couldn't be set aside; not saving over it", path.display());
+                self.tasks.broken_store = true;
+            }
             self.tasks.saved = self.tasks.list.clone();
+        }
+    }
+
+    /// A job whose thread died without an answer: whatever waited on it stops waiting.
+    fn task_lost(&mut self, kind: Kind) {
+        match kind {
+            Kind::Other => {}
+            Kind::Poll => self.tasks.polling = false,
+            Kind::Create(generation) => match self.tasks.dialog.as_mut().filter(|d| d.generation == generation) {
+                Some(d) => {
+                    d.creating = false;
+                    d.error = Some(t("tasks.lost").to_string());
+                }
+                None => self.toast(t("tasks.lost")),
+            },
+            Kind::Archive(id) => {
+                self.tasks.busy.remove(&id);
+                self.toast(t("tasks.lost"));
+            }
         }
     }
 
@@ -196,6 +306,7 @@ impl App {
                 } else {
                     p.installed.first().map(|s| s.to_string()).unwrap_or_else(|| self.cfg.tasks.agent.clone())
                 };
+                self.tasks.dialog_generation += 1;
                 self.tasks.dialog = Some(NewDialog {
                     repo: p.repo,
                     base: p.base,
@@ -216,6 +327,8 @@ impl App {
                     error: None,
                     focus: true,
                     creating: false,
+                    generation: self.tasks.dialog_generation,
+                    preview: None,
                 });
                 if let (Some(f), Some(d)) = (self.tasks.prefill.take(), self.tasks.dialog.as_mut()) {
                     d.title = f.title;
@@ -226,13 +339,13 @@ impl App {
                     }
                 }
             }
-            Done::Issues(r) => {
-                if let Some(d) = self.tasks.dialog.as_mut() {
+            Done::Issues(generation, r) => {
+                if let Some(d) = self.tasks.dialog.as_mut().filter(|d| d.generation == generation) {
                     d.issues = Some(r);
                 }
             }
-            Done::Issue(r) => {
-                if let Some(d) = self.tasks.dialog.as_mut() {
+            Done::Issue(generation, r) => {
+                if let Some(d) = self.tasks.dialog.as_mut().filter(|d| d.generation == generation) {
                     match r {
                         Ok((n, title, body, url)) => {
                             d.prompt = tasks::issue_prompt(n, &title, &body, &url);
@@ -243,32 +356,7 @@ impl App {
                     }
                 }
             }
-            Done::Created(Err(e)) => {
-                if let Some(d) = self.tasks.dialog.as_mut() {
-                    d.creating = false;
-                    d.error = Some(tf("tasks.error", &[("e", &e)]));
-                }
-            }
-            Done::Created(Ok((task, copied))) => {
-                let prompt = self.tasks.dialog.take().filter(|d| d.send_prompt && !d.prompt.trim().is_empty()).map(|d| d.prompt);
-                let msg = if copied.is_empty() {
-                    tf("tasks.created", &[("branch", &task.branch)])
-                } else {
-                    tf("tasks.created_copied", &[("branch", &task.branch), ("files", &copied.join(", "))])
-                };
-                self.toast(msg);
-                let id = task.id;
-                self.tasks.list.push(task);
-                if let Some(pane) = self.open_task_pane(id)
-                    && let Some(text) = prompt
-                {
-                    let agent = self.tasks.list.iter().find(|t| t.id == id).map(|t| t.agent.clone()).unwrap_or_default();
-                    let hooks = self.cfg.integrations.claude.hooks
-                        && self.bridge.is_some()
-                        && crate::mcp::agent_of(&agent) == Some("claude");
-                    self.tasks.first.push(FirstPrompt { pane, text, opened: Instant::now(), hooks });
-                }
-            }
+            Done::Created(c) => self.task_created(*c),
             Done::Status(rows) => {
                 self.tasks.polling = false;
                 for (id, summary, merged) in rows {
@@ -287,21 +375,23 @@ impl App {
                         t.merged = Some(m);
                     }
                 }
-                let fresh: Vec<(u64, String)> = self
-                    .tasks
-                    .list
-                    .iter()
-                    .filter(|t| t.merged.is_some() && !self.tasks.announced.contains(&t.id))
-                    .map(|t| (t.id, t.title.clone()))
-                    .collect();
-                for (id, title) in fresh {
-                    self.tasks.announced.insert(id);
+                let mut fresh = Vec::new();
+                for t in self.tasks.list.iter_mut().filter(|t| t.merged.is_some() && !t.announced) {
+                    t.announced = true;
+                    fresh.push(t.title.clone());
+                }
+                for title in fresh {
                     self.toast(tf("tasks.merged_toast", &[("title", &truncate(&title, 40))]));
                 }
             }
-            Done::Dirty(id, dirty) => {
+            Done::ArchivePrep(id, prep) => {
+                if self.tasks.busy.contains(&id) {
+                    return;
+                }
+                // `-D` is only pre-ticked when the merged PR holds everything the branch has.
                 let merged = self.tasks.list.iter().find(|t| t.id == id).is_some_and(|t| t.merged.is_some());
-                self.tasks.archive = Some(Archive { id, dirty, force: false, delete_branch: merged, error: None });
+                let delete_branch = merged && prep.in_merged_pr;
+                self.tasks.archive = Some(Archive { id, prep, force: false, delete_branch, error: None });
             }
             Done::Archived(id, r) => {
                 self.tasks.busy.remove(&id);
@@ -318,8 +408,45 @@ impl App {
         }
     }
 
+    /// A create job ended: on success the dialog that started it closes and the task opens with its
+    /// first prompt; on failure the error goes to that dialog or, if it is gone, to a toast.
+    fn task_created(&mut self, c: Created) {
+        let Created { generation, result, prompt } = c;
+        let (task, copied) = match result {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = tf("tasks.error", &[("e", &e)]);
+                match self.tasks.dialog.as_mut().filter(|d| d.generation == generation) {
+                    Some(d) => {
+                        d.creating = false;
+                        d.error = Some(msg);
+                    }
+                    None => self.toast(msg),
+                }
+                return;
+            }
+        };
+        if self.tasks.dialog.as_ref().is_some_and(|d| d.generation == generation) {
+            self.tasks.dialog = None;
+        }
+        let msg = if copied.is_empty() {
+            tf("tasks.created", &[("branch", &task.branch)])
+        } else {
+            tf("tasks.created_copied", &[("branch", &task.branch), ("files", &copied.join(", "))])
+        };
+        self.toast(msg);
+        let (id, agent) = (task.id, task.agent.clone());
+        self.tasks.list.push(task);
+        if let Some(pane) = self.open_task_pane(id)
+            && let Some(text) = prompt
+        {
+            self.queue_first_prompt(pane, text, &agent);
+        }
+    }
+
     /// Demo hook: makes a task called `title` in the focused pane's repo right away (no dialog).
     pub(super) fn demo_task(&mut self, title: &str) {
+        self.ensure_tasks_loaded();
         let Ok(p) = prep(self.focused_cwd(), &self.cfg) else { return };
         let slug = tasks::slug(title);
         let path = tasks::tasks_dir(&p.repo, &self.cfg.tasks.dir).join(&slug);
@@ -329,10 +456,10 @@ impl App {
             return;
         }
         let task = Task {
-            id: unix_now() as u64,
+            id: self.tasks.take_id(),
             title: title.to_string(),
             repo: p.repo,
-            path: path.canonicalize().unwrap_or(path),
+            path: tasks::canonical(&path),
             branch,
             base: p.base,
             agent: "sh".into(),
@@ -340,8 +467,8 @@ impl App {
             issue: None,
             created: unix_now(),
             merged: None,
+            announced: false,
         };
-        self.tasks.loaded = true;
         let id = task.id;
         self.tasks.list.push(task);
         self.open_task_pane(id);
@@ -362,6 +489,25 @@ impl App {
         Some(pane)
     }
 
+    /// Every pane of the task: the one it opened and any working inside its folder.
+    fn task_panes(&self, t: &Task) -> Vec<PaneId> {
+        let mut out: Vec<PaneId> =
+            self.tasks.panes.iter().filter(|(p, id)| **id == t.id && self.panes.contains_key(p)).map(|(p, _)| *p).collect();
+        for id in self.tabs.iter().flat_map(|tab| leaves(&tab.root)) {
+            let inside = self.procs.get(&id).and_then(|p| p.cwd.as_deref()).is_some_and(|c| c.starts_with(&t.path));
+            if inside && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// Waits for the agent of `pane` to be ready before pasting `text` (see `tick_first_prompts`).
+    fn queue_first_prompt(&mut self, pane: PaneId, text: String, agent: &str) {
+        let hooks = self.cfg.integrations.claude.hooks && self.bridge.is_some() && crate::mcp::agent_of(agent) == Some("claude");
+        self.tasks.first.push(FirstPrompt { pane, text, opened: Instant::now(), hooks });
+    }
+
     /// The pane working in the task's folder (the one it opened, or one restored there).
     fn task_pane(&self, t: &Task) -> Option<PaneId> {
         let opened = self.tasks.panes.iter().find(|(p, id)| **id == t.id && self.panes.contains_key(p)).map(|(p, _)| *p);
@@ -373,7 +519,9 @@ impl App {
         })
     }
 
-    /// Pastes each first prompt once its agent is ready (after `SessionStart` with hooks).
+    /// Pastes each first prompt once its agent is ready (after `SessionStart` with hooks; without,
+    /// once an agent runs there and isn't asking anything), or after `FIRST_DEADLINE` anyway. It goes
+    /// as a queued paste: if no agent runs in the pane by then, it waits in its queue, never in a shell.
     fn tick_first_prompts(&mut self) {
         if self.tasks.first.is_empty() {
             return;
@@ -382,14 +530,20 @@ impl App {
         let mut due = Vec::new();
         self.tasks.first.retain(|f| {
             let Some(p) = self.panes.get(&f.pane) else { return false };
-            let ready = if f.hooks { p.hook.is_some() } else { f.opened.elapsed() >= READY_WAIT };
-            if ready {
-                due.push((f.pane, f.text.clone(), if f.hooks { now + AFTER_START } else { now }));
+            let waited = f.opened.elapsed();
+            let agent = self.procs.get(&f.pane).and_then(|x| x.agent).is_some();
+            let ready = if f.hooks { p.hook.is_some() } else { waited >= READY_WAIT && agent && p.status != Status::Waiting };
+            let late = !ready && waited >= FIRST_DEADLINE;
+            if ready || late {
+                due.push((f.pane, f.text.clone(), if ready && f.hooks { now + AFTER_START } else { now }, late));
             }
-            !ready
+            !(ready || late)
         });
-        for (pane, text, at) in due {
-            self.orch.outbox.paste_at(pane, text, at);
+        for (pane, text, at, late) in due {
+            if late {
+                self.toast(tf("tasks.prompt_late", &[("agent", &self.display_name(pane))]));
+            }
+            self.orch.outbox.paste_queued_at(pane, text, at);
         }
         if !self.tasks.first.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(250));
@@ -418,7 +572,7 @@ impl App {
             .map(|t| (t.clone(), t.profile.as_deref().and_then(|n| crate::profiles::by_name(&self.cfg, n)).cloned()))
             .collect();
         self.tasks.polling = true;
-        self.tasks.jobs.push(Job::spawn("nictalope-tasks-poll", &self.ctx, move || {
+        self.tasks.spawn(&self.ctx, Kind::Poll, "nictalope-tasks-poll", move || {
             let gh = ask_merged && crate::ship::gh_bin().is_some();
             Done::Status(
                 list.into_iter()
@@ -426,22 +580,20 @@ impl App {
                         let merged = (gh && t.merged.is_none()).then(|| {
                             let env: Vec<(String, String)> =
                                 profile.as_ref().map(crate::profiles::env).unwrap_or_default().into_iter().collect();
-                            tasks::merged_pr(&t.repo, &t.branch, &env)
+                            tasks::merged_pr(&t.repo, &t.branch, t.created, &env)
                         });
                         (t.id, tasks::summary(&t), merged.flatten())
                     })
                     .collect(),
             )
-        }));
+        });
     }
 
-    /// Checks whether the worktree has uncommitted changes, then shows the archive confirmation.
+    /// Reads what the archive confirmation needs (uncommitted changes, the branch, whether the
+    /// merged PR holds it) off the UI thread, then shows it.
     fn ask_archive(&mut self, id: u64) {
-        let Some(t) = self.tasks.list.iter().find(|t| t.id == id) else { return };
-        let path = t.path.clone();
-        self.tasks.jobs.push(Job::spawn("nictalope-tasks", &self.ctx, move || {
-            Done::Dirty(id, path.is_dir() && crate::attempts::is_dirty(&path))
-        }));
+        let Some(t) = self.tasks.list.iter().find(|t| t.id == id).cloned() else { return };
+        self.tasks.spawn(&self.ctx, Kind::Other, "nictalope-tasks", move || Done::ArchivePrep(id, tasks::archive_prep(&t)));
     }
 
     /// The sidebar cards, one per task.
@@ -638,8 +790,11 @@ impl App {
         if esc && !self.palette.open {
             if self.tasks.archive.is_some() {
                 self.tasks.archive = None;
-            } else if self.tasks.dialog.is_some() {
-                self.tasks.dialog = None;
+            } else if let Some(d) = &self.tasks.dialog {
+                // While creating, the dialog stays: the result (and its first prompt) is its own.
+                if !d.creating {
+                    self.tasks.dialog = None;
+                }
             } else if !self.tasks.asks.is_empty() {
                 self.tasks.asks.remove(0);
             }
@@ -656,6 +811,7 @@ impl App {
 
     /// `nictalope task new`: made right away for a trusted pane, otherwise asked to the person.
     pub(super) fn api_task_new(&mut self, caller: PaneId, req: ApiTask) -> Result<serde_json::Value, String> {
+        self.ensure_tasks_loaded();
         if req.title.trim().is_empty() {
             return Err("la tarea necesita un título".into());
         }
@@ -691,12 +847,12 @@ impl App {
         let path = dir.join(&slug);
         let branch = tasks::branch_for(&cfg.branch_prefix, &slug, None);
         tasks::create(&p.repo, &path, &branch, &base, &cfg.copy)?;
-        let id = self.tasks.list.iter().map(|t| t.id).max().unwrap_or(0).max(unix_now() as u64) + 1;
+        let id = self.tasks.take_id();
         let task = Task {
             id,
             title: req.title.trim().to_string(),
             repo: p.repo,
-            path: path.canonicalize().unwrap_or(path),
+            path: tasks::canonical(&path),
             branch,
             base,
             agent: agent.clone(),
@@ -704,6 +860,7 @@ impl App {
             issue: None,
             created: unix_now(),
             merged: None,
+            announced: false,
         };
         self.tasks.list.push(task.clone());
         // The caller keeps the focus: the task opens in its own tab without taking it.
@@ -719,9 +876,7 @@ impl App {
                 pp.opened_by = Some(caller);
             }
             if let Some(text) = req.prompt.filter(|t| !t.trim().is_empty()) {
-                let hooks =
-                    self.cfg.integrations.claude.hooks && self.bridge.is_some() && crate::mcp::agent_of(&agent) == Some("claude");
-                self.tasks.first.push(FirstPrompt { pane, text, opened: Instant::now(), hooks });
+                self.queue_first_prompt(pane, text, &agent);
             }
         }
         Ok((task, pane))
@@ -737,6 +892,7 @@ impl App {
         if !self.cfg.tasks.enabled || !self.panes.contains_key(&pane) {
             return;
         }
+        self.ensure_tasks_loaded();
         let req = ApiTask { title, base: None, agent: None, prompt: Some(prompt).filter(|p| !p.trim().is_empty()) };
         match self.make_api_task(pane, req, false) {
             Ok((task, _)) => self.toast(tf("tasks.created", &[("branch", &task.branch)])),
@@ -745,9 +901,10 @@ impl App {
     }
 
     /// `nictalope task list`: the tasks of the caller's repo (or all), with how they go.
-    pub(super) fn api_task_list(&self, caller: PaneId, all: bool) -> Vec<serde_json::Value> {
+    pub(super) fn api_task_list(&mut self, caller: PaneId, all: bool) -> Vec<serde_json::Value> {
+        self.ensure_tasks_loaded();
         let repo = self.procs.get(&caller).and_then(|p| p.cwd.as_deref()).and_then(tasks::main_repo);
-        let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let canon = |p: &std::path::Path| tasks::canonical(p);
         let repo = repo.map(|r| canon(&r));
         let mut out: Vec<serde_json::Value> = self
             .tasks
@@ -842,20 +999,11 @@ impl App {
         let kit = self.kit();
         let (text_c, muted) = (self.ui.text, self.ui.muted);
         let creating = d.creating;
-        let slug = d.slug(&cfg);
-        if !d.branch_typed {
-            d.branch = tasks::branch_for(&cfg.branch_prefix, &slug, d.issue.as_ref().map(|i| i.0));
-        }
-        let path = tasks::tasks_dir(&d.repo, &cfg.dir).join(&slug);
-        let mut cmds: Vec<String> =
-            tasks::create_plan(&d.repo, &path, d.branch.trim(), &d.base).iter().map(GitCmd::display).collect();
-        for (from, to) in tasks::copies(&d.repo, &path, &cfg.copy) {
-            cmds.push(format!(
-                "cp {} {}",
-                crate::mcp::shell_quote(&from.to_string_lossy()),
-                crate::mcp::shell_quote(&to.to_string_lossy())
-            ));
-        }
+        d.refresh_preview(&cfg);
+        let (path, cmds) = match &d.preview {
+            Some((_, p)) => (p.path.clone(), p.cmds.clone()),
+            None => (PathBuf::new(), Vec::new()),
+        };
         let mut create = false;
         let mut close = false;
         let mut load_issues = false;
@@ -1009,21 +1157,24 @@ impl App {
                 }
             });
         });
+        let generation = d.generation;
         if load_issues {
             let (repo, env) = (d.repo.clone(), d.env.clone());
-            self.tasks.jobs.push(Job::spawn("nictalope-tasks", &self.ctx, move || Done::Issues(tasks::list_issues(&repo, &env))));
+            self.tasks.spawn(&self.ctx, Kind::Other, "nictalope-tasks", move || {
+                Done::Issues(generation, tasks::list_issues(&repo, &env))
+            });
         }
         if let Some(n) = pick_issue {
             let (repo, env) = (d.repo.clone(), d.env.clone());
-            self.tasks.jobs.push(Job::spawn("nictalope-tasks", &self.ctx, move || {
-                Done::Issue(tasks::view_issue(&repo, n, &env).map(|(title, body, url)| (n, title, body, url)))
-            }));
+            self.tasks.spawn(&self.ctx, Kind::Other, "nictalope-tasks", move || {
+                Done::Issue(generation, tasks::view_issue(&repo, n, &env).map(|(title, body, url)| (n, title, body, url)))
+            });
         }
-        if close {
+        if close && !creating {
             return;
         }
-        if create {
-            let id = self.tasks.list.iter().map(|t| t.id).max().unwrap_or(0).max(unix_now() as u64) + 1;
+        if create && !creating {
+            let id = self.tasks.take_id();
             let task = Task {
                 id,
                 title: d.task_title(),
@@ -1040,18 +1191,21 @@ impl App {
                 }),
                 created: unix_now(),
                 merged: None,
+                announced: false,
             };
             let copy = cfg.copy.clone();
+            let prompt = (d.send_prompt && !d.prompt.trim().is_empty()).then(|| d.prompt.clone());
             d.error = None;
             d.creating = true;
-            self.tasks.jobs.push(Job::spawn("nictalope-tasks-create", &self.ctx, move || {
+            self.tasks.spawn(&self.ctx, Kind::Create(generation), "nictalope-tasks-create", move || {
                 let r = tasks::create(&task.repo, &task.path, &task.branch, &task.base, &copy);
-                Done::Created(r.map(|copied| {
+                let result = r.map(|copied| {
                     let mut task = task;
-                    task.path = task.path.canonicalize().unwrap_or(task.path);
+                    task.path = tasks::canonical(&task.path);
                     (task, copied)
-                }))
-            }));
+                });
+                Done::Created(Box::new(Created { generation, result, prompt }))
+            });
         }
         self.tasks.dialog = Some(d);
     }
@@ -1062,8 +1216,8 @@ impl App {
         ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))));
         let kit = self.kit();
         let (text_c, muted) = (self.ui.text, self.ui.muted);
-        let cmds = tasks::archive_plan(&task, a.force, a.delete_branch);
-        let pane = self.task_pane(&task);
+        let cmds = tasks::archive_plan(&task, &a.prep, a.force, a.delete_branch);
+        let panes = self.task_panes(&task);
         let mut go = None;
         egui::Modal::new(Id::unique("tasks-archive")).frame(self.modal_frame(true)).show(ui.ctx(), |ui| {
             ui.set_width(600.0);
@@ -1081,10 +1235,13 @@ impl App {
                 &mut a.delete_branch,
                 RichText::new(tf("tasks.delete_branch", &[("branch", &task.branch)])).size(ui_kit::TEXT_BODY),
             );
-            if a.dirty {
+            if task.merged.is_some() && a.prep.branch_exists && !a.prep.in_merged_pr {
+                kit.hint(ui, t("tasks.branch_not_in_pr"));
+            }
+            if a.prep.dirty {
                 ui.checkbox(&mut a.force, RichText::new(t("tasks.force")).size(ui_kit::TEXT_SMALL).color(kit.danger));
             }
-            if pane.is_some() {
+            if !panes.is_empty() {
                 kit.hint(ui, t("tasks.closes_pane"));
             }
             ui.add_space(6.0);
@@ -1107,7 +1264,7 @@ impl App {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let blocked = a.dirty && !a.force;
+                let blocked = a.prep.dirty && !a.force;
                 if ui.add_enabled(!blocked, kit.danger_button(t("tasks.archive_ok"))).clicked() {
                     go = Some(true);
                 }
@@ -1121,16 +1278,17 @@ impl App {
         });
         match go {
             Some(true) => {
-                // The pane goes first: git refuses to remove a worktree a process is still in on Windows.
-                if let Some(p) = pane {
+                // The panes go first: git refuses to remove a worktree a process is still in on
+                // Windows, and they may take a moment to exit (`run_archive` retries).
+                for p in panes {
                     self.close_pane(p);
                 }
                 self.tasks.panes.retain(|_, id| *id != task.id);
                 let id = task.id;
                 self.tasks.busy.insert(id);
-                self.tasks.jobs.push(Job::spawn("nictalope-tasks-archive", &self.ctx, move || {
-                    Done::Archived(id, crate::attempts::run_all(&cmds).map_err(|(_, e)| e))
-                }));
+                self.tasks.spawn(&self.ctx, Kind::Archive(id), "nictalope-tasks-archive", move || {
+                    Done::Archived(id, tasks::run_archive(&cmds, ARCHIVE_TRIES, ARCHIVE_PAUSE))
+                });
             }
             Some(false) => {}
             None => self.tasks.archive = Some(a),
@@ -1143,6 +1301,28 @@ type TaskId = u64;
 impl Tasks {
     pub(super) fn get(&self, id: u64) -> Option<&Task> {
         self.list.iter().find(|t| t.id == id)
+    }
+
+    /// Reads `tasks.json` once; the id counter starts above every saved id.
+    pub(super) fn ensure_loaded(&mut self) {
+        if std::mem::replace(&mut self.loaded, true) {
+            return;
+        }
+        let (list, broken) = tasks::load_from(&tasks::store_path());
+        self.next_id = tasks::IdCounter::new(list.iter().map(|t| t.id), unix_now().max(0) as u64);
+        self.broken_store = broken;
+        self.saved = list.clone();
+        self.list = list;
+    }
+
+    /// A fresh task id.
+    fn take_id(&mut self) -> u64 {
+        self.ensure_loaded();
+        self.next_id.next()
+    }
+
+    fn spawn(&mut self, ctx: &egui::Context, kind: Kind, name: &str, work: impl FnOnce() -> Done + Send + 'static) {
+        self.jobs.push((kind, Job::spawn(name, ctx, work)));
     }
 
     /// The tasks for the phone: title, branch, the agent's status, the diff size and the merged PR.
