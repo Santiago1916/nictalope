@@ -118,6 +118,21 @@ pub fn expected_asset_names(os: &str, version: &str) -> Option<(String, String)>
     Some((archive, sha))
 }
 
+/// Whether the release's `assets` (from the GitHub API) already hold the package and its `.sha256` for
+/// `os`. The release can exist for a few minutes before CI uploads them: offering it then ends in a
+/// failed download.
+pub fn has_assets_for(assets: &serde_json::Value, os: &str, version: &str) -> bool {
+    let Some((archive, sha)) = expected_asset_names(os, version) else {
+        return false;
+    };
+    let uploaded = |name: &str| {
+        assets.as_array().is_some_and(|list| {
+            list.iter().any(|a| a["name"].as_str() == Some(name) && a["state"].as_str().is_none_or(|s| s == "uploaded"))
+        })
+    };
+    uploaded(&archive) && uploaded(&sha)
+}
+
 /// Only accepts direct downloads from the official `v{version}` release in `Santiago1916/nictalope`.
 pub fn validate_release_url(url: &str, version: &str) -> bool {
     let v = version.trim_start_matches('v');
@@ -308,6 +323,9 @@ fn fetch_latest() -> Result<Release, String> {
         return Err("no hay un release estable publicado".into());
     }
     let version = v["tag_name"].as_str().ok_or_else(|| "release sin versión".to_string())?.trim_start_matches('v').to_string();
+    if current_os() != "other" && !has_assets_for(&v["assets"], current_os(), &version) {
+        return Err(format!("la v{version} todavía se está publicando: prueba en unos minutos"));
+    }
     let url = v["html_url"].as_str().unwrap_or_default().to_string();
     // Only accept links pointing to our own repository.
     let url =
@@ -361,7 +379,8 @@ fn curl_download(url: &str, dest: &Path, max_time_secs: u64) -> Result<(), Strin
         .status()
         .map_err(|e| format!("no se pudo ejecutar curl: {e}"))?;
     if !status.success() {
-        return Err("falló la descarga del release".into());
+        let name = url.rsplit('/').next().unwrap_or(url);
+        return Err(format!("falló la descarga de {name}"));
     }
     Ok(())
 }
@@ -643,6 +662,28 @@ mod tests {
         assert!(is_newer("0.10.0", "0.9.3"));
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.1.0-beta", "0.1.0"));
+    }
+
+    #[test]
+    fn offers_a_release_only_once_its_package_is_uploaded() {
+        let asset = |name: &str, state: &str| serde_json::json!({ "name": name, "state": state });
+        let mac = "nictalope-v0.11.0-macos-universal.zip";
+        let mac_sha = "nictalope-v0.11.0-macos-universal.zip.sha256";
+        // Recién creado por release-please: todavía sin paquetes.
+        assert!(!has_assets_for(&serde_json::json!([]), "macos", "0.11.0"));
+        assert!(!has_assets_for(&serde_json::Value::Null, "macos", "0.11.0"));
+        // Solo uno de los dos, o el de otro sistema.
+        assert!(!has_assets_for(&serde_json::json!([asset(mac, "uploaded")]), "macos", "0.11.0"));
+        let linux = serde_json::json!([
+            asset("nictalope-v0.11.0-linux-x86_64.tar.gz", "uploaded"),
+            asset("nictalope-v0.11.0-linux-x86_64.tar.gz.sha256", "uploaded")
+        ]);
+        assert!(!has_assets_for(&linux, "macos", "0.11.0"));
+        assert!(has_assets_for(&linux, "linux", "v0.11.0"));
+        // A medio subir no cuenta.
+        assert!(!has_assets_for(&serde_json::json!([asset(mac, "starter"), asset(mac_sha, "uploaded")]), "macos", "0.11.0"));
+        assert!(has_assets_for(&serde_json::json!([asset(mac, "uploaded"), asset(mac_sha, "uploaded")]), "macos", "0.11.0"));
+        assert!(!has_assets_for(&serde_json::json!([asset(mac, "uploaded"), asset(mac_sha, "uploaded")]), "other", "0.11.0"));
     }
 
     #[test]
