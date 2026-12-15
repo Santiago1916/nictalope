@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.1](https://github.com/Santiago1916/nictalope/compare/v0.11.0...v0.11.1) (2026-12-15)
+
+
+### Corregido
+
+* **updates:** offer a release only once its binaries are up ([#165](https://github.com/Santiago1916/nictalope/issues/165)) ([a5fe989](https://github.com/Santiago1916/nictalope/commit/a5fe989eb93df7a6d6fbe83396eb9f04ef46bde5))
+
+
+### Documentación
+
+* **readme:** show what nictalope does again, with the new features ([#169](https://github.com/Santiago1916/nictalope/issues/169)) ([4cda4bc](https://github.com/Santiago1916/nictalope/commit/4cda4bcd46c90736373226c19a90b3777eabbbdd))
+
 ## [0.11.0](https://github.com/Santiago1916/nictalope/compare/v0.10.0...v0.11.0) (2026-12-10)
 
 
