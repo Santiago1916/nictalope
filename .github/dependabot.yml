@@ -18,6 +18,14 @@ updates:
       # Tiene que ser la misma que ya activan eframe, notify, polling y el keyring: con otra, Windows compila
       # una copia más. Se sube a mano junto con el grupo egui (`cargo tree --target x86_64-pc-windows-msvc -i windows-sys`).
       - dependency-name: windows-sys
+      # La mayor tiene que ser la que usan accesskit (de egui) y el keyring de Linux: con otra, Linux compila
+      # dos zbus. Se sube a mano con el grupo egui (`cargo tree --target x86_64-unknown-linux-gnu -i zbus`).
+      - dependency-name: zbus
+        update-types: ["version-update:semver-major"]
+      # polling 3.12 trae windows-sys 0.101 y eframe sigue en 0.61: en Windows compilaría otra copia.
+      # Se sube cuando eframe pase a windows-sys 0.101 (`cargo tree --target x86_64-pc-windows-msvc -i windows-sys`).
+      - dependency-name: polling
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     target-branch: develop

@@ -22,7 +22,7 @@ Esta guía resume el proceso real de publicación de **nictalope**, definido en 
    - Mientras la versión sea `< 1.0.0` (`bump-minor-pre-major: true`), `feat:` y `feat!:` suben el número menor (`0.Y.0`) y `fix:` sube el parche (`0.Y.Z`).
    - Revisar que el `CHANGELOG.md` refleje bien los cambios. Como el PR lo abre `GITHUB_TOKEN`, no dispara workflows de PR (el código ya pasó CI en `develop` y en el PR a `main`).
 3. **Fusionar `chore(release): vX.Y.Z` en `main`** con **merge commit**.
-4. **Esperar los paquetes del release:** al fusionarse el PR de versión, `release-please.yml` crea el tag `vX.Y.Z` y el release en GitHub, e invoca `build-release.yml` para compilar y adjuntar los tres paquetes con sus `.sha256`:
+4. **Esperar los paquetes del release:** al fusionarse el PR de versión, `release-please.yml` crea el tag `vX.Y.Z` y el release en GitHub **en borrador** (`draft` y `force-tag-creation`), e invoca `build-release.yml` para compilar y adjuntar los tres paquetes con sus `.sha256`. Recién con los seis archivos arriba lo publica: así la app nunca ofrece una versión cuyo paquete todavía no existe (además, la app solo la ofrece si ve el paquete de su sistema). Si un build falla, el release queda en borrador hasta volver a correrlo.
    - `nictalope-vX.Y.Z-macos-universal.zip` (`.sha256`)
    - `nictalope-vX.Y.Z-linux-x86_64.tar.gz` (`.sha256`)
    - `nictalope-vX.Y.Z-windows-x86_64.zip` (`.sha256`)

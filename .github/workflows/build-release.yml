@@ -157,11 +157,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
+          # El release nace en borrador (release-please con `draft`, o el de abajo) y se publica recién
+          # con todos los paquetes arriba: si no, la app ve la versión nueva y su descarga falla.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             notes=$(awk "/^## \\[${TAG#v}\\]/{f=1;next} /^## \\[/{f=0} f" CHANGELOG.md)
-            gh release create "$TAG" --title "nictalope $TAG" --notes "${notes:-Ver CHANGELOG.md}"
+            gh release create "$TAG" --draft --verify-tag --title "nictalope $TAG" --notes "${notes:-Ver CHANGELOG.md}"
           fi
           gh release upload "$TAG" dist/* --clobber
+          gh release edit "$TAG" --draft=false
       - name: Actualizar el tap de Homebrew (opcional)
         # Necesita el secret HOMEBREW_TAP_TOKEN (token con permiso de escritura
         # sobre Santiago1916/homebrew-tap). Sin él, el paso se salta.
